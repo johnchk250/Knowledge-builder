@@ -165,7 +165,7 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
                 if op.get('unit') is not None: err(prefix+'relationships cannot have units')
             else:
                 value=op.get('value')
-                matches={'string':isinstance(value,str), 'number':isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value), 'boolean':isinstance(value,bool)}
+                matches={'string':isinstance(value,str), 'text':isinstance(value,str), 'number':isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value), 'boolean':isinstance(value,bool)}
                 if not matches.get(p['value_type'],False): err(prefix+'value does not match the declared property type')
                 if op.get('unit') is not None and (not isinstance(op['unit'],str) or len(op['unit'])>60 or p['value_type']!='number'): err(prefix+'units are short strings on numeric properties only')
             if op['predicate']=='instance_of' and (not isinstance(op.get('value'),str) or ont.get(op.get('value'),{}).get('kind')!='entity_type'):
