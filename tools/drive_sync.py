@@ -25,6 +25,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -553,7 +554,13 @@ def cmd_pull(args: argparse.Namespace) -> int:
         # 1. Sync .git if present in checkpoint
         if (src_root / ".git").is_dir():
             (backup_dir / "git_head.txt").write_text(old_head + "\n", encoding="utf-8")
-            shutil.rmtree(ROOT / ".git")
+            def _on_rm_error(func, path, _exc):
+                os.chmod(path, stat.S_IWRITE)
+                func(path)
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(ROOT / ".git", onexc=_on_rm_error)
+            else:
+                shutil.rmtree(ROOT / ".git", onerror=_on_rm_error)
             shutil.copytree(src_root / ".git", ROOT / ".git")
 
         # 2. Copy all non-data, non-.git files from checkpoint into workspace
