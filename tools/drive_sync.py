@@ -1,5 +1,10 @@
 """Google Drive checkpoint bridge between local PC workspace and Gemini Cloud Task.
 
+Splits checkpoints into separate `code` (.git + source/tests/tools/docs) and `db`
+(plant.sqlite3 + demo/plant.sqlite3 + meshes) archives, automatically chunking any
+archive larger than MAX_PART_BYTES (default 8 MB) into `.part01`, `.part02`, ...
+so every file stays safely under Google Drive's 10 MB cloud download limit.
+
 Usage:
   python tools/drive_sync.py status
   python tools/drive_sync.py push --note "Short handoff summary"
@@ -28,6 +33,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DRIVE_ROOT = Path(os.environ.get("CHP_DRIVE_ROOT", r"G:\My Drive\CHP knowledge"))
+DEFAULT_MAX_PART_BYTES = 8_000_000  # 8 MB (< 10 MB cloud Drive per-file download limit)
 
 INCLUDE_DIRS = ("chp", "dist", "tests", "tools", "examples")
 INCLUDE_ROOT_GLOBS = (".gitignore", "*.md", "requirements.txt", "*.bat", "*.sh")
@@ -161,9 +167,8 @@ def sync_missing_originals_from_drive(drive_root: Path, db_path: Path) -> int:
 def next_sequence(checkpoints_dir: Path, date_str: str) -> int:
     seq = 0
     if checkpoints_dir.is_dir():
-        for p in checkpoints_dir.glob(f"chp_*_{date_str}_*.zip"):
-            parts = p.stem.split("_")
-            for tok in parts:
+        for p in checkpoints_dir.glob(f"chp_*_{date_str}_*"):
+            for tok in p.name.split("_"):
                 if tok.isdigit() and len(tok) == 2:
                     seq = max(seq, int(tok))
     return seq + 1
@@ -178,6 +183,133 @@ def git_is_ancestor(ancestor: str, descendant: str) -> bool:
         capture_output=True,
     )
     return res.returncode == 0
+
+
+def write_chunked_archive(src_zip: Path, dest_dir: Path, base_name: str, max_part_bytes: int) -> dict:
+    """Publish src_zip into dest_dir as 1 file (if <= max_part_bytes) or `.part01..` chunks."""
+    total_bytes = src_zip.stat().st_size
+    full_sha = sha256_file(src_zip)
+    parts: list[dict] = []
+
+    if total_bytes <= max_part_bytes:
+        out_path = dest_dir / base_name
+        tmp_path = out_path.with_suffix(out_path.suffix + ".tmp")
+        shutil.copy2(src_zip, tmp_path)
+        os.replace(tmp_path, out_path)
+        parts.append({"name": base_name, "bytes": total_bytes, "sha256": full_sha})
+    else:
+        with src_zip.open("rb") as f:
+            idx = 1
+            while True:
+                buf = f.read(max_part_bytes)
+                if not buf:
+                    break
+                part_name = f"{base_name}.part{idx:02d}"
+                out_path = dest_dir / part_name
+                tmp_path = dest_dir / f"{part_name}.tmp"
+                tmp_path.write_bytes(buf)
+                os.replace(tmp_path, out_path)
+                parts.append({
+                    "name": part_name,
+                    "bytes": len(buf),
+                    "sha256": hashlib.sha256(buf).hexdigest(),
+                })
+                idx += 1
+
+    return {
+        "archive": base_name,
+        "sha256": full_sha,
+        "bytes": total_bytes,
+        "parts": parts,
+    }
+
+
+def reassemble_archive(checkpoints_dir: Path, spec: dict, out_zip: Path) -> Path:
+    """Verify each part's SHA-256 and concatenate into out_zip, verifying full archive SHA-256."""
+    parts = spec.get("parts") or [{"name": spec["archive"], "sha256": spec.get("sha256")}]
+    full_hash = hashlib.sha256()
+    with out_zip.open("wb") as out:
+        for part in parts:
+            p = checkpoints_dir / part["name"]
+            if not p.is_file():
+                raise RuntimeError(f"Missing checkpoint part: {p}")
+            data = p.read_bytes()
+            if part.get("sha256"):
+                got = hashlib.sha256(data).hexdigest()
+                if got != part["sha256"]:
+                    raise RuntimeError(
+                        f"Part SHA-256 mismatch for {p.name}: expected {part['sha256'][:12]}, got {got[:12]} "
+                        "(Drive may still be syncing)."
+                    )
+            full_hash.update(data)
+            out.write(data)
+    if spec.get("sha256") and full_hash.hexdigest() != spec["sha256"]:
+        raise RuntimeError(
+            f"Reassembled archive SHA-256 mismatch for {spec['archive']}: "
+            f"expected {spec['sha256'][:12]}, got {full_hash.hexdigest()[:12]}."
+        )
+    return out_zip
+
+
+def build_code_zip(out_zip: Path) -> int:
+    """Build zip containing .git + active root files + source/test/tool/example folders."""
+    file_count = 0
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        def add_file(src: Path, arc: str) -> None:
+            nonlocal file_count
+            zf.write(src, arc.replace("\\", "/"))
+            file_count += 1
+
+        git_dir = ROOT / ".git"
+        for r, dirs, files in os.walk(git_dir):
+            for fname in sorted(files):
+                if fname.endswith(".lock"):
+                    continue
+                src = Path(r) / fname
+                add_file(src, str(src.relative_to(ROOT)))
+
+        added_root: set[Path] = set()
+        for pattern in INCLUDE_ROOT_GLOBS:
+            for p in sorted(ROOT.glob(pattern)):
+                if p.is_file() and p not in added_root:
+                    add_file(p, p.name)
+                    added_root.add(p)
+
+        for folder in INCLUDE_DIRS:
+            base = ROOT / folder
+            if not base.is_dir():
+                continue
+            for r, dirs, files in os.walk(base):
+                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIR_NAMES)
+                for fname in sorted(files):
+                    if fname in SKIP_FILE_NAMES or fname.endswith(SKIP_FILE_SUFFIXES):
+                        continue
+                    src = Path(r) / fname
+                    add_file(src, str(src.relative_to(ROOT)))
+    return file_count
+
+
+def build_db_zip(out_zip: Path, tmp_dir: Path) -> tuple[int, str]:
+    """Build zip containing consistent SQLite snapshots and referenced meshes."""
+    plant_snap = tmp_dir / "plant.sqlite3"
+    demo_snap = tmp_dir / "demo.sqlite3"
+    backup_sqlite(ROOT / "data" / "plant" / "plant.sqlite3", plant_snap)
+    backup_sqlite(ROOT / "data" / "demo" / "plant.sqlite3", demo_snap)
+    db_sha = sha256_file(plant_snap)
+
+    file_count = 0
+    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.write(plant_snap, "data/plant/plant.sqlite3")
+        file_count += 1
+        zf.write(demo_snap, "data/demo/plant.sqlite3")
+        file_count += 1
+        meshes_dir = ROOT / "data" / "plant" / "meshes"
+        if meshes_dir.is_dir():
+            for p in sorted(meshes_dir.iterdir()):
+                if p.is_file():
+                    zf.write(p, f"data/plant/meshes/{p.name}")
+                    file_count += 1
+    return file_count, db_sha
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -227,66 +359,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
-def build_checkpoint_zip(out_zip: Path) -> tuple[int, str, str]:
-    """Create checkpoint zip with .git, active code/docs/tests/tools/examples, and SQLite DBs."""
-    file_count = 0
-    with tempfile.TemporaryDirectory(prefix="chp_sync_stage_") as tmp:
-        tmp_dir = Path(tmp)
-        plant_snap = tmp_dir / "plant.sqlite3"
-        demo_snap = tmp_dir / "demo.sqlite3"
-        backup_sqlite(ROOT / "data" / "plant" / "plant.sqlite3", plant_snap)
-        backup_sqlite(ROOT / "data" / "demo" / "plant.sqlite3", demo_snap)
-        db_sha = sha256_file(plant_snap)
-
-        tmp_zip = out_zip.with_suffix(".zip.tmp")
-        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-            def add_file(src: Path, arc: str) -> None:
-                nonlocal file_count
-                zf.write(src, arc.replace("\\", "/"))
-                file_count += 1
-
-            # 1. Full .git directory
-            git_dir = ROOT / ".git"
-            for r, dirs, files in os.walk(git_dir):
-                for fname in sorted(files):
-                    if fname.endswith(".lock"):
-                        continue
-                    src = Path(r) / fname
-                    add_file(src, str(src.relative_to(ROOT)))
-
-            # 2. Root active files
-            added_root: set[Path] = set()
-            for pattern in INCLUDE_ROOT_GLOBS:
-                for p in sorted(ROOT.glob(pattern)):
-                    if p.is_file() and p not in added_root:
-                        add_file(p, p.name)
-                        added_root.add(p)
-
-            # 3. Active source/test/tool/example directories
-            for folder in INCLUDE_DIRS:
-                base = ROOT / folder
-                if not base.is_dir():
-                    continue
-                for r, dirs, files in os.walk(base):
-                    dirs[:] = sorted(d for d in dirs if d not in SKIP_DIR_NAMES)
-                    for fname in sorted(files):
-                        if fname in SKIP_FILE_NAMES or fname.endswith(SKIP_FILE_SUFFIXES):
-                            continue
-                        src = Path(r) / fname
-                        add_file(src, str(src.relative_to(ROOT)))
-
-            # 4. Consistent SQLite DB snapshots + referenced meshes (no originals/renders/settings)
-            add_file(plant_snap, "data/plant/plant.sqlite3")
-            add_file(demo_snap, "data/demo/plant.sqlite3")
-            meshes_dir = ROOT / "data" / "plant" / "meshes"
-            if meshes_dir.is_dir():
-                for p in sorted(meshes_dir.iterdir()):
-                    if p.is_file():
-                        add_file(p, f"data/plant/meshes/{p.name}")
-
-        zip_sha = sha256_file(tmp_zip)
-        os.replace(tmp_zip, out_zip)
-    return file_count, zip_sha, db_sha
+def parts_present(checkpoints_dir: Path, spec: dict | None) -> bool:
+    if not spec or not spec.get("parts"):
+        return False
+    return all((checkpoints_dir / part["name"]).is_file() for part in spec["parts"])
 
 
 def cmd_push(args: argparse.Namespace) -> int:
@@ -319,7 +395,6 @@ def cmd_push(args: argparse.Namespace) -> int:
                 "Run pull first or pass --force."
             )
 
-    # Verify DB before pushing
     ver = verify_plant(ROOT / "data" / "plant", require_files=not args.lite_verify)
     if not ver["ok"]:
         raise RuntimeError(f"chp.verify failed before push: {ver['errors']}")
@@ -327,16 +402,40 @@ def cmd_push(args: argparse.Namespace) -> int:
     copied_orig = sync_originals_to_drive(drive_root)
     date_str = dt.datetime.now().strftime("%Y-%m-%d")
     seq = next_sequence(checkpoints_dir, date_str)
-    zip_name = f"chp_v{local_db['version']}_{date_str}_{seq:02d}_pc.zip"
-    out_zip = checkpoints_dir / zip_name
+    max_part = args.max_part_bytes
 
-    file_count, zip_sha, db_sha = build_checkpoint_zip(out_zip)
+    with tempfile.TemporaryDirectory(prefix="chp_sync_stage_") as tmp:
+        tmp_dir = Path(tmp)
+        code_zip = tmp_dir / "code.zip"
+        code_entries = build_code_zip(code_zip)
+        code_name = f"chp_code_{date_str}_{seq:02d}_pc.zip"
+        code_spec = write_chunked_archive(code_zip, checkpoints_dir, code_name, max_part)
+        code_spec["entries"] = code_entries
+
+        # Reuse existing DB parts on Drive if plant.sqlite3 version_hash & db_sha256 are unchanged
+        reuse_db = (
+            not args.force_db
+            and latest is not None
+            and latest.get("schema_version") == 2
+            and latest.get("version_hash") == local_db["version_hash"]
+            and latest.get("db_sha256") == local_db["db_sha256"]
+            and parts_present(checkpoints_dir, latest.get("db"))
+        )
+        if reuse_db:
+            db_spec = latest["db"]
+            db_sha = latest["db_sha256"]
+        else:
+            db_zip = tmp_dir / "db.zip"
+            db_entries, db_sha = build_db_zip(db_zip, tmp_dir)
+            db_name = f"chp_db_v{local_db['version']}_{date_str}_{seq:02d}_pc.zip"
+            db_spec = write_chunked_archive(db_zip, checkpoints_dir, db_name, max_part)
+            db_spec["entries"] = db_entries
+
     manifest = {
-        "schema_version": 1,
-        "latest_zip": zip_name,
-        "zip_sha256": zip_sha,
-        "zip_bytes": out_zip.stat().st_size,
-        "zip_entries": file_count,
+        "schema_version": 2,
+        "max_part_bytes": max_part,
+        "code": code_spec,
+        "db": db_spec,
         "model_version": local_db["version"],
         "version_hash": local_db["version_hash"],
         "db_sha256": db_sha,
@@ -348,10 +447,11 @@ def cmd_push(args: argparse.Namespace) -> int:
         "git_branch": git_branch,
         "updated_by": "pc",
         "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-        "base_zip": latest.get("latest_zip") if latest else None,
+        "base_git_head": latest.get("git_head") if latest else None,
         "handoff_note": args.note or "PC checkpoint pushed cleanly.",
         "originals_vault": "data/plant/originals",
         "originals_copied_this_push": copied_orig,
+        "db_reused_from_previous": reuse_db,
     }
     save_json_atomic(checkpoints_dir / "LATEST.json", manifest)
     print(json.dumps(manifest, indent=2))
@@ -364,7 +464,7 @@ def detect_extracted_root(stage_dir: Path) -> Path:
     subdirs = [p for p in stage_dir.iterdir() if p.is_dir()]
     if len(subdirs) == 1 and (subdirs[0] / "chp").is_dir() and (subdirs[0] / "data" / "plant" / "plant.sqlite3").is_file():
         return subdirs[0]
-    raise RuntimeError("Could not locate project root (chp/ + data/plant/plant.sqlite3) inside checkpoint zip.")
+    raise RuntimeError("Could not locate project root (chp/ + data/plant/plant.sqlite3) inside extracted checkpoint.")
 
 
 def check_linear_db_history(local_db: Path, incoming_db: Path) -> tuple[bool, str]:
@@ -386,23 +486,8 @@ def cmd_pull(args: argparse.Namespace) -> int:
     drive_root = Path(args.drive_root)
     checkpoints_dir = drive_root / "checkpoints"
     latest = load_latest(checkpoints_dir)
-    if args.zip:
-        zip_path = checkpoints_dir / args.zip if not Path(args.zip).is_file() else Path(args.zip)
-    elif latest:
-        zip_path = checkpoints_dir / latest["latest_zip"]
-    else:
+    if not latest and not args.zip:
         raise RuntimeError(f"No LATEST.json found in {checkpoints_dir}")
-
-    if not zip_path.is_file():
-        raise RuntimeError(f"Checkpoint zip not found: {zip_path}")
-
-    if latest and not args.zip and latest.get("zip_sha256"):
-        actual_sha = sha256_file(zip_path)
-        if actual_sha != latest["zip_sha256"]:
-            raise RuntimeError(
-                f"Zip SHA-256 mismatch for {zip_path.name}: expected {latest['zip_sha256'][:12]}, got {actual_sha[:12]} "
-                "(Drive may still be syncing)."
-            )
 
     dirty = [line for line in run_git("status", "--porcelain").splitlines() if line.strip()]
     if dirty and not args.force:
@@ -414,10 +499,38 @@ def cmd_pull(args: argparse.Namespace) -> int:
     old_tracked = set(run_git("ls-files").splitlines())
 
     with tempfile.TemporaryDirectory(prefix="chp_sync_pull_") as tmp:
-        stage = Path(tmp) / "extracted"
+        tmp_dir = Path(tmp)
+        stage = tmp_dir / "extracted"
         stage.mkdir(parents=True)
-        with zipfile.ZipFile(zip_path, "r") as zf:
-            zf.extractall(stage)
+
+        pulled_label = ""
+        if args.zip:
+            zip_path = checkpoints_dir / args.zip if not Path(args.zip).is_file() else Path(args.zip)
+            if not zip_path.is_file():
+                raise RuntimeError(f"Checkpoint zip not found: {zip_path}")
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                zf.extractall(stage)
+            pulled_label = zip_path.name
+        elif latest.get("schema_version") == 2 or ("code" in latest and "db" in latest):
+            code_zip = reassemble_archive(checkpoints_dir, latest["code"], tmp_dir / "code.zip")
+            db_zip = reassemble_archive(checkpoints_dir, latest["db"], tmp_dir / "db.zip")
+            with zipfile.ZipFile(code_zip, "r") as zf:
+                zf.extractall(stage)
+            with zipfile.ZipFile(db_zip, "r") as zf:
+                zf.extractall(stage)
+            pulled_label = f"{latest['code']['archive']} + {latest['db']['archive']}"
+        else:
+            # Backward-compatible v1 single-zip manifest (supports single file or parts list)
+            v1_spec = {
+                "archive": latest["latest_zip"],
+                "sha256": latest.get("zip_sha256"),
+                "parts": latest.get("parts") or [{"name": latest["latest_zip"], "sha256": latest.get("zip_sha256")}],
+            }
+            combo_zip = reassemble_archive(checkpoints_dir, v1_spec, tmp_dir / "checkpoint.zip")
+            with zipfile.ZipFile(combo_zip, "r") as zf:
+                zf.extractall(stage)
+            pulled_label = latest["latest_zip"]
+
         src_root = detect_extracted_root(stage)
 
         # Verify incoming DB BEFORE touching live workspace
@@ -439,8 +552,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
 
         # 1. Sync .git if present in checkpoint
         if (src_root / ".git").is_dir():
-            git_backup = backup_dir / "git_head.txt"
-            git_backup.write_text(old_head + "\n", encoding="utf-8")
+            (backup_dir / "git_head.txt").write_text(old_head + "\n", encoding="utf-8")
             shutil.rmtree(ROOT / ".git")
             shutil.copytree(src_root / ".git", ROOT / ".git")
 
@@ -481,7 +593,6 @@ def cmd_pull(args: argparse.Namespace) -> int:
                 if p.is_file():
                     shutil.copy2(p, ROOT / "data" / "plant" / "meshes" / p.name)
 
-    # Pull any new PDFs added on Drive into local originals
     pulled_orig = sync_missing_originals_from_drive(drive_root, ROOT / "data" / "plant" / "plant.sqlite3")
     ver_after = verify_plant(ROOT / "data" / "plant", require_files=False)
     if not ver_after["ok"]:
@@ -493,7 +604,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
         commits = [c for c in run_git("log", f"{old_head}..{new_head}", "--oneline").splitlines() if c.strip()]
 
     result = {
-        "pulled_zip": zip_path.name,
+        "pulled": pulled_label,
         "history_check": hist_msg,
         "backup_dir": str(backup_dir),
         "git_head_before": old_head[:12],
@@ -509,20 +620,22 @@ def cmd_pull(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Sync CHP workspace checkpoints with Google Drive.")
+    parser = argparse.ArgumentParser(description="Sync CHP workspace checkpoints with Google Drive (<=8 MB chunks).")
     parser.add_argument("--drive-root", default=str(DEFAULT_DRIVE_ROOT), help="Mounted Google Drive CHP folder")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("status", help="Compare local workspace against Drive LATEST.json")
 
-    p_push = sub.add_parser("push", help="Build and upload a lightweight ~22 MB checkpoint zip to Drive")
+    p_push = sub.add_parser("push", help="Build and upload <=8 MB chunked code + DB checkpoint archives to Drive")
     p_push.add_argument("--note", default="", help="Handoff note recorded in LATEST.json")
+    p_push.add_argument("--max-part-bytes", type=int, default=DEFAULT_MAX_PART_BYTES, help="Max bytes per file (default 8000000)")
     p_push.add_argument("--allow-dirty", action="store_true", help="Allow pushing with uncommitted git edits")
     p_push.add_argument("--lite-verify", action="store_true", help="Run chp.verify without --require-files")
+    p_push.add_argument("--force-db", action="store_true", help="Always re-upload DB chunks even if unchanged")
     p_push.add_argument("--force", action="store_true", help="Override cloud-ahead guard")
 
-    p_pull = sub.add_parser("pull", help="Pull and verify the latest Drive checkpoint into local workspace")
-    p_pull.add_argument("--zip", default="", help="Specific checkpoint zip name/path instead of LATEST.json")
+    p_pull = sub.add_parser("pull", help="Pull, reassemble, and verify the latest Drive checkpoint into local workspace")
+    p_pull.add_argument("--zip", default="", help="Specific single checkpoint zip name/path instead of LATEST.json")
     p_pull.add_argument("--force", action="store_true", help="Override dirty-tree or history guards")
 
     args = parser.parse_args()
