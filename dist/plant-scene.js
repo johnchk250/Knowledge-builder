@@ -12876,7 +12876,7 @@ const PlantScene=(()=>{
         items.push({
           key,support:sup,supportIndex:idx,assertion:a,
           evidenceId:sup.evidence_id,page:ev?.page||1,locator:ev?.locator||`Page ${ev?.page||1}`,
-          docName:doc?.name||'Source Document',docId:ev?.document_id||'',hasRegion:Array.isArray(sup.region)&&sup.region.length===4
+          docName:doc?.name||'Source Document',docId:ev?.document_id||'',hasRegion:Array.isArray(sup.region)&&sup.region.length===4&&((sup.region[2]-sup.region[0])*(sup.region[3]-sup.region[1])<0.75)
         });
       });
     };
@@ -13013,16 +13013,18 @@ const PlantScene=(()=>{
     const d=docMap.get(ev.document_id)||{name:'Engineering Source Document',media_type:'application/pdf'};
     const ws=(typeof workspace!=='undefined'&&workspace)?workspace:'plant';
     const region=Array.isArray(sup.region)&&sup.region.length===4?sup.region:null;
+    const isFullSheet=Boolean(region&&(region[2]-region[0])*(region[3]-region[1])>=0.75);
+    const focusedRegion=region&&!isFullSheet?region:null;
     const pillsHtml=evList.length?`<div class="ps-wb-source-pills">${evList.slice(0,18).map((item,idx)=>{
       const isCur=item.evidenceId===sup.evidence_id&&JSON.stringify(item.support.region||null)===JSON.stringify(region);
       return `<button type="button" class="ps-wb-src-pill ${isCur?'is-active':''}" data-action="scene-wb-src-pick" data-assertion="${safe(item.assertion.id)}" data-support="${item.supportIndex}">${safe(item.locator)} · ${safe(item.docName.slice(0,24))}${item.hasRegion?' 📐':''}</button>`;
     }).join('')}</div>`:'';
 
-    const cropHtml=region&&d.media_type==='application/pdf'
-      ?`<div><div class="ps-inspector-label" style="margin-bottom:4px">CITED DRAWING / TABLE REGION CROP</div><a class="ps-wb-crop-frame" href="/api/evidence-detail/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}&region=${region.join(',')}" target="_blank" rel="noopener" title="Click to open high-res region crop in new tab"><img src="/api/evidence-detail/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}&region=${region.join(',')}" alt="Cited region crop from page ${ev.page||1}"></a></div>`
+    const cropHtml=focusedRegion&&d.media_type==='application/pdf'
+      ?`<div><div class="ps-inspector-label" style="margin-bottom:4px">CITED DRAWING / TABLE REGION CROP</div><a class="ps-wb-crop-frame" href="/api/evidence-detail/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}&region=${focusedRegion.join(',')}" target="_blank" rel="noopener" title="Click to open high-res region crop in new tab"><img src="/api/evidence-detail/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}&region=${focusedRegion.join(',')}" alt="Cited region crop from page ${ev.page||1}"></a></div>`
       :'';
     const pageHtml=(ev.image!==false&&d.media_type==='application/pdf')
-      ?`<details ${cropHtml?'':'open'}><summary style="font-weight:700;font-size:12px;cursor:pointer;color:#1e4631">Full Rendered Source Page (p.${ev.page||1})${region?' — Cited Region Highlighted':''}</summary><div class="ps-wb-page-frame" style="margin-top:6px"><img src="/api/render/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}" alt="Rendered source page ${ev.page||1}">${region?`<div class="region" style="left:${region[0]*100}%;top:${region[1]*100}%;width:${(region[2]-region[0])*100}%;height:${(region[3]-region[1])*100}%"></div>`:''}</div></details>`
+      ?`<details ${cropHtml?'':'open'}><summary style="font-weight:700;font-size:12px;cursor:pointer;color:#1e4631">Full Rendered Source Page (p.${ev.page||1})${focusedRegion?' — Cited Region Highlighted':(isFullSheet?' — Full Cited Sheet':'')}</summary><div class="ps-wb-page-frame" style="margin-top:6px"><img src="/api/render/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}" alt="Rendered source page ${ev.page||1}">${focusedRegion?`<div class="region" style="left:${focusedRegion[0]*100}%;top:${focusedRegion[1]*100}%;width:${(focusedRegion[2]-focusedRegion[0])*100}%;height:${(focusedRegion[3]-focusedRegion[1])*100}%"></div>`:''}</div></details>`
       :'';
     const quoteHtml=sup.quote?`<div><div class="ps-inspector-label" style="margin-bottom:4px">VERBATIM CITED QUOTE</div><blockquote class="ps-wb-quote">${safe(sup.quote)}</blockquote></div>`:'';
     const textHtml=cachedRow?.text?`<details><summary style="font-weight:650;font-size:11.5px;cursor:pointer;color:#355240">Extracted Page Text (${cachedRow.text.length.toLocaleString()} chars)</summary><pre class="source-text" style="max-height:220px;overflow:auto;font-size:11px;margin-top:6px">${safe(cachedRow.text)}</pre></details>`:'';
