@@ -1,29 +1,118 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CHP Operations Helper</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/plant-explorer.css"><link rel="stylesheet" href="/plant-scene.css"></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Maitree CHP — Spatial Knowledge Studio</title>
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/plant-explorer.css">
+  <link rel="stylesheet" href="/plant-scene.css">
+</head>
 <body>
 <div class="shell">
-  <aside class="sidebar">
-    <a class="brand" href="#overview"><span class="brand-mark">CHP</span><span>MAITREE<br><strong>Plant Explorer</strong></span></a>
-    <div class="workspace-label">PLANT WORKSPACE</div>
-    <nav aria-label="Main navigation">
-      <a href="#overview" data-nav="overview"><span>◇</span> Plant Explorer</a>
-      <a href="#networks" data-nav="networks"><span>⇄</span> Flow &amp; Network Tracer</a>
-      <a href="#sources" data-nav="sources"><span>⌕</span> Evidence Search</a>
-      <a href="#desk" data-nav="desk" title="Operations desk &amp; Operating history"><span>◫</span> Operations &amp; Log</a>
-      <a href="#documents" data-nav="documents"><span>▤</span> Source Documents <b id="doc-count"></b></a>
-      <a href="#review" data-nav="review"><span>✓</span> Review Queue <b id="review-count"></b></a>
-      <a href="#corrections" data-nav="corrections"><span>✎</span> Stage Corrections</a>
-      <a href="#history" data-nav="history"><span>↶</span> Version History</a>
-      <a href="#understanding" data-nav="understanding"><span>◎</span> AI Brief &amp; Notes</a>
+  <aside class="nav-rail" aria-label="Primary workspace navigation">
+    <a class="rail-brand" href="#overview" title="Maitree 2×660 MW CHP — Plant Atlas">
+      <span class="rail-mark">CHP</span>
+    </a>
+
+    <nav class="rail-nav" aria-label="Main workspaces">
+      <a href="#overview" class="rail-item" data-nav="overview" data-tip="Plant Atlas (2.5D · 3D · Dossier)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L3 7l9 5 9-5-9-5zM3 12l9 5 9-5M3 17l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="rail-lbl">Atlas</span>
+      </a>
+
+      <a href="#networks" class="rail-item" data-nav="networks" data-tip="Flow &amp; Network Tracer">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="6" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="19" cy="6" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="12" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7.5 6h9M6.2 8.2L10.8 15.8M17.8 8.2L13.2 15.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <span class="rail-lbl">Trace</span>
+      </a>
+
+      <a href="#documents" class="rail-item" data-nav="documents" data-tip="Document Vault &amp; Evidence Search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 2v6h6M8 13h8M8 17h5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <b class="rail-badge" id="doc-count"></b>
+        <span class="rail-lbl">Docs</span>
+      </a>
+
+      <a href="#desk" class="rail-item" data-nav="desk" data-tip="Shift Desk, Watchlist &amp; Log">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 9h8M8 13h6M8 17h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <b class="rail-badge is-amber" id="watch-count"></b>
+        <span class="rail-lbl">Shift</span>
+      </a>
+
+      <a href="#review" class="rail-item" data-nav="review" data-tip="Knowledge Curation (Review · Model · Ontology · Health)">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3L22 4" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <b class="rail-badge is-blue" id="review-count"></b>
+        <span class="rail-lbl">Curate</span>
+      </a>
     </nav>
-    <div class="sidebar-bottom"><a href="#settings" data-nav="settings">⚙ &nbsp; AI Backends</a><div class="local-status"><span class="status-light"></span> Stored on this computer</div><button id="switch-workspace" class="workspace-switch">Open offline walkthrough ↗</button></div>
+
+    <div class="rail-bottom">
+      <button type="button" id="open-cmd" class="rail-item" data-tip="Command Palette (⌘K / Ctrl+K)" aria-label="Open Command Palette">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/></svg>
+        <span class="rail-lbl">⌘K</span>
+      </button>
+
+      <button type="button" id="theme-toggle" class="rail-item" data-tip="Toggle Control-Room Dark Mode" aria-label="Toggle Dark Mode">
+        <svg id="theme-icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <svg id="theme-icon-sun" class="hidden" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span class="rail-lbl">Theme</span>
+      </button>
+
+      <button type="button" id="switch-workspace" class="rail-item" data-tip="Switch Plant / Offline Demo" aria-label="Switch workspace">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="rail-lbl" id="workspace-rail-lbl">Plant</span>
+      </button>
+
+      <button type="button" id="export" class="rail-item" data-tip="Export Plant JSON" aria-label="Export JSON">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span class="rail-lbl">Export</span>
+      </button>
+
+      <a href="#settings" class="rail-item" data-nav="settings" data-tip="AI Backends &amp; Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+        <span class="rail-lbl" id="model-version-short">v0</span>
+      </a>
+    </div>
   </aside>
-  <div class="main-shell"><header class="topbar"><div class="topbar-left"><a class="topbar-brand" href="#overview"><span class="topbar-mark">CHP</span><div><strong>MAITREE</strong><small>Plant Workspace</small></div></a><nav class="topbar-nav" aria-label="Unified workspace navigation"><a href="#overview" data-nav="overview">◇ Plant Explorer</a><a href="#networks" data-nav="networks">⇄ Network Tracer</a><a href="#sources" data-nav="sources">⌕ Evidence Search</a><a href="#desk" data-nav="desk" title="Operations desk &amp; Operating history">◫ Operations &amp; Log</a><a href="#documents" data-nav="documents">▤ Documents <b id="top-doc-count"></b></a><a href="#review" data-nav="review">✓ Review <b id="top-review-count"></b></a><details class="topbar-more" id="topbar-more"><summary>More ▾</summary><div class="topbar-more-menu"><a href="#corrections" data-nav="corrections">✎ Stage Corrections</a><a href="#history" data-nav="history">↶ Version History &amp; Backup</a><a href="#understanding" data-nav="understanding">◎ AI Brief &amp; Guidance</a><a href="#settings" data-nav="settings">⚙ AI Backends</a></div></details></nav></div><div class="top-actions"><span id="workspace-badge" class="badge">Your plant</span><span id="model-version">Version 0</span><button class="button small secondary" id="export">Export JSON</button></div></header>
-  <main id="main" tabindex="-1"><div class="empty"><h1>Opening your workspace…</h1><p>If you opened this HTML file directly, launch start.bat or start.sh instead.</p></div></main>
-  <footer><span>CHP Operations Helper <span class="muted">/</span> v0.5 Unified</span><span>Evidence retained. Changes reviewed.</span></footer></div>
+
+  <div class="main-shell">
+    <main id="main" tabindex="-1">
+      <div class="empty">
+        <h1>Opening your workspace…</h1>
+        <p>If you opened this HTML file directly, launch start.bat or start.sh instead.</p>
+      </div>
+    </main>
+    <footer class="app-footer">
+      <span>Maitree CHP Spatial Knowledge Studio <span class="muted">/</span> <span id="workspace-badge" class="badge">Your plant</span> <span id="model-version" class="muted">Version 0</span></span>
+      <span>Stored locally · Evidence retained · Changes reviewed</span>
+    </footer>
+  </div>
 </div>
-<dialog id="dialog"><div class="dialog-top"><h2 id="dialog-title"></h2><button id="close-dialog" class="icon-button" aria-label="Close dialog">×</button></div><div id="dialog-body"></div></dialog>
+
+<dialog id="dialog">
+  <div class="dialog-top">
+    <h2 id="dialog-title"></h2>
+    <button id="close-dialog" class="icon-button" aria-label="Close dialog">×</button>
+  </div>
+  <div id="dialog-body"></div>
+</dialog>
+
+<dialog id="cmd-palette" class="cmd-palette" aria-label="Global Command Palette">
+  <div class="cmd-head">
+    <span class="cmd-icon">⌘</span>
+    <input id="cmd-input" type="search" autocomplete="off" placeholder="Jump to equipment, document, or view… (try t:EAC-1A, d:Bunker, c: conflicts, l:EBC-1)">
+    <button type="button" id="close-cmd" class="icon-button" aria-label="Close command palette">×</button>
+  </div>
+  <div class="cmd-hints">
+    <span><b>tag</b> open schematic</span>
+    <span><b>t:tag</b> trace network</span>
+    <span><b>d:text</b> search 270 docs</span>
+    <span><b>l:tag</b> log shift note</span>
+    <span><b>c:</b> open conflicts</span>
+    <span class="cmd-kbd">↑↓ navigate · ↵ open · Esc close</span>
+  </div>
+  <div id="cmd-results" class="cmd-results" role="listbox"></div>
+</dialog>
+
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/plant-model.js" defer></script>
 <script src="/plant-scene-model.js" defer></script>
@@ -31,4 +120,5 @@
 <script src="/plant-explorer.js" defer></script>
 <script src="/operations-ui.js" defer></script>
 <script src="/app.js" defer></script>
-</body></html>
+</body>
+</html>

@@ -5,7 +5,7 @@ import queue
 import threading
 import time
 from pathlib import Path
-from .store import Store, uid, now, dumps
+from .store import Store, uid, now, dumps, fast_loads
 from .ingest import ingest, save_bytes
 from .patches import PATCH_GUIDE, validate, commit, visual_evidence_for_run
 from .providers import APIProvider, SessionProvider, DEFAULTS, KEY_ENVS, SESSION_PROVIDERS, discover_session_models
@@ -25,12 +25,15 @@ class Service:
         self.lock=threading.RLock()
         self.jobs=queue.Queue()
         self.model_cache={}
+        self._state_cache={}
         for store in self.stores.values():
             understanding.initialize(store)
             legacy_assets.initialize(store)
             with store.transaction() as db:
                 db.execute("UPDATE runs SET status='interrupted',error='Application stopped before this analysis completed. Retry from the document.' WHERE status IN ('queued','running')")
                 db.execute('CREATE TABLE IF NOT EXISTS run_steps(id TEXT PRIMARY KEY,run_id TEXT NOT NULL REFERENCES runs(id),stage TEXT NOT NULL,request TEXT NOT NULL,response TEXT NOT NULL,created TEXT NOT NULL)')
+                db.execute('CREATE INDEX IF NOT EXISTS run_steps_run_stage ON run_steps(run_id, stage, created)')
+                db.execute('CREATE INDEX IF NOT EXISTS run_steps_stage ON run_steps(stage)')
                 for action in ['UPDATE','DELETE']:
                     db.execute(f"CREATE TRIGGER IF NOT EXISTS immutable_steps_{action} BEFORE {action} ON run_steps BEGIN SELECT RAISE(ABORT, 'immutable record'); END")
         self.worker=threading.Thread(target=self.work,daemon=True)
@@ -84,30 +87,86 @@ class Service:
         rows=store.rows('SELECT * FROM proposals WHERE id=?',(pid,))
         if not rows: raise ValueError('Proposal not found')
         p=rows[0]
-        return {**p,'body':json.loads(p['body']),'findings':json.loads(p['findings'])}
+        return {**p,'body':fast_loads(p['body']),'findings':fast_loads(p['findings'])}
+
+    def _state_signature(self, store):
+        st = store.path.stat() if store.path.exists() else None
+        mtime_key = (st.st_mtime_ns, st.st_size) if st else (0, 0)
+        cached_sig = getattr(store, '_last_stat_sig', None)
+        if cached_sig and cached_sig[0] == mtime_key:
+            return cached_sig[1]
+        sig_row = store.rows("SELECT (SELECT value FROM meta WHERE key='version') ver, (SELECT max(revision) FROM context_revisions) u_rev, (SELECT count(*) FROM documents) doc_n, (SELECT count(*) FROM proposals) prop_n, (SELECT count(*) FROM proposals WHERE status='pending') pend_n, (SELECT count(*) FROM proposal_edits) edit_n, (SELECT count(*) FROM operational_events) evt_n, (SELECT count(*) FROM context_suggestions) sug_n, (SELECT count(*) FROM context_decisions) dec_n")[0]
+        active_runs = tuple(
+            (r['id'], r['status'], r['progress'], r['error'])
+            for r in store.rows("SELECT id,status,progress,error FROM runs WHERE status IN ('queued','running') ORDER BY created DESC")
+        )
+        full_sig = (mtime_key, tuple(sig_row.values()), active_runs)
+        store._last_stat_sig = (mtime_key, full_sig)
+        return full_sig
 
     def state(self, workspace):
         store=self.store(workspace)
+        sig = self._state_signature(store)
+        cached = self._state_cache.get(workspace)
+        if cached and cached[0] == sig:
+            return cached[1]
+
         intakes={}
         for row in store.rows("SELECT run_id,json_extract(response,'$.intake_assessment') assessment FROM run_steps WHERE stage='propose' AND json_type(response,'$.intake_assessment')='object'"):
-            intakes.setdefault(row['run_id'],[]).append(json.loads(row['assessment']))
+            intakes.setdefault(row['run_id'],[]).append(fast_loads(row['assessment']))
         model=store.model()
-        raw_proposals=store.rows('SELECT * FROM proposals ORDER BY created DESC')
+
+        # Fetch full body ONLY for pending proposals and the 25 most recent proposals;
+        # for older historical proposals, extract summary & operation_count directly in SQLite!
+        full_rows = store.rows('''
+            SELECT id, run_id, document_id, base_version, body, status, findings, created, decision
+            FROM proposals
+            WHERE status='pending' OR id IN (SELECT id FROM proposals ORDER BY created DESC LIMIT 25)
+            ORDER BY created DESC
+        ''')
+        full_by_id = {r['id']: r for r in full_rows}
+        meta_rows = store.rows('''
+            SELECT id, run_id, document_id, base_version, status, findings, created, decision,
+                   json_extract(body, '$.summary') AS summary,
+                   json_array_length(body, '$.operations') AS operation_count
+            FROM proposals
+            ORDER BY created DESC
+        ''')
         proposals=[]
-        for idx,p in enumerate(raw_proposals):
-            body=json.loads(p['body'])
-            findings=json.loads(p['findings'])
-            ops=body.get('operations') or []
-            if p['status']=='pending' or idx<25:
-                proposals.append({**p,'body':body,'operation_count':len(ops),'findings':findings})
+        for idx, m in enumerate(meta_rows):
+            pid = m['id']
+            findings = fast_loads(m['findings'])
+            if m['status'] == 'pending' or idx < 25:
+                p = full_by_id.get(pid)
+                if p is None:
+                    p = store.rows('SELECT * FROM proposals WHERE id=?', (pid,))[0]
+                body = fast_loads(p['body'])
+                ops = body.get('operations') or []
+                proposals.append({**p, 'body': body, 'operation_count': len(ops), 'findings': findings})
             else:
-                proposals.append({**p,'body':{'summary':body.get('summary',''),'operations':[]},'operation_count':len(ops),'trimmed':True,'findings':findings})
-        return {'workspace':workspace,'model':model,'understanding':understanding.state(store),'events':operating_model.events(store,model=model), 'intake_policy':usage_intake.POLICY,'intakes':intakes,
-                'evidence_index':store.rows('SELECT id,document_id,page,locator FROM evidence ORDER BY document_id,page'),
-                'documents':store.rows('SELECT d.*,(SELECT count(*) FROM evidence e WHERE e.document_id=d.id) evidence_count FROM documents d ORDER BY created DESC'),
-                'proposals':proposals,
-                'runs':store.rows('SELECT * FROM runs ORDER BY created DESC'),
-                'versions':store.rows('SELECT version,proposal_id,created,summary,hash FROM versions ORDER BY version DESC')}
+                op_count = m['operation_count'] if m['operation_count'] is not None else 0
+                proposals.append({
+                    'id': pid,
+                    'run_id': m['run_id'],
+                    'document_id': m['document_id'],
+                    'base_version': m['base_version'],
+                    'body': {'summary': m['summary'] or '', 'operations': []},
+                    'status': m['status'],
+                    'findings': findings,
+                    'created': m['created'],
+                    'decision': m['decision'],
+                    'operation_count': op_count,
+                    'trimmed': True,
+                })
+
+        res = {'workspace':workspace,'model':model,'understanding':understanding.state(store),'events':operating_model.events(store,model=model), 'intake_policy':usage_intake.POLICY,'intakes':intakes,
+               'evidence_index':store.rows('SELECT id,document_id,page,locator FROM evidence ORDER BY document_id,page'),
+               'documents':store.rows('SELECT d.*, coalesce(ec.cnt, 0) evidence_count FROM documents d LEFT JOIN (SELECT document_id, count(*) cnt FROM evidence GROUP BY document_id) ec ON ec.document_id=d.id ORDER BY d.created DESC'),
+               'proposals':proposals,
+               'runs':store.rows('SELECT * FROM runs ORDER BY created DESC'),
+               'versions':store.rows('SELECT version,proposal_id,created,summary,hash FROM versions ORDER BY version DESC')}
+        self._state_cache[workspace] = (sig, res)
+        return res
 
     def transmission(self,workspace,doc_id):
         store=self.store(workspace)
@@ -171,6 +230,10 @@ class Service:
             summaries=[]
             if any(not e['text'].strip() for e in evidence) and not config['vision']:
                 raise ValueError('Some evidence has no text. Enable vision to process this scanned/image document; pages will not be silently skipped.')
+            ev_doc_map = {
+                r['id']: r
+                for r in store.rows('SELECT e.id,e.page,e.locator,d.name,d.revision,d.authority FROM evidence e JOIN documents d ON d.id=e.document_id')
+            }
             for index,e in enumerate(evidence):
                 understanding.check_run(store,run_id)
                 if store.version()!=run['base_version']: raise ValueError('Plant model changed during analysis. Retry against the current version.')
@@ -180,7 +243,7 @@ class Service:
                 if config['vision'] and e['image']:
                     images=[{'id':e['id'],'data':base64.b64encode((store.root/'renders'/e['image']).read_bytes()).decode()}]
                 source={'document':{k:doc[k] for k in ['id','name','revision','authority']},'evidence':{k:e[k] for k in ['id','page','locator','text']}}
-                metadata=json.loads(e['metadata'])
+                metadata=fast_loads(e['metadata'])
                 table_data={k:metadata[k] for k in ('table_header_candidate','table_rows','table_candidates') if k in metadata}
                 if table_data:
                     if len(dumps(table_data))>16000: raise ValueError('Source table context exceeds 16,000 characters; split/export a smaller related table range.')
@@ -192,7 +255,7 @@ class Service:
                 if any(not isinstance(discovery.get(k),list) or len(discovery[k])>200 or any(not isinstance(x,str) or len(x)>200 for x in discovery[k]) for k in ['mentions','concepts']):
                     raise ValueError('Invalid tag discovery response from the model.')
                 self.step(store,run_id,'discover',source,discovery,images,discovery_system)
-                context=store.relevant(discovery['mentions'],discovery['concepts'])
+                context=store.relevant(discovery['mentions'],discovery['concepts'],limit=14000)
                 # Add bounded provenance of current facts so authority and revision can be weighed.
                 context['source_support']=[]
                 wanted={a['id'] for a in context['assertions']}
@@ -200,9 +263,11 @@ class Service:
                     if a['id'] in wanted:
                         refs=[]
                         for s in a['evidence'] + (a.get('context_record') or {}).get('provenance',{}).get('evidence',[]):
-                            rows=store.rows('SELECT e.id,e.page,e.locator,d.name,d.revision,d.authority FROM evidence e JOIN documents d ON d.id=e.document_id WHERE e.id=?',(s['evidence_id'],))
-                            if rows: refs.append({**rows[0],'quote':s.get('quote','')[:500]})
+                            ev_meta = ev_doc_map.get(s['evidence_id'])
+                            if ev_meta: refs.append({**ev_meta,'quote':s.get('quote','')[:500]})
                         context['source_support'].append({'assertion_id':a['id'],'sources':refs})
+                while len(dumps(context))>24000 and context['source_support']:
+                    context['source_support'].pop()
                 if len(dumps(context))>24000: raise ValueError('Relevant knowledge with provenance exceeds the 24,000-character budget. Split the source scope.')
                 # Include all staged changes while they fit, never silently omit dependencies.
                 if len(dumps(body['operations']))>24000: raise ValueError('This document produces too much staged knowledge for one bounded proposal. Split it into related sections.')

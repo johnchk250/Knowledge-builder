@@ -1,7 +1,7 @@
 """Operator-reviewed project memory, independent of evidence-backed plant facts."""
 import json
 import math
-from .store import dumps, now, uid, normalize, tag_candidates
+from .store import dumps, now, uid, normalize, tag_candidates, fast_loads
 
 DEFAULT_BRIEF = '''Purpose: Progressively turn messy information about the Coal Handling Plant (CHP) section of a coal-based thermal power plant into a coherent, structured, machine-readable plant knowledge model. The operator should not have to design the complete plant schema in advance. This is long-running knowledge construction across many documents, not document summarization or simple RAG.
 
@@ -31,6 +31,7 @@ def initialize(store):
     with store.transaction() as db:
         db.execute('CREATE TABLE IF NOT EXISTS context_revisions(revision INTEGER PRIMARY KEY,brief TEXT NOT NULL,notes TEXT NOT NULL,created TEXT NOT NULL,reason TEXT NOT NULL)')
         db.execute('CREATE TABLE IF NOT EXISTS context_suggestions(id TEXT PRIMARY KEY,run_id TEXT REFERENCES runs(id),proposal_id TEXT REFERENCES proposals(id),body TEXT NOT NULL,author TEXT NOT NULL,errors TEXT NOT NULL,created TEXT NOT NULL)')
+        db.execute('CREATE INDEX IF NOT EXISTS context_suggestions_created ON context_suggestions(created DESC)')
         db.execute('CREATE TABLE IF NOT EXISTS context_decisions(suggestion_id TEXT PRIMARY KEY REFERENCES context_suggestions(id),decision TEXT NOT NULL,revision INTEGER,created TEXT NOT NULL)')
         for table in ['context_revisions','context_suggestions','context_decisions']:
             for action in ['UPDATE','DELETE']:
@@ -48,12 +49,12 @@ def initialize(store):
 def current(store,db=None):
     rows=store.rows('SELECT * FROM context_revisions ORDER BY revision DESC LIMIT 1',db=db)
     row=rows[0]
-    return {**row,'notes':json.loads(row['notes'])}
+    return {**row,'notes':fast_loads(row['notes'])}
 
 
 def state(store):
     return {**current(store),'history':store.rows('SELECT revision,created,reason FROM context_revisions ORDER BY revision DESC'),
-            'suggestions':[{**r,'body':json.loads(r['body']),'errors':json.loads(r['errors'])} for r in store.rows('SELECT s.*,coalesce(d.decision,\'pending\') status FROM context_suggestions s LEFT JOIN context_decisions d ON d.suggestion_id=s.id ORDER BY s.created DESC')]}
+            'suggestions':[{**r,'body':fast_loads(r['body']),'errors':fast_loads(r['errors'])} for r in store.rows('SELECT s.*,coalesce(d.decision,\'pending\') status FROM context_suggestions s LEFT JOIN context_decisions d ON d.suggestion_id=s.id ORDER BY s.created DESC')]}
 
 
 def note_fields(note):
@@ -142,13 +143,23 @@ def context(snapshot,store,terms=(),plant_context=None):
         match=not n['scope'] or any(any(k==s or (len(s)>2 and s in k) for k in keys) for scope in n['scope'] for s in tag_candidates(scope))
         if match: selected.append({k:n[k] for k in ['id','kind','text','scope','origin']})
         else: omitted.append(n['id'])
-    model=store.model();ids={e['id'] for e in (plant_context or {}).get('entities',[])}
+    model=store.model()
+    ctx_entities=(plant_context or {}).get('entities',[])
+    ids={e['id'] for e in ctx_entities}
+    active_assertions=[a for a in model['assertions'] if not a['retirement']]
+    known_types=set()
+    classified_subjects=set()
+    for a in active_assertions:
+        if a['predicate']=='instance_of':
+            known_types.add(a['value'])
+            classified_subjects.add(a['canonical_subject'])
     recap={'plant_version':model['version'],'completeness':'Partial, built only from accepted evidence; never assume this is the whole plant.',
-           'entity_count':len([e for e in model['entities'] if e['canonical_id']==e['id'] and not e.get('inactive')]),'active_assertion_count':len([a for a in model['assertions'] if not a['retirement']]),
+           'entity_count':sum(1 for e in model['entities'] if e['canonical_id']==e['id'] and not e.get('inactive')),
+           'active_assertion_count':len(active_assertions),
            'unresolved_conflict_count':len(model['conflicts']),
            'relevant_conflicts':[c for c in model['conflicts'] if c['subject'] in ids],
-           'known_entity_types':sorted({a['value'] for a in model['assertions'] if a['predicate']=='instance_of' and not a['retirement']})[:30],
-           'relevant_unclassified_entities':[e['id'] for e in (plant_context or {}).get('entities',[]) if not any(a['canonical_subject']==e['id'] and a['predicate']=='instance_of' and not a['retirement'] for a in model['assertions'])]}
+           'known_entity_types':sorted(known_types)[:30],
+           'relevant_unclassified_entities':[e['id'] for e in ctx_entities if e['id'] not in classified_subjects]}
     result={'revision':snapshot['revision'],'project_brief':snapshot['brief'],'reviewed_notes':selected,'omitted_out_of_scope_note_ids':omitted,'derived_model_recap':recap}
     if len(dumps(result))>16000: raise ValueError('Relevant project understanding exceeds 16,000 characters. Narrow note scopes or shorten guidance before analysis.')
     return result
@@ -156,6 +167,6 @@ def context(snapshot,store,terms=(),plant_context=None):
 
 def check_run(store,run_id,db=None):
     if not store.rows("SELECT name FROM sqlite_master WHERE name='context_revisions'",db=db): return
-    manifest=json.loads(store.rows('SELECT manifest FROM runs WHERE id=?',(run_id,),db)[0]['manifest'])
+    manifest=fast_loads(store.rows('SELECT manifest FROM runs WHERE id=?',(run_id,),db)[0]['manifest'])
     if manifest.get('understanding_revision')!=current(store,db)['revision']:
         raise ValueError('Project understanding changed, or this proposal predates project memory. Reject and re-analyze using the current guidance.')

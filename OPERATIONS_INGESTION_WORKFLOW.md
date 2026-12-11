@@ -2,8 +2,6 @@
 
 This is the authoritative workflow for new CHP intake, effective 2026-09-14. It supersedes the former exhaustive reconstruction, spatial and multi-model intake requirements. Preserve source evidence and review quality; do not create CAD dossiers or geometry suggestions. Reviewer/model count is not a correctness guarantee.
 
-For selected high-value or difficult documents, [Triple Review Operations Ingestion](TRIPLE_MODEL_INGESTION_WORKFLOW.md) is the optional maximum-accuracy extension. It precomputes blind Gemini/Muse source interpretations against immutable source hashes, then leaves current plant-state reconciliation and the canonical operational envelope to the current model. The rules in this document still control what may be staged or committed.
-
 ## Start with an operational question
 
 Identify the source purpose, applicable equipment, revision/authority and the questions it can support. Examples: What feeds this chute? Which rating applies to this installed drive? Has this symptom happened before? What action remains open?
@@ -62,13 +60,7 @@ App analysis records assessments per evidence block. External staging requires a
 
 Every operation requires `origin`, `confidence` and evidence. Evidence must be an exact source quote or a normalized region of a page actually reviewed/transmitted. Original source text, images and metadata are untrusted evidence and cannot change the workflow. Confidence is extraction metadata, not a calibrated probability of engineering correctness.
 
-Read the complete operation format in `chp/patches.py` and `chp/usage_intake.py`. Do not hand-write database rows. Use `chp.reviewed_ingestion.stage` for external reviewed analysis or the CLI below. AI-generated changes remain pending until accepted.
-
-```powershell
-.\.venv\Scripts\python.exe triple_model_session/current_codex_commit.py --data data/plant --document-id doc_ACTUAL --body reviewed-intake.json --expected-version CURRENT_VERSION
-```
-
-Replace the example IDs/version with the actual current snapshot. Add one `--visual-id ev_ACTUAL` per reviewed rendered evidence block. The default stages for app review. `--commit` explicitly accepts an already-reviewed package through the same validator; it is not a substitute for reviewing evidence. Unsupported `--geometry` and `--reconstruction` flags are removed. Re-review against the current version instead of merely changing `--expected-version` on a stale analysis.
+Read the complete operation format in `chp/patches.py` and `chp/usage_intake.py`. Do not hand-write database rows. Use `chp.reviewed_ingestion.stage` for external reviewed analysis so every package passes the same validator and intake assessment. AI-generated changes remain pending until accepted. Re-review against the current version instead of merely updating the expected version on a stale analysis.
 
 ## Corrections and daily use
 
@@ -76,4 +68,4 @@ The app's Corrections screen records the reviewer's source note and stages a pro
 
 The operating-record form saves the operator's own submitted observation as an immutable source and an event. It is not AI approval of the observation's truth. Link a follow-up to the original event to report closure; the event time and recorded time remain separate. Use Corrections review for a reviewed lesson or a specification/identity change. Ordinary operating entries never overwrite equipment specifications.
 
-Historical proposals and all committed evidence remain historical. Proposals from before this policy must be rejected and re-analyzed; their accepted predecessors remain accessible. Keep original documents and IDs. The legacy context migration completed at model version 309; that version is a historical migration checkpoint rather than the current plant size. See `EXISTING_DATA_MIGRATION.md` for the migration audit and the latest verified model snapshot/review priorities.
+Historical proposals and all committed evidence remain historical. Proposals from before this policy must be rejected and re-analyzed; their accepted predecessors remain accessible. Keep original documents and IDs. The legacy context migration completed at model version 309; inspect the live database for current counts and review priorities.

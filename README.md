@@ -1,12 +1,16 @@
-# CHP Operations Helper v0.5
+# Maitree CHP Spatial Knowledge Studio (v1238)
 
-A local, single-user operations workspace built from reviewed plant evidence. Find the applicable drawing, inspect equipment and documented connections, record shift observations and breakdowns, and retain actions and outcomes for later use.
+A local, single-user operations and visual engineering workspace built from reviewed Maitree STPP (2 × 660 MW) Coal Handling Plant evidence. Explore the interactive 2.5D/3D Plant Atlas, trace all five engineering networks, find exact drawing crops and CMap-decoded technical extracts, record shift observations and breakdowns, and retain actions and outcomes locally.
 
-## Continue the detailed plant implementation
+## Live workspace state (v1238)
 
-Read [the five-phase plan](docs/plant-handoff/FIVE_PHASE_PLAN.md) and [saved progress](docs/plant-handoff/phase-progress.json). A general “continue” resumes the indicated phase/batch. Since v628 (3 October 2026) execution is **breadth-first**: every remaining batch is first taken to a Tier-1 backbone across the whole plant, and finer detail is queued in [the depth queue](docs/plant-handoff/current/depth-queue.json) for a second pass. Current inventory and remaining scope are [here](docs/plant-handoff/current/CURRENT_STATUS.md).
+Synchronized to **v1238** (`CHP-Knowledge-Builder-Portable-v1238-Final.zip`, 19 November 2026) with all local originals and renders preserved:
 
-Live state on 3 October 2026: model **v628**, 266 source documents, 5,196 evidence blocks, integrity check clean. The v466 figures further down are historical.
+- **Model version:** **v1238** (`schema_version = 4`, append-only SHA-256 hash chain `v1` → `v1238`, 0 pending proposals)
+- **Source corpus:** **270 source documents**, **5,333 evidence blocks** (including CMap-decoded plain-English technical extracts), **444 reviewed source notes**, with all local originals and page renders verified intact (`python -m chp.verify --data data/plant --require-files`)
+- **Knowledge graph:** **5,974 entity records** (**5,801 active canonical entities**), **6,440 aliases**, **1,147 ontology classes**, **51,407 total assertions** (**46,850 active canonical facts**), and **7,092 active network assertions** (`2,122` mechanical · `1,951` utility · `1,820` control · `627` electrical · `572` material)
+- **Known open evidence gap:** `DQ-B02-002` — DFDS compressor model-to-numbered-unit mapping and unlocated motor source `180055` remain parked until source evidence is available.
+- **Application & UI (v1237–v1238):** Spatial Engineering Studio shell (58 px icon rail, `⌘K`/`Ctrl+K` command palette, dark mode, unified split-screen workbench, 4-level semantic zoom, live multi-network overlay & BFS trace, interactive gate/stream route simulator, 8-archetype 2.5D conveyor profiles with CEMA/pulley/belt banners, on-demand 3D WebGL stacker/reclaimer kinematic models + `?view=split` linked 3D/2.5D studio, conflict heatmap, shift watchlist, compare twin, and SQLite/HTTP/frontend performance optimizations). See [PLANT_EXPLORER.md](PLANT_EXPLORER.md), [ARCHITECTURE.md](ARCHITECTURE.md), and [VISUAL_CHECK_GUIDANCE.md](VISUAL_CHECK_GUIDANCE.md).
 
 ## Start
 
@@ -34,23 +38,11 @@ Ordinary operator entries record what was submitted, not independently verified 
 
 Read [OPERATIONS_INGESTION_WORKFLOW.md](OPERATIONS_INGESTION_WORKFLOW.md). This is the authoritative workflow for app analysis and external reviewers.
 
-For maximum-accuracy review of important or visually dense sources, [TRIPLE_MODEL_INGESTION_WORKFLOW.md](TRIPLE_MODEL_INGESTION_WORKFLOW.md) defines a state-independent precomputed challenger path. Build one prompt package from the original source folder, have Gemini and Muse review the same sources independently ahead of time, validate their hash-bound outputs, then let the current model independently read the source and reconcile all three interpretations against the live plant state. Challengers never write canonical database operations.
-
 Route each source to reference, register, network, operations or mixed intake. Preserve source evidence everywhere and structure only operationally useful knowledge. Every new assertion has a kind and supported conditions/time/basis; every intake states its purpose, supported questions and gaps. Reference intake may add cited search-index notes without equipment facts. CSV/XLSX records and supported PDF tables are parsed as table candidates for review. Never infer a dimension from an unclear drawing.
 
-The app and `triple_model_session/current_codex_commit.py` use the same validator and intake assessment. The external CLI defaults to staging; `--commit` accepts an explicitly reviewed package. Old pending proposals must be rejected and re-analyzed under the new policy. Existing accepted versions remain intact.
+Both the app and `chp.reviewed_ingestion.stage` use the same validator and intake assessment. Old pending proposals must be rejected and re-analyzed under the current policy. Existing accepted versions remain intact.
 
-3D reconstruction is paused: no 3D navigation, analysis prompts, mandatory dossiers or active modeling endpoints. Historical assets/revisions remain included in backups. Old workflow documents now point to the new intake guide; their prior contents are in `docs/archive-pre-operations/`.
-
-## Existing data
-
-For detailed work on another plant section, start with [CONTINUATION_GUIDE.md](docs/plant-handoff/CONTINUATION_GUIDE.md) and the [ready-to-paste agent prompt](docs/plant-handoff/READY_TO_PASTE_PROMPT.md), reviewed 1 October 2026 against live **v558**. [PLANT_MODEL_IMPLEMENTATION_HANDOFF.md](PLANT_MODEL_IMPLEMENTATION_HANDOFF.md) links the section plans, source/target inventories, findings and implementation batches. Its inventories remain the historical **v510** baseline; the silo and crusher implementations are recorded in later reports/checkpoints. The v466 figures below are also historical. Inspect the live model for current counts.
-
-Read [EXISTING_DATA_MIGRATION.md](EXISTING_DATA_MIGRATION.md). The deterministic legacy migration finished at model version 309; those counts are historical migration evidence, not the present plant inventory. There is no need to re-upload that corpus or manually backfill its operational context.
-
-As of **2026-09-18, model version 466**, the live store contains **266 source documents, 5,196 evidence blocks, 1,071 canonical identities and 7,655 active assertions**. Canonical identities currently project as **845 equipment, 171 document records and 55 unclassified records**. All active assertions have operational context. There are **516 active `part_of` relationships** and **517 documented network connections**: 212 material, 164 utility, 139 control and 2 mechanical; no documented electrical network edge is present yet. The deterministic model checker reports **0 formal conflicts** and the review queue has **0 pending proposals**. Integrity verification passes all 266 documents, 5,196 evidence blocks and 466 version records.
-
-Current review should therefore focus on semantic and coverage gaps rather than legacy context backfill: classify or resolve the 55 unclassified identities where evidence permits, inspect the 29 canonical identities with no active fact or relationship, establish installed-asset/applicability scope where generic and numbered identities coexist, reconcile explicitly retained source discrepancies, and expand mechanical/electrical and other sparse networks only from source-backed directed relationships. Network counts measure documented edges, not completeness of the physical plant.
+3D reconstruction intake is paused: no active reconstruction endpoints or mandatory CAD dossiers. Historical assets/revisions remain included in backups.
 
 ## Storage and backup
 
@@ -61,11 +53,17 @@ AI analysis uses the configured API or authenticated CLI backend and sends selec
 ## Verification
 
 ```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+python -m unittest discover -s tests -v
+node --test tests/test_plant_explorer.cjs tests/test_plant_scene.cjs tests/test_plant_scene_render.cjs tests/test_viewer_math.cjs
 node --check dist/app.js
 node --check dist/operations-ui.js
-.\.venv\Scripts\python.exe -m chp.verify --data data/plant
+node --check dist/plant-model.js
+node --check dist/plant-scene-model.js
+node --check dist/plant-scene.js
+node --check dist/plant-explorer.js
+python -m chp.verify --data data/plant --require-files
 ```
+Or run `verify.bat` (Windows) / `verify.sh` (Linux/macOS).
 
 Retired 3D feature tests are preserved under `tests/archived_3d/`; the active tests verify disabled endpoints and retained backup assets.
 

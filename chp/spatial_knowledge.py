@@ -44,6 +44,7 @@ def shape_for(types):
 def catalog(store, model=None):
     from .spatial import evidence_errors
     model = model or store.model()
+    evidence_map = {r['id']: r for r in store.rows('SELECT id, document_id, text, image FROM evidence')}
     facts = defaultdict(list)
     for a in model['assertions']:
         if not a['retirement']:
@@ -75,7 +76,7 @@ def catalog(store, model=None):
                      and factor is not None and math.isfinite(value) and 0 < value * factor <= 100000)
             refs = a['evidence']
             if valid:
-                valid = not evidence_errors(store, refs)
+                valid = not evidence_errors(store, refs, evidence_map=evidence_map)
             for key in keys:
                 candidates[key].append((a, round(value * factor, 12) if valid else None, meaning))
         params = {}

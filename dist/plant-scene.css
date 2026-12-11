@@ -119,9 +119,9 @@ body.ps-mode #main{padding:0;max-width:none;min-height:100vh}
 .ps-dock-box{fill:#edf2e8;fill-opacity:.6;stroke:#b7c5b2;stroke-width:1.5;rx:9}
 
 .ps-label{font-size:13px;font-weight:550;fill:#2c4436;paint-order:stroke;stroke:#f7f8f0;stroke-width:4px;stroke-linejoin:round}
-.ps-node-hint{font-size:10px;fill:#6e7e6b;letter-spacing:.3px;paint-order:stroke;stroke:#f7f8f0;stroke-width:3px}
+.ps-node-hint{font-size:11px;font-weight:600;fill:#4d6253;letter-spacing:.15px;paint-order:stroke;stroke:#f7f8f0;stroke-width:3px}
 .ps-stage-title{font-size:16.5px;fill:#2d4535;font-weight:550}.ps-stage-index{font-size:12.5px;fill:#7f9076;font-weight:600}
-.ps-zone-label{font-size:10px;font-weight:650;letter-spacing:1.6px;fill:#6f7f69}.ps-caption{font-size:12px;fill:#7b8974}
+.ps-zone-label{font-size:11.5px;font-weight:750;letter-spacing:.35px;fill:#3b5243}.ps-caption{font-size:12px;fill:#5b6e5d}
 .ps-metal{fill:url(#ps-metal);stroke:#6d8d78;stroke-width:2}.ps-window{fill:#9fb9ac;stroke:#5e8472;stroke-width:2}.ps-wheel{fill:#567364;stroke:#375545;stroke-width:2}.ps-belt-line{fill:none;stroke:#304f3c;stroke-width:3}.ps-floor,.ps-rail{fill:none;stroke:#bdc9b4;stroke-width:2}.ps-yard-ground{fill:#dde6d5;fill-opacity:.4;stroke:#c6d1bd;stroke-dasharray:6 7}.ps-building-frame{fill:#e5ebdc;fill-opacity:.32;stroke:#aebda3;stroke-width:2}.ps-boundary{fill:none;stroke:#c7d1bd;stroke-dasharray:5 7;stroke-width:1.5}.ps-assembly-leader{fill:none;stroke:#b4c3ab;stroke-width:1.4;stroke-dasharray:2 5}.ps-location-leader{stroke:#b29d7d;stroke-dasharray:6 6}
 .ps-edge>path:first-child{fill:none;stroke:#ae844b;stroke-width:2.5;stroke-linejoin:round;opacity:.88}
 .ps-edge-utility>path:first-child{stroke:#49899c}.ps-edge-mechanical>path:first-child{stroke:#836ba1;stroke-width:3}.ps-edge-control>path:first-child{stroke:#9d8b35;stroke-dasharray:4 4}.ps-edge-electrical>path:first-child{stroke:#46749c;stroke-dasharray:9 3}
@@ -175,7 +175,7 @@ body.ps-mode #main{padding:0;max-width:none;min-height:100vh}
 .ps-part-row:hover{color:#1d6138;background:#f3f7ee}.ps-part-row[hidden]{display:none}
 .ps-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0}
 
-.ps-detail-scene .ps-label{font-size:13.5px}.ps-detail-scene .ps-node-hint{font-size:10.5px}.ps-detail-scene .ps-zone-label{font-size:10.5px;letter-spacing:1.4px}
+.ps-detail-scene .ps-label{font-size:13px}.ps-detail-scene .ps-node-hint{font-size:11px}.ps-detail-scene .ps-zone-label{font-size:11.5px;letter-spacing:.35px}
 .ps-mode-reference nav{display:flex;gap:5px;flex-wrap:wrap;margin-top:10px}.ps-mode-reference nav a{font-size:11px;border:1px solid #ccd7c4;padding:6px 9px;border-radius:6px}.ps-mode-reference nav a[aria-current]{background:#385d47;color:#fff}
 .ps-explain .ps-rotor{transform-origin:90px 64px;animation:ps-blade-motion 4s linear infinite}@keyframes ps-blade-motion{to{transform:rotate(360deg)}}
 @keyframes ps-reveal{from{opacity:.2;transform:translateX(14px)}to{opacity:1;transform:translateX(0)}}
@@ -307,7 +307,7 @@ body.ps-mode #main{padding:0;max-width:none;min-height:100vh}
 .ps-belt-loop-bg{fill:#e7efe1;fill-opacity:.46;stroke:#9db29b;stroke-width:1.8;stroke-dasharray:5 4}
 .ps-belt-drum{fill:#bfd0c4;stroke:#385b4a;stroke-width:3}
 .ps-belt-shaft{stroke:#7b639e;stroke-width:6;stroke-dasharray:10 4;fill:none;opacity:.65}
-.ps-belt-flow-arrow{font-size:9.5px;font-weight:700;letter-spacing:1.2px;fill:#486655;text-anchor:middle}
+.ps-belt-flow-arrow{font-size:11px;font-weight:700;letter-spacing:.35px;fill:#355443;text-anchor:middle}
 .ps-belt-dock{fill:#ebf1e5;fill-opacity:.52;stroke:#b8c7b3;stroke-width:1.5;stroke-dasharray:5 3}
 
 /* Operating Route Highlighting & Dimming on Whole-Plant Overview */
@@ -362,18 +362,18 @@ body.ps-mode #main{padding:0;max-width:none;min-height:100vh}
 .ps-common-alias{margin:-4px 0 8px;font:600 12.5px/1.35 system-ui,sans-serif;color:#1d665b}
 
 /* On-Demand 3D Kinematic Viewport for Stacker (EAD-1..4) & Portal Reclaimer (EAF-1..4) */
-.ps-yard3d-shell{display:flex;flex-direction:column;gap:8px;margin:0 22px 12px}
-.ps-3d-control-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:9px 14px;background:#eef4ea;border:1px solid #c5d5be;border-radius:12px}
-.ps-3d-sliders{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-.ps-3d-slider{display:flex;flex-direction:column;gap:2px;font-size:11px;font-weight:600;color:#2c4737;min-width:138px}
-.ps-3d-slider span{display:flex;justify-content:space-between;gap:6px}
+.ps-yard3d-shell{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:5px;margin:4px 14px 6px;overflow:hidden}
+.ps-3d-control-bar{flex-shrink:0;display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:nowrap;overflow-x:auto;padding:4px 10px;background:#eef4ea;border:1px solid #c5d5be;border-radius:10px}
+.ps-3d-sliders{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;flex-shrink:0}
+.ps-3d-slider{display:flex;flex-direction:column;gap:1px;font-size:10px;font-weight:600;color:#2c4737;min-width:92px;max-width:115px}
+.ps-3d-slider span{display:flex;justify-content:space-between;gap:4px;white-space:nowrap}
 .ps-3d-slider b{color:#1b5c48;font-variant-numeric:tabular-nums}
-.ps-3d-slider input[type="range"]{width:100%;accent-color:#2b6349;cursor:pointer;margin:0}
-.ps-3d-toggles,.ps-3d-cam-group{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
-.ps-3d-btn,.ps-3d-cam-btn{padding:5px 10px;border-radius:8px;border:1px solid #b8cbb2;background:#ffffff;color:#2b4938;font:600 11px/1.2 system-ui,sans-serif;cursor:pointer;transition:background .14s,color .14s,border-color .14s}
+.ps-3d-slider input[type="range"]{width:100%;height:12px;accent-color:#2b6349;cursor:pointer;margin:0}
+.ps-3d-toggles,.ps-3d-cam-group{display:flex;align-items:center;gap:3px;flex-wrap:nowrap;flex-shrink:0}
+.ps-3d-btn,.ps-3d-cam-btn{padding:3.5px 7px;border-radius:6px;border:1px solid #b8cbb2;background:#ffffff;color:#2b4938;font:600 10px/1.15 system-ui,sans-serif;cursor:pointer;white-space:nowrap;transition:background .14s,color .14s,border-color .14s}
 .ps-3d-btn:hover,.ps-3d-cam-btn:hover{background:#dfead9;border-color:#8fae89}
 .ps-3d-btn.is-active{background:#2d5c44;color:#ffffff;border-color:#234935}
-.ps-yard3d-stage{position:relative;width:100%;height:640px;min-height:480px;background:#f1f5f1;border:1px solid #c5d4c2;border-radius:14px;overflow:hidden;box-shadow:inset 0 1px 4px rgba(25,48,35,.06)}
+.ps-yard3d-stage{flex:1 1 auto;min-height:240px;height:auto;position:relative;width:100%;background:#f1f5f1;border:1px solid #c5d4c2;border-radius:12px;overflow:hidden;box-shadow:inset 0 1px 4px rgba(25,48,35,.06)}
 #ps-yard3d-canvas{width:100%;height:100%;display:block;cursor:grab;outline:none}
 #ps-yard3d-canvas:active{cursor:grabbing}
 .ps-yard3d-overlay{position:absolute;inset:0;pointer-events:none;overflow:hidden}
@@ -381,10 +381,15 @@ body.ps-mode #main{padding:0;max-width:none;min-height:100vh}
 .ps-3d-part-pin{position:absolute;transform:translate(-50%,-100%);pointer-events:auto;padding:2.5px 8px;border-radius:10px;background:rgba(255,255,255,.92);color:#1f3d2d;border:1px solid #7ea088;font:650 10px/1.2 system-ui,sans-serif;white-space:nowrap;cursor:pointer;box-shadow:0 2px 5px rgba(18,40,28,.15);transition:transform .12s,background .12s}
 .ps-3d-part-pin:hover{background:#2d5c44;color:#ffffff;border-color:#1e422f;transform:translate(-50%,-105%) scale(1.04);z-index:5}
 .ps-3d-part-pin.is-selected{background:#d97917;color:#ffffff;border-color:#9e5308;z-index:6}
-.ps-yard3d-telemetry{position:absolute;top:12px;left:12px;display:flex;flex-wrap:wrap;gap:6px;max-width:calc(100% - 24px);pointer-events:none}
-.ps-3d-stat{display:flex;flex-direction:column;padding:4px 9px;border-radius:8px;background:rgba(255,255,255,.9);border:1px solid #c4d4c0;box-shadow:0 1px 3px rgba(20,42,30,.08)}
-.ps-3d-stat span{font-size:9px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:#5b7362}
-.ps-3d-stat strong{font-size:11px;font-weight:700;color:#1c3829;font-variant-numeric:tabular-nums}
+.ps-yard3d-telemetry{position:absolute;top:6px;left:8px;right:22px;display:flex;flex-wrap:nowrap;overflow:hidden;gap:4px;pointer-events:none;z-index:4}
+.ps-3d-stat{display:inline-flex;align-items:baseline;gap:4px;padding:2px 6px;border-radius:5px;background:rgba(255,255,255,.86);border:1px solid #c4d4c0;white-space:nowrap;box-shadow:0 1px 2px rgba(20,42,30,.05)}
+.ps-3d-stat span{font-size:8px;font-weight:750;text-transform:uppercase;letter-spacing:.03em;color:#5b7362}
+.ps-3d-stat strong{font-size:9.5px;font-weight:700;color:#1c3829;font-variant-numeric:tabular-nums}
+.ps-3d-nav-bar{position:absolute;bottom:8px;right:20px;z-index:12;display:inline-flex;align-items:center;gap:3px;padding:3px 6px;border-radius:10px;background:rgba(252,253,249,.95);border:1px solid #bfd0b8;box-shadow:0 4px 14px rgba(18,38,26,.12);backdrop-filter:blur(8px)}
+.ps-3d-nav-bar button{padding:4px 7px;border-radius:6px;border:1px solid transparent;background:transparent;color:#233e2e;font:650 11px/1 system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.ps-3d-nav-bar button:hover{background:#e4efe0;border-color:#b8cbb2}
+.ps-3d-nav-bar button[aria-pressed="true"]{background:#2f5943;color:#ffffff}
+.ps-3d-nav-sep{width:1px;height:18px;background:#d6e0d2;margin:0 2px}
 .ps-yard3d-tooltip{position:absolute;z-index:10;pointer-events:none;max-width:270px;padding:7px 10px;border-radius:8px;background:rgba(21,43,32,.94);color:#ffffff;box-shadow:0 4px 12px rgba(0,0,0,.22);display:flex;flex-direction:column;gap:2px}
 .ps-yard3d-tooltip strong{font-size:11.5px;color:#ffd28a}
 .ps-yard3d-tooltip span{font-size:10.5px;color:#dfeee5;line-height:1.3}
@@ -399,3 +404,1572 @@ body.ps-mode .topbar-nav{flex-wrap:nowrap;overflow-x:auto}
 .ps-navigation{position:relative!important;top:auto!important;right:auto!important;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:7px 22px;border-bottom:1px solid var(--line);background:#f7f9f2}
 .ps-nav-right{position:static!important;display:flex;align-items:center;gap:14px;margin-left:auto}
 .ps-nav-right .ps-search{position:relative!important;top:auto!important;right:auto!important;width:290px;max-width:34vw;margin-left:0}
+
+/* ==========================================================================
+   REIMAGINED UI (ITEMS 1–4):
+   1. Unified Split-Screen "Engineering Workbench"
+   2. Semantic Zoom (4 Levels of Detail: LOD 1–4)
+   3. Live Multi-Network Overlay & Trace on Canvas
+   4. Visual Gate & Stream A/B Route Simulator
+   ========================================================================== */
+
+/* 1. Unified Split-Screen "Engineering Workbench" */
+@media(min-width:921px){
+  .ps-workspace.has-inspector{
+    display:grid;
+    grid-template-columns:minmax(360px,1fr) 8px var(--ps-wb-width,500px);
+    align-items:start;
+    position:relative;
+  }
+  .ps-workspace.has-inspector.is-wb-canvas{--ps-wb-width:390px}
+  .ps-workspace.has-inspector.is-wb-split{--ps-wb-width:48vw}
+  .ps-workspace.has-inspector.is-wb-dossier{--ps-wb-width:58vw}
+  .ps-workspace.has-inspector > .ps-main{min-width:0;overflow:hidden}
+  .ps-wb-resizer{
+    width:8px;
+    align-self:stretch;
+    cursor:col-resize;
+    background:linear-gradient(90deg,transparent 2px,#c6d4c0 3px,#355d47 4px,transparent 5px);
+    opacity:.65;
+    transition:opacity .15s,background .15s;
+    position:sticky;
+    top:50px;
+    height:calc(100vh - 52px);
+    z-index:16;
+  }
+  .ps-wb-resizer:hover,.ps-wb-resizer.is-dragging{
+    opacity:1;
+    background:linear-gradient(90deg,#dce8d6 1px,#28503a 3px,#28503a 5px,#dce8d6 7px);
+  }
+  .ps-inspector.ps-workbench,.ps-browser.ps-workbench{
+    position:sticky!important;
+    top:50px!important;
+    right:auto!important;
+    width:100%!important;
+    max-width:none!important;
+    height:calc(100vh - 52px)!important;
+    max-height:calc(100vh - 52px)!important;
+    border-radius:0!important;
+    border:0!important;
+    border-left:1px solid #c5d3bf!important;
+    box-shadow:-4px 0 18px rgba(24,42,30,.06)!important;
+    padding:0!important;
+    display:flex!important;
+    flex-direction:column!important;
+    overflow:hidden!important;
+    background:#fbfcf8!important;
+  }
+}
+@media(max-width:920px){
+  .ps-wb-resizer{display:none}
+  .ps-inspector.ps-workbench,.ps-browser.ps-workbench{
+    position:relative!important;
+    top:0!important;
+    right:0!important;
+    width:100%!important;
+    max-width:none!important;
+    max-height:none!important;
+    border-radius:0!important;
+    padding:0!important;
+  }
+}
+
+.ps-wb-chrome{
+  flex-shrink:0;
+  background:#f1f6ec;
+  border-bottom:1px solid #cbd8c5;
+  padding:10px 14px 0;
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+}
+.ps-wb-topbar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.ps-wb-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  font-size:10px;
+  font-weight:750;
+  letter-spacing:.9px;
+  text-transform:uppercase;
+  color:#28503a;
+}
+.ps-wb-badge i{
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:#28503a;
+  display:inline-block;
+}
+.ps-wb-layout-btns{
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  background:#e2eadc;
+  padding:2px;
+  border-radius:8px;
+  border:1px solid #c6d4c0;
+}
+.ps-wb-layout-btn{
+  border:0;
+  background:transparent;
+  color:#385240;
+  font:650 10.5px/1.2 system-ui,sans-serif;
+  padding:3px 7px;
+  border-radius:6px;
+  cursor:pointer;
+}
+.ps-wb-layout-btn:hover{background:#d4e0cc}
+.ps-wb-layout-btn.is-active{background:#355d47;color:#ffffff}
+.ps-wb-close{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:24px;
+  height:24px;
+  border-radius:6px;
+  background:#e2eadc;
+  color:#2b4233!important;
+  font-weight:700;
+  font-size:15px;
+  text-decoration:none!important;
+}
+.ps-wb-close:hover{background:#c9d7c1}
+
+.ps-wb-title-row{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:8px;
+}
+.ps-wb-title-row h2{
+  margin:0!important;
+  font-size:17px!important;
+  line-height:1.22!important;
+  color:#192b20;
+}
+.ps-wb-tabs{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:3px;
+  margin-top:2px;
+}
+.ps-wb-tab{
+  border:1px solid transparent;
+  border-bottom:0;
+  background:rgba(255,255,255,.55);
+  color:#3c5543;
+  font:650 11px/1.2 system-ui,sans-serif;
+  padding:7px 6px;
+  border-radius:8px 8px 0 0;
+  cursor:pointer;
+  text-align:center;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  transition:background .14s,color .14s;
+}
+.ps-wb-tab:hover{background:rgba(255,255,255,.88);color:#1d3526}
+.ps-wb-tab.is-active{
+  background:#fbfcf8;
+  color:#1c4732;
+  border-color:#cbd8c5;
+  font-weight:750;
+  box-shadow:0 -1px 3px rgba(25,45,32,.05);
+}
+.ps-wb-tab small{
+  display:inline-block;
+  margin-left:3px;
+  padding:0 4px;
+  border-radius:6px;
+  background:rgba(45,82,60,.12);
+  font-size:9.5px;
+  font-weight:700;
+}
+.ps-wb-body{
+  flex:1;
+  overflow-y:auto;
+  padding:14px 16px 24px;
+}
+
+/* Inline Source Drawing & Crop Pane in Workbench */
+.ps-wb-source-pane{display:flex;flex-direction:column;gap:12px}
+.ps-wb-source-pills{display:flex;flex-wrap:wrap;gap:5px;padding-bottom:8px;border-bottom:1px solid #dce5d6}
+.ps-wb-src-pill{
+  border:1px solid #c4d3bc;
+  background:#f4f8f0;
+  color:#2a4735;
+  font:600 11px/1.25 system-ui,sans-serif;
+  padding:4px 9px;
+  border-radius:12px;
+  cursor:pointer;
+  transition:background .14s,border-color .14s;
+}
+.ps-wb-src-pill:hover{background:#e4efe0;border-color:#93b089}
+.ps-wb-src-pill.is-active{background:#355d47;color:#ffffff;border-color:#264734}
+.ps-wb-src-card{
+  background:#ffffff;
+  border:1px solid #cfdcc8;
+  border-radius:10px;
+  padding:12px;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.ps-wb-src-meta{display:flex;flex-wrap:wrap;gap:5px;align-items:center}
+.ps-wb-src-meta span{
+  font-size:10.5px;
+  font-weight:650;
+  padding:2px 7px;
+  border-radius:6px;
+  background:#edf3e8;
+  color:#2d4a37;
+  border:1px solid #cddbc5;
+}
+.ps-wb-src-actions{display:flex;flex-wrap:wrap;gap:6px}
+.ps-wb-crop-frame,.ps-wb-page-frame{
+  position:relative;
+  border:1px solid #c5d3be;
+  border-radius:8px;
+  overflow:hidden;
+  background:#f6f8f4;
+}
+.ps-wb-crop-frame img,.ps-wb-page-frame img{
+  display:block;
+  width:100%;
+  height:auto;
+}
+.ps-wb-page-frame .region{
+  position:absolute;
+  border:2.5px solid #d97706;
+  background:rgba(245,158,11,.18);
+  box-shadow:0 0 0 2px rgba(255,255,255,.75),0 0 12px rgba(217,119,6,.45);
+  pointer-events:none;
+  border-radius:3px;
+}
+.ps-wb-quote{
+  margin:0;
+  padding:8px 11px;
+  border-left:3.5px solid #355d47;
+  background:#f3f8ef;
+  border-radius:0 7px 7px 0;
+  font-size:12px;
+  line-height:1.45;
+  color:#1f3829;
+}
+
+/* 2. Semantic Zoom (4 Levels of Detail: LOD 1–4) */
+.ps-lod-seg{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:2px;
+  background:rgba(232,240,227,.95);
+  border:1px solid #c2d1ba;
+  border-radius:8px;
+  margin-right:4px;
+}
+.ps-lod-btn{
+  border:0!important;
+  background:transparent!important;
+  color:#35503e!important;
+  font:650 10.5px/1.2 system-ui,sans-serif!important;
+  padding:4px 7px!important;
+  border-radius:6px!important;
+  cursor:pointer;
+}
+.ps-lod-btn:hover{background:rgba(53,93,71,.12)!important}
+.ps-lod-btn.is-active{background:#355d47!important;color:#ffffff!important}
+.ps-lod-btn b{font-weight:750}
+
+.ps-lod3-kpi,.ps-lod4-detail,.ps-lod4-edge-port{
+  opacity:0;
+  pointer-events:none;
+  transition:opacity .16s ease;
+}
+.ps-lod3-kpi rect{
+  fill:#f4faf0;
+  stroke:#6e997d;
+  stroke-width:1.2;
+}
+.ps-lod3-kpi text{
+  font-size:9.2px!important;
+  font-weight:700!important;
+  fill:#1c4731!important;
+  letter-spacing:.15px;
+}
+.ps-lod4-detail rect.ps-lod4-spec-bg{
+  fill:#eff6fa;
+  stroke:#699bb2;
+  stroke-width:1.1;
+}
+.ps-lod4-detail text.ps-lod4-spec-txt{
+  font-size:8.6px!important;
+  font-weight:700!important;
+  fill:#1d5066!important;
+}
+.ps-lod4-detail g.ps-lod4-cite-pill{cursor:pointer}
+.ps-lod4-detail rect.ps-lod4-cite-bg{
+  fill:#fef6e4;
+  stroke:#c88a2b;
+  stroke-width:1.1;
+}
+.ps-lod4-detail text.ps-lod4-cite-txt{
+  font-size:8.6px!important;
+  font-weight:750!important;
+  fill:#7d4e08!important;
+}
+.ps-lod4-edge-port rect{
+  fill:#fffdf7;
+  stroke:#bca77d;
+  stroke-width:1;
+}
+.ps-lod4-edge-port text{
+  font-size:8.5px!important;
+  font-weight:650!important;
+  fill:#5d4822!important;
+}
+
+/* LOD 1: Corridor Macro View (< 0.78x) */
+#ps-canvas[data-lod="1"] .ps-node-hint,
+#ps-canvas[data-lod="1"] .ps-lod3-kpi,
+#ps-canvas[data-lod="1"] .ps-lod4-detail,
+#ps-canvas[data-lod="1"] .ps-lod4-edge-port,
+#ps-canvas[data-lod="1"] .ps-edge-pill:not(:hover){
+  opacity:0!important;
+}
+#ps-canvas[data-lod="1"] .ps-label{
+  font-size:12.5px;
+  font-weight:700;
+}
+#ps-canvas[data-lod="1"] .ps-stage-title{
+  font-size:14px;
+}
+
+/* LOD 2: Stream Schematic View (0.78x – 1.22x) */
+#ps-canvas[data-lod="2"] .ps-hotspot:hover .ps-lod3-kpi,
+#ps-canvas[data-lod="2"] .ps-hotspot.is-selected .ps-lod3-kpi{
+  opacity:1;
+}
+
+/* LOD 3: Sub-Assembly & Nameplate Ratings View (1.22x – 1.72x) */
+#ps-canvas[data-lod="3"] .ps-lod3-kpi{
+  opacity:1;
+}
+#ps-canvas[data-lod="3"] .ps-edge-pill.is-visible{
+  opacity:.92;
+}
+#ps-canvas[data-lod="3"] .ps-hotspot:hover .ps-lod4-detail,
+#ps-canvas[data-lod="3"] .ps-hotspot.is-selected .ps-lod4-detail{
+  opacity:1;
+  pointer-events:auto;
+}
+
+/* LOD 4: Instrument, Interlock & Source Citation View (>= 1.72x) */
+#ps-canvas[data-lod="4"] .ps-lod3-kpi,
+#ps-canvas[data-lod="4"] .ps-lod4-detail,
+#ps-canvas[data-lod="4"] .ps-lod4-edge-port{
+  opacity:1;
+  pointer-events:auto;
+}
+#ps-canvas[data-lod="4"] .ps-edge-pill.is-visible{
+  opacity:1;
+}
+
+/* 3. Live Multi-Network Overlay & Trace on Canvas */
+.ps-layers a.is-multi-active{
+  background:#2d5a43;
+  color:#ffffff!important;
+  box-shadow:0 1px 3px rgba(20,42,30,.22);
+}
+.ps-layers a.is-multi-active small{
+  background:rgba(255,255,255,.22);
+  color:#ffffff;
+}
+.ps-trace-banner{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+  margin:0 22px 10px;
+  padding:9px 14px;
+  background:linear-gradient(90deg,#edf6f3 0%,#f5f9f0 100%);
+  border:1px solid #9ec4b8;
+  border-left:4px solid #19675b;
+  border-radius:10px;
+  font-size:12px;
+  color:#173b34;
+}
+.ps-trace-banner-left,.ps-trace-banner-right{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.ps-trace-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 8px;
+  border-radius:10px;
+  font-size:10.5px;
+  font-weight:700;
+  background:#19675b;
+  color:#ffffff;
+}
+.ps-trace-hop-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2px 8px;
+  border-radius:8px;
+  font-size:11px;
+  font-weight:650;
+  border:1px solid #b5cfc6;
+  background:#ffffff;
+}
+.ps-trace-hop-chip.is-up{border-color:#78adc2;background:#f0f8fb;color:#1d546b}
+.ps-trace-hop-chip.is-down{border-color:#7cb892;background:#eff9f2;color:#1c5935}
+
+#ps-canvas.has-active-trace .ps-hotspot:not(.is-trace-node){
+  opacity:.22;
+  filter:grayscale(.75);
+  transition:opacity .18s,filter .18s;
+}
+#ps-canvas.has-active-trace .ps-hotspot:not(.is-trace-node):hover{
+  opacity:.72;
+  filter:none;
+}
+#ps-canvas.has-active-trace .ps-edge:not(.is-trace-edge){
+  opacity:.12;
+}
+.ps-hotspot.is-trace-origin .ps-halo{
+  fill:#fff7e0!important;
+  fill-opacity:.92!important;
+  stroke:#d97706!important;
+  stroke-width:2.8!important;
+}
+.ps-hotspot.is-trace-upstream .ps-halo{
+  fill:#ebf6fa!important;
+  fill-opacity:.88!important;
+  stroke:#1d6f8a!important;
+  stroke-width:2.2!important;
+}
+.ps-hotspot.is-trace-downstream .ps-halo{
+  fill:#eaf7ef!important;
+  fill-opacity:.88!important;
+  stroke:#1f7a46!important;
+  stroke-width:2.2!important;
+}
+.ps-trace-badge rect{
+  stroke-width:1.2;
+}
+.ps-trace-badge.is-origin rect{fill:#d97706;stroke:#92400e}
+.ps-trace-badge.is-up rect{fill:#1d6f8a;stroke:#12495c}
+.ps-trace-badge.is-down rect{fill:#1f7a46;stroke:#134e2c}
+.ps-trace-badge text{
+  fill:#ffffff!important;
+  font-size:8.8px!important;
+  font-weight:750!important;
+  letter-spacing:.35px;
+}
+.ps-edge.is-trace-edge > path.ps-edge-line{
+  stroke-width:3.6!important;
+  opacity:1!important;
+  stroke-dasharray:9 5;
+  animation:ps-flow .95s linear infinite;
+}
+.ps-edge.is-trace-edge[data-trace-dir="up"] > path.ps-edge-line{
+  stroke:#1d6f8a!important;
+}
+.ps-edge.is-trace-edge[data-trace-dir="down"] > path.ps-edge-line{
+  stroke:#1f7a46!important;
+}
+
+/* Workbench Trace & Sim Controls */
+.ps-wb-card{
+  background:#ffffff;
+  border:1px solid #cfdcc8;
+  border-radius:10px;
+  padding:12px;
+  margin-bottom:12px;
+}
+.ps-wb-card h3{
+  margin:0 0 6px;
+  font-size:13px;
+  font-weight:750;
+  color:#1c3627;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+}
+.ps-wb-seg-row{
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+  margin:6px 0;
+}
+.ps-wb-chip{
+  border:1px solid #c2d1bb;
+  background:#f4f8f0;
+  color:#2b4735!important;
+  font:600 11px/1.25 system-ui,sans-serif;
+  padding:4px 9px;
+  border-radius:10px;
+  cursor:pointer;
+  text-decoration:none!important;
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+}
+.ps-wb-chip:hover{background:#e4efe0;border-color:#8eac84}
+.ps-wb-chip.is-active{background:#355d47;color:#ffffff!important;border-color:#254634}
+.ps-trace-hop-list{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  margin-top:8px;
+}
+.ps-trace-hop-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:6px 9px;
+  border-radius:8px;
+  background:#f6faf4;
+  border:1px solid #d4e0ce;
+  font-size:12px;
+}
+.ps-trace-hop-row.is-origin{background:#fff8e6;border-color:#e4be70}
+.ps-trace-hop-tag{
+  font:750 9.5px/1.2 system-ui,sans-serif;
+  padding:2px 6px;
+  border-radius:5px;
+  color:#ffffff;
+  flex-shrink:0;
+}
+.ps-trace-hop-tag.is-up{background:#1d6f8a}
+.ps-trace-hop-tag.is-down{background:#1f7a46}
+.ps-trace-hop-tag.is-origin{background:#d97706}
+
+/* 4. Visual Gate & Stream A/B Route Simulator */
+.ps-sim-ribbon{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  margin:0 22px 10px;
+  padding:11px 15px;
+  background:linear-gradient(180deg,#f5faf1 0%,#eaf3e4 100%);
+  border:1px solid #b5cbb0;
+  border-left:4px solid #b86b14;
+  border-radius:11px;
+  box-shadow:0 2px 8px rgba(25,48,34,.06);
+}
+.ps-sim-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.ps-sim-brand{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  font-size:11.5px;
+  font-weight:750;
+  color:#203a2b;
+}
+.ps-sim-badge{
+  padding:2px 8px;
+  border-radius:8px;
+  background:#b86b14;
+  color:#ffffff;
+  font-size:10px;
+  font-weight:750;
+  letter-spacing:.7px;
+}
+.ps-sim-kpis{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.ps-sim-kpi{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:3px 9px;
+  border-radius:8px;
+  background:#ffffff;
+  border:1px solid #c6d6c0;
+  font-size:11.5px;
+  color:#233d2d;
+}
+.ps-sim-kpi strong{
+  color:#175938;
+  font-variant-numeric:tabular-nums;
+}
+.ps-sim-gates-grid{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  flex-wrap:wrap;
+}
+.ps-sim-gate-card{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:4px 8px;
+  border-radius:9px;
+  background:#ffffff;
+  border:1px solid #c1d1bb;
+  font-size:11px;
+}
+.ps-sim-gate-card.is-energized{
+  border-color:#b86b14;
+  background:#fffaf0;
+}
+.ps-sim-gate-name{
+  font-weight:750;
+  color:#223b2c;
+}
+.ps-sim-gate-opt{
+  border:1px solid #cbd8c5;
+  background:#f2f6ee;
+  color:#385240;
+  font:650 10.5px/1.15 system-ui,sans-serif;
+  padding:2.5px 7px;
+  border-radius:6px;
+  cursor:pointer;
+  transition:background .12s,color .12s;
+}
+.ps-sim-gate-opt:hover{background:#e1ecdb}
+.ps-sim-gate-opt.is-selected{
+  background:#b86b14;
+  color:#ffffff;
+  border-color:#8f510b;
+}
+.ps-sim-chain{
+  display:flex;
+  align-items:center;
+  gap:5px;
+  flex-wrap:wrap;
+  font-size:11px;
+  color:#34503e;
+  padding-top:4px;
+  border-top:1px dashed #c8d7c2;
+}
+.ps-sim-chain-node{
+  padding:1.5px 7px;
+  border-radius:6px;
+  background:#ffffff;
+  border:1px solid #bfd1b8;
+  font-weight:650;
+  color:#1f3d2b!important;
+  text-decoration:none!important;
+}
+.ps-sim-chain-node:hover{background:#355d47;color:#ffffff!important}
+
+/* Canvas Simulator Gate Switch Pill & Active/Blocked Stream Styling */
+.ps-sim-gate-pill{
+  cursor:pointer;
+}
+.ps-sim-gate-pill rect{
+  fill:#b86b14;
+  stroke:#7c4507;
+  stroke-width:1.2;
+}
+.ps-sim-gate-pill:hover rect{
+  fill:#96550c;
+}
+.ps-sim-gate-pill text{
+  fill:#ffffff!important;
+  font-size:8.8px!important;
+  font-weight:750!important;
+  letter-spacing:.2px;
+  pointer-events:none;
+}
+#ps-canvas.has-route-sim .ps-hotspot.is-sim-active .ps-halo{
+  fill:#fff7e5!important;
+  fill-opacity:.9!important;
+  stroke:#b86b14!important;
+  stroke-width:2.3!important;
+}
+#ps-canvas.has-route-sim .ps-hotspot.is-sim-blocked{
+  opacity:.28;
+  filter:grayscale(.75);
+}
+#ps-canvas.has-route-sim .ps-hotspot.is-sim-blocked:hover{
+  opacity:.72;
+  filter:none;
+}
+.ps-edge.is-sim-active-edge > path.ps-edge-line{
+  stroke:#b86b14!important;
+  stroke-width:3.8!important;
+  opacity:1!important;
+  stroke-dasharray:10 6;
+  animation:ps-flow .9s linear infinite;
+}
+.ps-edge.is-sim-blocked-edge > path.ps-edge-line{
+  stroke:#9aa89e!important;
+  stroke-width:1.8!important;
+  opacity:.24!important;
+  stroke-dasharray:4 4;
+}
+
+/* ==========================================================================
+   REIMAGINED CLEAN DOSSIER:
+   - 4-Pill Focused Dossier Sub-Navigation (Specs | Protection | Parts | Audit)
+   - Structured 3-Group Protection, Permissives & Sequence Matrix (Zero Clutter)
+   ========================================================================== */
+.ps-dossier-subnav{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:4px;
+  padding:4px;
+  margin:10px 0 12px;
+  background:#e9f0e4;
+  border:1px solid #c8d6c1;
+  border-radius:10px;
+}
+.ps-dossier-subbtn{
+  border:0;
+  background:transparent;
+  color:#35503e;
+  font:650 11px/1.2 system-ui,sans-serif;
+  padding:6px 6px;
+  border-radius:7px;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  transition:background .14s,color .14s;
+}
+.ps-dossier-subbtn:hover{background:rgba(255,255,255,.7);color:#1a3324}
+.ps-dossier-subbtn.is-active{
+  background:#28503a;
+  color:#ffffff;
+  font-weight:750;
+  box-shadow:0 1px 3px rgba(20,42,30,.18);
+}
+.ps-dossier-subbtn small{
+  padding:1px 5px;
+  border-radius:6px;
+  background:rgba(40,80,58,.14);
+  font-size:9.5px;
+  font-weight:750;
+}
+.ps-dossier-subbtn.is-active small{
+  background:rgba(255,255,255,.22);
+  color:#ffffff;
+}
+
+.ps-prot-matrix{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.ps-prot-group{
+  background:#ffffff;
+  border:1px solid #cfdcc9;
+  border-radius:10px;
+  overflow:hidden;
+}
+.ps-prot-group.is-route{border-left:4px solid #1d6f8a}
+.ps-prot-group.is-ready{border-left:4px solid #1f7a46}
+.ps-prot-group.is-trip{border-left:4px solid #b93829}
+.ps-prot-group.is-seq{border-left:4px solid #8a5a19}
+.ps-prot-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:8px 11px;
+  background:#f5f9f2;
+  border-bottom:1px solid #e1eadc;
+  font-size:11.5px;
+  font-weight:750;
+  color:#1d3627;
+}
+.ps-prot-head span.ps-prot-pill{
+  font-size:9.5px;
+  font-weight:750;
+  padding:2px 7px;
+  border-radius:6px;
+  letter-spacing:.4px;
+}
+.ps-prot-group.is-route .ps-prot-pill{background:#e1f2f7;color:#145369}
+.ps-prot-group.is-ready .ps-prot-pill{background:#dff3e7;color:#145932}
+.ps-prot-group.is-trip .ps-prot-pill{background:#fce5e2;color:#8f2418}
+.ps-prot-group.is-seq .ps-prot-pill{background:#fdf0d8;color:#784a0d}
+
+.ps-prot-rows{
+  display:flex;
+  flex-direction:column;
+  divide-y:1px solid #edf2ea;
+}
+.ps-prot-row{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:8px;
+  padding:7px 11px;
+  border-bottom:1px solid #eef3eb;
+  font-size:12px;
+  line-height:1.38;
+}
+.ps-prot-row:last-child{border-bottom:0}
+.ps-prot-row-main{
+  flex:1;
+  min-width:0;
+}
+.ps-prot-row-main strong{
+  display:block;
+  font-size:11.5px;
+  font-weight:750;
+  color:#1a3324;
+  margin-bottom:1px;
+}
+.ps-prot-row-main span{
+  color:#354f3f;
+  font-size:11.5px;
+}
+.ps-timer-strip{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  padding:8px 11px;
+  background:#fbfdf9;
+  border-bottom:1px solid #eef3eb;
+}
+.ps-timer-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:3px 8px;
+  border-radius:7px;
+  background:#fff8eb;
+  border:1px solid #e2c58d;
+  font-size:11px;
+  color:#5c3b09;
+}
+.ps-timer-chip b{
+  font-weight:800;
+  color:#8a5205;
+  font-variant-numeric:tabular-nums;
+}
+.ps-dossier-jump-bar{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  margin-top:10px;
+}
+
+/* === OPT2_OPT3_CONVEYOR_BRIDGE_AND_PODS === */
+/* Option 2: 2.5D Inclined Gallery Bridge, Isometric Station Slabs & Gravity Take-Up Tower */
+.ps-bridge-roof{fill:#d9e6dc;fill-opacity:.78;stroke:#678875;stroke-width:1.5;stroke-linejoin:round}
+.ps-bridge-wall{fill:#eaf2e8;fill-opacity:.82;stroke:#6d8c7a;stroke-width:1.8;stroke-linejoin:round}
+.ps-bridge-truss{fill:none;stroke:#6f8e7c;stroke-width:1.5;stroke-linejoin:round;opacity:.82}
+.ps-bridge-trestle{fill:none;stroke:#648070;stroke-width:2.1;stroke-linejoin:round}
+.ps-bridge-walkway{fill:none;stroke:#b6842d;stroke-width:1.8;stroke-dasharray:6 3}
+.ps-station-slab-top{fill:#eef5ea;fill-opacity:.9;stroke:#88a48f;stroke-width:1.5;stroke-linejoin:round}
+.ps-station-slab-face{fill:#f6faf3;fill-opacity:.92;stroke:#88a48f;stroke-width:1.7}
+.ps-station-slab-side{fill:#d5e2d2;fill-opacity:.85;stroke:#7c9883;stroke-width:1.4;stroke-linejoin:round}
+.ps-station-slab-lip{fill:#c2d3be;stroke:#78947f;stroke-width:1.2}
+.ps-takeup-tower-frame{fill:#edf4ef;fill-opacity:.84;stroke:#749888;stroke-width:1.8}
+.ps-takeup-rope{fill:none;stroke:#46695a;stroke-width:2.4;stroke-dasharray:5 3}
+
+/* Option 3: Compact Carrying & Return Idler Pods + Safety Switch Station Pod */
+.ps-station-pod{fill:#f7fbf4;fill-opacity:.95;stroke:#799b84;stroke-width:1.8;transition:stroke .16s}
+.ps-station-pod-top{fill:#e4efe0;fill-opacity:.9;stroke:#799b84;stroke-width:1.4;stroke-linejoin:round}
+.ps-station-pod-side{fill:#cfe0ca;fill-opacity:.86;stroke:#6d8e78;stroke-width:1.3;stroke-linejoin:round}
+.ps-pod-expand{cursor:pointer}
+.ps-pod-expand rect{fill:#e4eee0;stroke:#7d9e87;stroke-width:1.2;transition:fill .14s,stroke .14s}
+.ps-pod-expand:hover rect{fill:#355d47;stroke:#224230}
+.ps-pod-expand text{fill:#264533;font-size:8.8px;font-weight:750;letter-spacing:.3px;pointer-events:none}
+.ps-pod-expand:hover text{fill:#ffffff}
+
+.ps-pod-chip{cursor:pointer;outline:none}
+.ps-pod-chip-bg{fill:#ffffff;stroke:#96b29f;stroke-width:1.35;transition:fill .14s,stroke .14s,stroke-width .14s}
+.ps-pod-chip:hover .ps-pod-chip-bg,.ps-pod-chip:focus-visible .ps-pod-chip-bg{fill:#eaf4e7;stroke:#2f5942;stroke-width:1.9}
+.ps-pod-chip.is-selected .ps-pod-chip-bg{fill:#2f5942;stroke:#1b3828;stroke-width:2.1}
+.ps-pod-chip-dot{fill:#3a6b50;transition:fill .14s}
+.ps-pod-chip.is-selected .ps-pod-chip-dot{fill:#ffd27d}
+.ps-pod-chip-title{font-size:11px;font-weight:700;fill:#1f382a;pointer-events:none}
+.ps-pod-chip-sub{font-size:11px;font-weight:600;fill:#567060;pointer-events:none}
+.ps-pod-chip.is-selected .ps-pod-chip-title{fill:#ffffff!important}
+.ps-pod-chip.is-selected .ps-pod-chip-sub{fill:#d7eadf!important}
+.ps-pod-chip.ps-xray-match .ps-pod-chip-bg{stroke:#2b6e4c;stroke-width:1.9;fill:#eff8ec}
+
+/* === CLAUDE_STREAMLINE_UX_IMPROVEMENTS === */
+/* 1. Short Display Names, Ancestor Path Chip & Tag Chip in Page Header */
+.ps-eyebrow-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:3px}
+.ps-ancestor-chip{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:650;padding:2px 8px;border-radius:10px;background:#e6efe3;border:1px solid #c4d5bf;color:#355340;letter-spacing:.2px}
+.ps-ancestor-chip a{color:#284835;text-decoration:none}
+.ps-ancestor-chip a:hover{text-decoration:underline;color:#162e20}
+.ps-tag-chip{display:inline-flex;align-items:center;font-size:10px;font-weight:750;padding:1.5px 7px;border-radius:8px;background:#f4efe2;border:1px solid #d4c29a;color:#6b4f1b;font-family:"IBM Plex Mono",monospace;letter-spacing:.3px}
+
+/* 2. "You Are Here" Anatomical Mini-Locator Thumbnail */
+.ps-mini-locator{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border-radius:11px;background:linear-gradient(180deg,#f8fbf6 0%,#edf4ea 100%);border:1px solid #bdd0b8;text-decoration:none!important;transition:border-color .15s,box-shadow .15s,transform .15s;box-shadow:0 1px 3px rgba(32,58,42,.08)}
+.ps-mini-locator:hover{border-color:#3a6b50;box-shadow:0 2px 7px rgba(32,58,42,.16);transform:translateY(-1px)}
+.ps-mini-locator svg{width:118px;height:36px;display:block;flex-shrink:0}
+.ps-mini-loc-meta{display:flex;flex-direction:column;gap:1px;line-height:1.2}
+.ps-mini-loc-eyebrow{font-size:8.5px;font-weight:800;letter-spacing:.8px;color:#5a7462;text-transform:uppercase}
+.ps-mini-loc-zone{font-size:10.5px;font-weight:750;color:#1e442f;white-space:nowrap}
+.ps-mini-loc-host{font-size:9.5px;font-weight:600;color:#526b5a;white-space:nowrap}
+@keyframes ps-loc-pulse{0%,100%{r:4.5px;opacity:1}50%{r:6.5px;opacity:.65}}
+.ps-mini-loc-dot{fill:#d96b1f;stroke:#ffffff;stroke-width:1.4;animation:ps-loc-pulse 2s infinite ease-in-out}
+
+/* 3. Pinned Status-Style Instrument Badges on Host Equipment Cards */
+.ps-inst-badge{cursor:pointer;outline:none}
+.ps-inst-badge-bg{fill:#fffaf0;stroke:#c89648;stroke-width:1.35;transition:fill .14s,stroke .14s,stroke-width .14s}
+.ps-inst-badge.is-thermal .ps-inst-badge-bg{fill:#fff4e8;stroke:#d17a2b}
+.ps-inst-badge.is-pressure .ps-inst-badge-bg{fill:#eef7fb;stroke:#317b9c}
+.ps-inst-badge.is-flow .ps-inst-badge-bg{fill:#ecf8f3;stroke:#2b8262}
+.ps-inst-badge.is-trip .ps-inst-badge-bg{fill:#f4f0fb;stroke:#6d51a6}
+.ps-inst-badge:hover .ps-inst-badge-bg,.ps-inst-badge:focus-visible .ps-inst-badge-bg{stroke-width:2.1;filter:brightness(.97)}
+.ps-inst-badge.is-selected .ps-inst-badge-bg{fill:#244b37!important;stroke:#142e20!important;stroke-width:2.2}
+.ps-inst-badge-tag{font-size:11px;font-weight:750;fill:#223a2d;font-family:"IBM Plex Sans","Segoe UI",sans-serif;pointer-events:none}
+.ps-inst-badge.is-thermal .ps-inst-badge-tag{fill:#854108}
+.ps-inst-badge.is-pressure .ps-inst-badge-tag{fill:#144d68}
+.ps-inst-badge.is-flow .ps-inst-badge-tag{fill:#14523a}
+.ps-inst-badge.is-trip .ps-inst-badge-tag{fill:#3f276e}
+.ps-inst-badge-val{font-size:11px;font-weight:650;fill:#546b5d;pointer-events:none}
+.ps-inst-badge.is-selected .ps-inst-badge-tag,.ps-inst-badge.is-selected .ps-inst-badge-val{fill:#ffffff!important}
+.ps-inst-badge-dot{fill:#d17a2b}
+.ps-inst-badge.is-pressure .ps-inst-badge-dot{fill:#2b7899}
+.ps-inst-badge.is-flow .ps-inst-badge-dot{fill:#287e5e}
+.ps-inst-badge.is-trip .ps-inst-badge-dot{fill:#6d51a6}
+.ps-inst-badge.is-selected .ps-inst-badge-dot{fill:#ffd37a!important}
+
+/* 4. Anatomy Template Ghost Slots ("No source-backed record") */
+.ps-ghost-slot{opacity:.78;pointer-events:none}
+.ps-ghost-slot-box{fill:#f5f8f4;fill-opacity:.72;stroke:#98afa0;stroke-width:1.5;stroke-dasharray:6 4}
+.ps-ghost-slot-title{font-size:10px;font-weight:700;fill:#4e6657}
+.ps-ghost-slot-sub{font-size:8.4px;font-weight:650;fill:#6d8274;font-style:italic}
+
+/* 5. Focus & Context Selection Highlighting + Search Fly-To Pulse */
+#ps-canvas.has-selection-focus .ps-hotspot:not(.is-selected):not(.is-context-neighbor):not(.ps-dimmed-node){opacity:.48;transition:opacity .18s}
+#ps-canvas.has-selection-focus .ps-hotspot:hover{opacity:1!important}
+.ps-hotspot.is-context-neighbor .ps-halo{fill:#eef6ec;fill-opacity:.58;stroke:#4f8062;stroke-width:1.4;stroke-dasharray:4 2}
+@keyframes ps-node-pulse-ring{0%{stroke-width:2px;stroke-opacity:1}50%{stroke-width:6px;stroke-opacity:.45}100%{stroke-width:2px;stroke-opacity:1}}
+.ps-hotspot.is-selected .ps-halo{animation:ps-node-pulse-ring 2.2s infinite ease-in-out}
+
+/* 6. Reference Library Catalogue Card Style (Separated Installed vs. Catalogue) */
+.ps-ref-drawer{margin:0 22px 10px;padding:10px 14px;border-radius:10px;background:#fafbf7;border:1.5px dashed #8da592}
+.ps-ref-drawer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;font-size:11.5px;font-weight:750;color:#2c4a38}
+.ps-ref-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(235px,1fr));gap:8px}
+.ps-ref-card{display:flex;flex-direction:column;gap:2px;padding:7px 10px;border-radius:8px;background:#ffffff;border:1.5px dashed #9ab09e;text-decoration:none!important;transition:border-color .14s,background .14s}
+.ps-ref-card:hover{background:#eff6ed;border-color:#386148;border-style:solid}
+.ps-ref-card strong{font-size:11.5px;color:#1f3b2b;font-weight:700}
+.ps-ref-card small{font-size:10px;color:#5c7263;font-weight:600}
+
+/* === NAVIGATION_AND_VIEWPORT_ERGONOMICS_V2 === */
+/* 1. Locked Full-Viewport App Shell on Desktop (Top Bar Never Scrolls Away) */
+@media(min-width:761px){
+  body.ps-mode{overflow:hidden}
+  body.ps-mode #main{height:calc(100vh - 54px);min-height:0;overflow:hidden}
+  .ps-root{height:100%;max-height:100%;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  .ps-workspace{flex:1;min-height:0;height:100%;display:flex;overflow:hidden}
+  .ps-workspace > .ps-main{flex:1;min-width:0;min-height:0;height:100%;display:flex;flex-direction:column;overflow:hidden}
+  .ps-workspace.has-inspector{display:grid;grid-template-columns:minmax(360px,1fr) 8px var(--ps-wb-width,500px);align-items:stretch;height:100%;min-height:0}
+  .ps-workspace.has-inspector > .ps-main{height:100%;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .ps-wb-resizer{top:0!important;height:100%!important}
+  .ps-inspector.ps-workbench,.ps-browser.ps-workbench{position:relative!important;top:0!important;height:100%!important;max-height:100%!important}
+  .ps-canvas-wrap,.ps-detail-scene .ps-canvas-wrap,.ps-root:has(.ps-route-context) .ps-canvas-wrap,.ps-root.ps-detail-scene:has(.ps-route-context) .ps-canvas-wrap{
+    flex:1 1 auto!important;
+    height:auto!important;
+    min-height:0!important;
+  }
+}
+
+/* 2. Single Clean 48px Header Bar (Zero Multi-Row Clutter, Zero Horizontal Scrollbars) */
+.ps-clean-header{
+  flex-shrink:0;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px 10px;
+  padding:6px 16px;
+  min-height:46px;
+  background:#fcfdf9;
+  border-bottom:1px solid #d2ddd0;
+  z-index:25;
+}
+.ps-clean-left{
+  display:flex;
+  align-items:center;
+  gap:7px;
+  min-width:210px;
+  flex:1 1 auto;
+  overflow:hidden;
+}
+.ps-clean-left .ps-crumbs{
+  flex-wrap:nowrap;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  font-size:12px;
+  color:#5b6e60;
+}
+.ps-clean-title{
+  font-size:15.5px;
+  font-weight:750;
+  letter-spacing:-.35px;
+  margin:0;
+  color:#1a3326;
+  white-space:nowrap;
+  max-width:235px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  flex-shrink:1;
+}
+.ps-clean-center{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-shrink:0;
+}
+.ps-clean-right{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-shrink:0;
+  margin-left:auto;
+}
+
+/* Compact Discipline Pills & Floor Select */
+.ps-clean-lenses{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:2.5px;
+  background:#e9f0e4;
+  border:1px solid #cedbc8;
+  border-radius:18px;
+}
+.ps-clean-lenses a{
+  font:600 11.5px/1.2 system-ui,sans-serif;
+  padding:4.5px 10px;
+  border-radius:14px;
+  color:#344e3d;
+  white-space:nowrap;
+  transition:background .12s,color .12s;
+}
+.ps-clean-lenses a:hover:not([aria-current]){background:#dae5d3;color:#183022}
+.ps-clean-lenses a[aria-current],.ps-clean-lenses a.is-multi-active{
+  background:#2f5943;
+  color:#ffffff!important;
+  font-weight:700;
+}
+.ps-floor-select,.ps-route-select{
+  padding:5px 26px 5px 10px;
+  border-radius:15px;
+  border:1px solid #c3d2bd;
+  background:#f4f8f0;
+  color:#233e2e;
+  font:650 11.5px/1.2 system-ui,sans-serif;
+  cursor:pointer;
+  max-width:220px;
+}
+.ps-floor-select:hover,.ps-route-select:hover{border-color:#4b745c;background:#ebf2e6}
+
+/* Clean View Options Dropdown Popover (Replaces 4 extra toolbars!) */
+.ps-view-menu{position:relative;display:inline-block}
+.ps-view-menu > summary{
+  list-style:none;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:5px 11px;
+  border-radius:16px;
+  background:#f2f6ee;
+  border:1px solid #c4d3be;
+  font:650 11.5px/1.2 system-ui,sans-serif;
+  color:#294634;
+  white-space:nowrap;
+}
+.ps-view-menu > summary::-webkit-details-marker{display:none}
+.ps-view-menu > summary:hover,.ps-view-menu[open] > summary{background:#2f5943;color:#ffffff;border-color:#234633}
+.ps-view-dropdown{
+  position:absolute;
+  top:calc(100% + 7px);
+  right:0;
+  width:310px;
+  max-width:90vw;
+  padding:12px;
+  border-radius:12px;
+  background:#fcfdf9;
+  border:1px solid #b8cab1;
+  box-shadow:0 14px 36px rgba(18,38,26,.18);
+  z-index:65;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.ps-vm-group{display:flex;flex-direction:column;gap:5px}
+.ps-vm-label{font:750 9.5px/1.1 system-ui,sans-serif;letter-spacing:.7px;text-transform:uppercase;color:#5c7362}
+.ps-vm-row{display:flex;flex-wrap:wrap;gap:5px}
+.ps-vm-btn{
+  flex:1 1 auto;
+  text-align:center;
+  padding:5px 9px;
+  border-radius:8px;
+  border:1px solid #c8d6c2;
+  background:#f4f8f0;
+  color:#2b4736!important;
+  font:600 11px/1.2 system-ui,sans-serif;
+  text-decoration:none!important;
+}
+.ps-vm-btn:hover{background:#e4efe0}
+.ps-vm-btn.is-active{background:#2f5943;color:#ffffff!important;border-color:#224532;font-weight:700}
+
+/* Info Popover Pill */
+.ps-info-popover{position:relative;display:inline-block}
+.ps-info-popover > summary{
+  list-style:none;
+  cursor:pointer;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:22px;
+  height:22px;
+  border-radius:50%;
+  background:#e9f1e4;
+  border:1px solid #bfd0b8;
+  font:750 11px/1 system-ui,sans-serif;
+  color:#2f523d;
+}
+.ps-info-popover > summary::-webkit-details-marker{display:none}
+.ps-info-popover > summary:hover,.ps-info-popover[open] > summary{background:#2f5943;color:#ffffff}
+.ps-info-card{
+  position:absolute;
+  top:calc(100% + 7px);
+  left:0;
+  width:380px;
+  max-width:86vw;
+  padding:12px 14px;
+  border-radius:11px;
+  background:#fcfdf9;
+  border:1px solid #b9cbb2;
+  box-shadow:0 14px 36px rgba(20,40,28,.18);
+  z-index:65;
+  font-size:12px;
+  color:#263e30;
+  line-height:1.5;
+}
+.ps-info-card p{margin:4px 0 8px;font-size:12px;color:#354d3e}
+
+.ps-clean-right .ps-search{
+  width:155px;
+  max-width:16vw;
+  margin:0;
+}
+.ps-clean-right .ps-search input{
+  padding:5px 12px;
+  min-height:31px;
+  font-size:12px;
+}
+
+/* 3. Interactive Vertical & Horizontal Scrollbars on the Canvas Edges */
+.ps-scrollbar-v{
+  position:absolute;
+  top:10px;
+  bottom:52px;
+  right:6px;
+  width:10px;
+  border-radius:6px;
+  background:rgba(44,74,56,.08);
+  z-index:10;
+  cursor:pointer;
+  transition:width .14s,background .14s;
+}
+.ps-scrollbar-v:hover,.ps-scrollbar-v.is-dragging{
+  width:13px;
+  background:rgba(44,74,56,.15);
+}
+.ps-scrollbar-v-thumb{
+  position:absolute;
+  left:1px;
+  right:1px;
+  min-height:28px;
+  border-radius:5px;
+  background:rgba(47,89,67,.48);
+  transition:background .12s;
+}
+.ps-scrollbar-v:hover .ps-scrollbar-v-thumb,.ps-scrollbar-v.is-dragging .ps-scrollbar-v-thumb{
+  background:rgba(47,89,67,.78);
+}
+
+.ps-scrollbar-h{
+  position:absolute;
+  left:14px;
+  right:460px;
+  bottom:6px;
+  height:9px;
+  border-radius:6px;
+  background:rgba(44,74,56,.08);
+  z-index:10;
+  cursor:pointer;
+}
+.ps-scrollbar-h-thumb{
+  position:absolute;
+  top:1px;
+  bottom:1px;
+  min-width:28px;
+  border-radius:5px;
+  background:rgba(47,89,67,.48);
+}
+.ps-scrollbar-h:hover .ps-scrollbar-h-thumb,.ps-scrollbar-h.is-dragging .ps-scrollbar-h-thumb{
+  background:rgba(47,89,67,.78);
+}
+.ps-scrollbar-v[hidden],.ps-scrollbar-h[hidden]{display:none!important}
+
+/* 4. Clean Bottom-Right Canvas Zoom Slider & Mode Pill */
+.ps-canvas-controls{
+  bottom:12px!important;
+  right:18px!important;
+  border-radius:10px!important;
+  padding:2px 4px!important;
+  gap:2px!important;
+  background:rgba(252,253,249,.95)!important;
+  backdrop-filter:blur(8px);
+}
+.ps-zoom-slider-wrap{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:0 6px;
+  border-right:1px solid #dfe5d8;
+}
+.ps-zoom-slider{
+  width:78px;
+  accent-color:#2f5943;
+  cursor:pointer;
+  margin:0;
+}
+.ps-zoom-pct{
+  font:700 11px/1 system-ui,sans-serif;
+  color:#254231;
+  min-width:36px;
+  text-align:right;
+  font-variant-numeric:tabular-nums;
+}
+.ps-lod-select{
+  padding:4px 6px;
+  border:0;
+  background:transparent;
+  color:#2b4736;
+  font:650 11px/1.2 system-ui,sans-serif;
+  border-right:1px solid #dfe5d8;
+  cursor:pointer;
+}
+
+/* Compact Footer Legend + Stage Strip */
+.ps-footer-strip{
+  flex-shrink:0;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:3px 14px;
+  background:#f6f8f1;
+  border-top:1px solid #d5dfd0;
+  font-size:9.5px;
+  overflow-x:auto;
+  scrollbar-width:none;
+}
+.ps-footer-strip::-webkit-scrollbar{display:none}
+.ps-footer-strip .ps-legend{gap:8px;white-space:nowrap;flex-shrink:0}
+.ps-footer-strip .ps-plant-strip{gap:2px;flex-wrap:nowrap;white-space:nowrap}
+.ps-footer-strip .ps-plant-strip a{padding:2px 6px;font-size:9.5px}
+
+/* Sticky Sub-Nav inside Split-Screen Workbench */
+.ps-workbench .ps-dossier-subnav{
+  position:sticky;
+  top:-14px;
+  z-index:12;
+  box-shadow:0 4px 10px rgba(24,44,32,.08);
+}
+
+/* Compact Single-Line Stream & Path Selector Bar on Transfer & Crusher Houses */
+.ps-path-bar{
+  flex-shrink:0;
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding:4px 18px;
+  min-height:36px;
+  background:#f3f7ef;
+  border-bottom:1px solid #d5e0d1;
+  flex-wrap:wrap;
+  z-index:20;
+}
+.ps-pb-group{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+}
+.ps-pb-label{
+  font:700 10px/1 system-ui,sans-serif;
+  text-transform:uppercase;
+  letter-spacing:.6px;
+  color:#586f5e;
+  white-space:nowrap;
+}
+.ps-pb-seg{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:2px;
+  background:#e3ece0;
+  border:1px solid #c7d5c2;
+  border-radius:8px;
+}
+.ps-pb-btn{
+  padding:3.5px 10px;
+  border-radius:6px;
+  font:650 11.5px/1.15 system-ui,sans-serif;
+  color:#2d4937!important;
+  text-decoration:none!important;
+  white-space:nowrap;
+  transition:background .12s,color .12s;
+}
+.ps-pb-btn:hover:not(.is-active){background:#d3e0ce}
+.ps-pb-btn.is-active{
+  background:#2f5943;
+  color:#ffffff!important;
+  box-shadow:0 1px 2px rgba(20,42,30,.18);
+}
+.ps-pb-arrow{
+  color:#708675;
+  font-weight:700;
+  font-size:12px;
+}
+.ps-pb-cond{
+  font:600 11px/1.2 system-ui,sans-serif;
+  color:#486351;
+  padding:2px 8px;
+  border-radius:6px;
+  background:#e8f0e4;
+  border:1px solid #cddbc7;
+  margin-left:4px;
+}
+
+
+/* Inline Leaf Component Specification Card Popover (Audit Item 3) */
+.ps-leaf-popover{
+  position:absolute;
+  top:12px;
+  right:20px;
+  width:420px;
+  max-width:calc(100% - 40px);
+  max-height:calc(100% - 68px);
+  overflow-y:auto;
+  background:rgba(252,253,249,.97);
+  backdrop-filter:blur(10px);
+  border:2px solid #2f5943;
+  border-radius:12px;
+  box-shadow:0 12px 32px rgba(20,42,30,.22);
+  padding:12px 14px;
+  z-index:18;
+  font-size:12px;
+  color:#21382b;
+}
+.ps-leaf-popover-hdr{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:8px;
+  border-bottom:1px solid #d5e0d1;
+  padding-bottom:8px;
+  margin-bottom:8px;
+}
+.ps-leaf-popover-hdr strong{
+  display:block;
+  font-size:13.5px;
+  color:#1c3b2b;
+}
+.ps-leaf-popover-hdr small{
+  display:block;
+  font-size:11px;
+  color:#586f5e;
+  margin-top:2px;
+}
+.ps-leaf-popover-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:6px;
+  margin:8px 0;
+}
+.ps-leaf-kv{
+  background:#f3f7ef;
+  border:1px solid #d2ded0;
+  border-radius:7px;
+  padding:5px 8px;
+}
+.ps-leaf-kv span{
+  display:block;
+  font-size:10px;
+  text-transform:uppercase;
+  color:#5d7363;
+  font-weight:700;
+}
+.ps-leaf-kv strong{
+  display:block;
+  font-size:12px;
+  color:#1f382a;
+  margin-top:1px;
+}
+.ps-leaf-sibs{
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+  margin-top:6px;
+}
+.ps-leaf-sib{
+  padding:3px 8px;
+  border-radius:12px;
+  background:#e8f0e4;
+  border:1px solid #c6d5c1;
+  font-size:11px;
+  font-weight:600;
+  color:#2b4c39!important;
+}
+.ps-leaf-sib.is-active{
+  background:#2f5943;
+  color:#ffffff!important;
+  border-color:#1e3d2c;
+}
+
+/* === SPATIAL STUDIO v1237 REDESIGN OVERRIDES === */
+.ps-canvas-wrap{height:calc(100vh - 96px)!important;min-height:540px}
+.ps-root:has(.ps-path-bar) .ps-canvas-wrap{height:calc(100vh - 134px)!important}
+.ps-clean-header{flex-wrap:nowrap!important;gap:10px!important;padding:6px 14px!important;min-height:46px}
+.ps-clean-left{min-width:0;flex:0 1 auto;overflow:hidden}
+.ps-clean-center{flex:1 1 auto;min-width:0;overflow-x:auto;scrollbar-width:none;display:flex;align-items:center;gap:6px}
+.ps-clean-center::-webkit-scrollbar{display:none}
+.ps-clean-right{flex:0 0 auto;display:flex;align-items:center;gap:6px;flex-wrap:nowrap}
+.ps-cmd-trigger{
+  display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:8px;
+  border:1px solid var(--line,#c8d4c5);background:var(--surface,#fff);color:var(--ink,#243830);
+  font-size:11.5px;font-weight:700;white-space:nowrap;cursor:pointer;
+}
+.ps-cmd-trigger:hover{border-color:var(--blue,#0f766e);color:var(--blue,#0f766e)}
+.ps-action-btn.is-pinned{background:#fef3c7!important;border-color:#d97706!important;color:#92400e!important}
+
+/* Linked 2.5D + 3D Split Studio */
+.ps-split-stage{
+  display:grid;grid-template-columns:1fr 1fr;gap:0;
+  height:calc(100vh - 96px);min-height:540px;border-top:1px solid var(--line);
+}
+.ps-split-pane{min-width:0;min-height:0;position:relative;overflow:hidden}
+.ps-split-3d{border-right:2px solid var(--line)}
+.ps-split-stage .ps-canvas-wrap,.ps-split-stage .ps-yard3d-shell,.ps-split-stage .ps-yard3d-stage{
+  height:100%!important;min-height:0!important;
+}
+@media(max-width:1180px){.ps-split-stage{grid-template-columns:1fr;grid-template-rows:1fr 1fr}.ps-split-3d{border-right:0;border-bottom:2px solid var(--line)}}
+
+/* 3D Kinematics Control Bar & Margin-Routed Callouts */
+.ps-3d-control-bar{gap:10px 16px!important;padding:7px 14px!important;flex-wrap:wrap}
+.ps-3d-control-bar.is-collapsed .ps-3d-sliders,
+.ps-3d-control-bar.is-collapsed .ps-3d-cam-group{display:none!important}
+.ps-3d-sliders{display:flex;align-items:center;gap:14px!important;flex-wrap:wrap}
+.ps-3d-slider{min-width:130px;gap:3px}
+.ps-3d-slider span{display:flex;justify-content:space-between;gap:8px;white-space:nowrap}
+.ps-yard3d-stage{height:calc(100vh - 148px)!important;min-height:500px}
+.ps-yard3d-shell:has(.ps-3d-control-bar.is-collapsed) .ps-yard3d-stage{height:calc(100vh - 108px)!important}
+.ps-yard3d-telemetry{flex-wrap:wrap!important;max-width:calc(100% - 24px);gap:5px!important}
+.ps-3d-leader-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:2}
+.ps-3d-margin-pin{
+  transform:translateY(-50%)!important;max-width:172px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  z-index:3;font-size:11px!important;padding:4px 9px!important;
+}
+.ps-3d-margin-pin.is-left{text-align:left}
+.ps-3d-margin-pin.is-right{text-align:right}
+
+/* Footer strip anti-clipping */
+.ps-footer-strip{padding:5px 14px!important;gap:10px!important;flex-wrap:nowrap}
+.ps-plant-strip{overflow-x:auto;scrollbar-width:none;max-width:58%}
+.ps-plant-strip::-webkit-scrollbar{display:none}
+.ps-canvas-controls{bottom:10px!important;right:14px!important}
+
+/* Plant Map Conflict Heatmap */
+.ps-stage-heat-warn .ps-halo{stroke:#d97706!important;stroke-width:2.2!important;fill:rgba(254,243,199,0.28)!important}
+.ps-stage-heat-ok .ps-halo{stroke:#15803d!important;stroke-width:1.4!important}
+
+/* Full-Page Dossier Sticky Chrome Spacing Fix */
+.pe-sticky-chrome{position:sticky;top:0;z-index:20;margin-bottom:14px}
+.pe-sticky-top{padding:8px 14px!important;gap:10px!important}
+
+/* === CONTROL-ROOM DARK MODE FOR SCENES & WORKBENCH === */
+[data-theme="dark"] .ps-root{background:#0c1218;color:#e6edf3;--ink:#e6edf3;--muted:#8fa3b5;--line:#253342;--green:#14b8a6}
+[data-theme="dark"] .ps-clean-header,[data-theme="dark"] .ps-path-bar,[data-theme="dark"] .ps-footer-strip,[data-theme="dark"] .ps-3d-control-bar{
+  background:#111922!important;border-color:#253342!important;color:#e6edf3!important;
+}
+[data-theme="dark"] .ps-clean-title,[data-theme="dark"] .ps-wb-title-row h2{color:#f1f5f9!important}
+[data-theme="dark"] .ps-clean-lenses,[data-theme="dark"] .ps-view-seg,[data-theme="dark"] .ps-pb-seg{
+  background:#19232f!important;border-color:#2c3b4c!important;
+}
+[data-theme="dark"] .ps-clean-lenses a,[data-theme="dark"] .ps-seg-btn,[data-theme="dark"] .ps-pb-btn,[data-theme="dark"] .ps-view-menu summary,[data-theme="dark"] .ps-browse-toggle,[data-theme="dark"] .ps-3d-btn,[data-theme="dark"] .ps-3d-cam-btn{
+  color:#cbd5e1!important;background:#19232f!important;border-color:#2c3b4c!important;
+}
+[data-theme="dark"] .ps-clean-lenses a[aria-current="true"],[data-theme="dark"] .ps-seg-btn.is-active,[data-theme="dark"] .ps-pb-btn.is-active,[data-theme="dark"] .ps-3d-btn.is-active{
+  background:#0f766e!important;color:#fff!important;border-color:#14b8a6!important;
+}
+[data-theme="dark"] .ps-canvas-wrap,[data-theme="dark"] .ps-yard3d-stage{
+  background:radial-gradient(ellipse at 50% 45%,#111b24 0%,#0b1117 88%)!important;border-color:#253342!important;
+}
+[data-theme="dark"] .ps-canvas-controls,[data-theme="dark"] .ps-3d-nav-bar,[data-theme="dark"] .ps-canvas-hint,[data-theme="dark"] .ps-3d-stat,[data-theme="dark"] .ps-3d-part-pin{
+  background:rgba(17,25,34,0.94)!important;border-color:#2c3b4c!important;color:#e2e8f0!important;
+}
+[data-theme="dark"] .ps-inspector,[data-theme="dark"] .ps-workbench,[data-theme="dark"] .ps-wb-chrome{
+  background:#131b24!important;border-color:#253342!important;color:#e6edf3!important;
+}
+[data-theme="dark"] .ps-wb-card,[data-theme="dark"] .ps-flow-metric,[data-theme="dark"] .ps-flow-section,[data-theme="dark"] .ps-flow-part-card,[data-theme="dark"] .ps-role-banner,[data-theme="dark"] .ps-wb-src-card{
+  background:#19232f!important;border-color:#283747!important;color:#e2e8f0!important;
+}
+[data-theme="dark"] .ps-wb-tab,[data-theme="dark"] .ps-dossier-subbtn,[data-theme="dark"] .ps-wb-layout-btn{
+  color:#94a3b8!important;background:#19232f!important;border-color:#283747!important;
+}
+[data-theme="dark"] .ps-wb-tab.is-active,[data-theme="dark"] .ps-dossier-subbtn.is-active,[data-theme="dark"] .ps-wb-layout-btn.is-active{
+  background:#0f766e!important;color:#fff!important;border-color:#14b8a6!important;
+}
+[data-theme="dark"] .ps-stage-title,[data-theme="dark"] .ps-stage-tags,[data-theme="dark"] .ps-node-hint{fill:#e2e8f0!important;stroke:none!important}
+[data-theme="dark"] .ps-halo{fill:rgba(30,41,59,0.55)!important;stroke:#334155!important}
+[data-theme="dark"] .pe-root,[data-theme="dark"] .pe-panel,[data-theme="dark"] .pe-sticky-chrome,[data-theme="dark"] .pe-metric,[data-theme="dark"] .pe-fact{
+  background:#131b24!important;border-color:#253342!important;color:#e6edf3!important;
+}
+
+/* === POLISH: Lock Workbench Split-Screen to 100vh so Canvas never stretches === */
+.ps-root{height:100vh;overflow:hidden}
+.ps-workspace{height:100vh;overflow:hidden;align-items:stretch}
+.ps-workspace .ps-main{height:100vh;overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.ps-workspace .ps-canvas-wrap{flex:1 1 auto;height:auto!important;min-height:0!important}
+.ps-workspace .ps-split-stage{flex:1 1 auto;height:auto!important;min-height:0!important}
+.ps-workspace .ps-yard3d-shell{flex:1 1 auto;display:flex;flex-direction:column;min-height:0!important;height:auto!important}
+.ps-workspace .ps-yard3d-stage{flex:1 1 auto;height:auto!important;min-height:0!important}
+.ps-inspector.ps-workbench{height:100vh!important;max-height:100vh!important;overflow:hidden!important;display:flex!important;flex-direction:column!important}
+.ps-wb-body{flex:1 1 auto!important;overflow-y:auto!important;min-height:0!important}
+.ps-clean-left{flex:0 0 auto!important;max-width:490px}
+.ps-clean-title{white-space:nowrap}
+
+[data-theme="dark"] .ps-3d-stat span,[data-theme="dark"] .ps-3d-slider span{color:#94a3b8!important}
+[data-theme="dark"] .ps-3d-stat strong,[data-theme="dark"] .ps-3d-slider b,[data-theme="dark"] .ps-3d-nav-bar button{color:#f1f5f9!important}
+[data-theme="dark"] .ps-3d-leader-svg polyline{stroke:rgba(45,212,191,0.52)!important}
+[data-theme="dark"] .ps-3d-leader-svg circle{fill:#2dd4bf!important}

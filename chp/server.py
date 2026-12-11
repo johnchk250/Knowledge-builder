@@ -1,6 +1,7 @@
 """Loopback-only HTTP application with same-origin + session CSRF protection."""
 import argparse
 import contextlib
+import gzip
 import json
 import mimetypes
 import os
@@ -30,6 +31,7 @@ FAVICON_SVG=b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect 
 def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CLIENT_LEASE_PING,keep_alive=False):
     lifecycle_lock=threading.Lock()
     lifecycle={'timer':None,'clients':set()}
+    payload_cache={}
 
     def cancel_close():
         with lifecycle_lock:
@@ -75,9 +77,28 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
             for k,v in (extra or {}).items(): self.send_header(k,v)
             self.end_headers()
 
-        def send(self,status,data,content_type='application/json; charset=utf-8',extra=None):
-            if not isinstance(data,bytes): data=dumps(data).encode('utf-8')
-            self.begin_response(status,len(data),content_type,extra)
+        def send(self,status,data,content_type='application/json; charset=utf-8',extra=None,cache_slot=None):
+            accepts_gzip = 'gzip' in self.headers.get('Accept-Encoding', '')
+            extra_headers = dict(extra or {})
+            if cache_slot is not None and not isinstance(data, bytes):
+                cached = payload_cache.get(cache_slot)
+                if cached and cached[0] is data:
+                    raw_bytes, gz_bytes = cached[1], cached[2]
+                else:
+                    raw_bytes = dumps(data).encode('utf-8')
+                    gz_bytes = gzip.compress(raw_bytes, compresslevel=1) if len(raw_bytes) >= 8192 else None
+                    payload_cache[cache_slot] = (data, raw_bytes, gz_bytes)
+                if accepts_gzip and gz_bytes is not None:
+                    data = gz_bytes
+                    extra_headers['Content-Encoding'] = 'gzip'
+                else:
+                    data = raw_bytes
+            else:
+                if not isinstance(data,bytes): data=dumps(data).encode('utf-8')
+                if accepts_gzip and len(data) >= 8192 and content_type.startswith(('application/json', 'text/', 'application/javascript', 'image/svg+xml')):
+                    data = gzip.compress(data, compresslevel=1)
+                    extra_headers['Content-Encoding'] = 'gzip'
+            self.begin_response(status,len(data),content_type,extra_headers)
             try: self.wfile.write(data)
             except (BrokenPipeError,ConnectionResetError): pass
 
@@ -122,7 +143,7 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                 if not write:
                     if path=='/favicon.ico': return self.send(200,FAVICON_SVG,'image/svg+xml')
                     if path=='/api/bootstrap': return self.send(200,{'token':token,'settings':service.settings()})
-                    if path=='/api/state': return self.send(200,service.state(workspace))
+                    if path=='/api/state': return self.send(200,service.state(workspace),cache_slot=('state',workspace))
                     if path=='/api/proposal': return self.send(200,service.proposal(workspace,query.get('id',[''])[0]))
                     if path=='/api/search': return self.send(200,usage_intake.search_sources(store,query.get('q',[''])[0]))
                     if path=='/api/events': return self.send(200,operating_model.events(store,query.get('equipment',[None])[0],query.get('version',[None])[0]))
@@ -142,7 +163,7 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                     if path=='/api/understanding': return self.send(200,understanding.state(store))
                     if path=='/api/settings': return self.send(200,service.settings())
                     if path=='/api/models': return self.send(200,service.models(query.get('provider',[''])[0],query.get('refresh',['0'])[0]=='1'))
-                    if path=='/api/model': return self.send(200,store.model(query.get('version',[None])[0]))
+                    if path=='/api/model': return self.send(200,store.model(query.get('version',[None])[0]),cache_slot=('model',workspace,query.get('version',[None])[0]))
                     if path=='/api/transmission': return self.send(200,service.transmission(workspace,query.get('document',[''])[0]))
                     if path=='/api/evidence':
                         if 'id' in query: rows=store.rows('SELECT * FROM evidence WHERE id=?',(query['id'][0],))
@@ -165,23 +186,19 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                                     if file.is_file():z.write(file,str(file.relative_to(store.root)))
                             return self.send_file(backup,'application/zip',{'Content-Disposition':'attachment; filename="chp-workspace-backup.zip"'})
                     if path.startswith('/api/original/'):
+                        from .evidence_view import resolve_original_path
                         rows=store.rows('SELECT * FROM documents WHERE id=?',(path.rsplit('/',1)[1],))
                         if not rows: raise ValueError('Document not found')
                         doc=rows[0]
-                        orig_path=store.root/'originals'/doc['sha256']
-                        if not orig_path.is_file(): raise ValueError('Original file is not present in this local folder')
-                        if orig_path.stat().st_size==0: raise ValueError('Original file is empty in this local folder')
+                        orig_path=resolve_original_path(store,doc['sha256'],doc['name'])
                         disposition='attachment' if query.get('download',['0'])[0]=='1' else 'inline'
                         extra={'Content-Disposition':disposition+"; filename*=UTF-8''"+urllib.parse.quote(doc['name'])}
                         content_type=doc['media_type'] or 'application/octet-stream'
                         if head: return self.begin_response(200,orig_path.stat().st_size,content_type,extra)
                         return self.send_file(orig_path,content_type,extra)
                     if path.startswith('/api/render/'):
-                        rows=store.rows('SELECT image FROM evidence WHERE id=?',(path.rsplit('/',1)[1],))
-                        if not rows or not rows[0]['image']: raise ValueError('Rendered evidence not found')
-                        render_path=store.root/'renders'/rows[0]['image']
-                        if not render_path.exists(): raise ValueError('Rendered page image is not present in this local folder')
-                        return self.send(200,render_path.read_bytes(),'image/png')
+                        from .evidence_view import render_page_png
+                        return self.send(200,render_page_png(store,path.rsplit('/',1)[1]),'image/png')
                     if path.startswith('/api/evidence-detail/'):
                         from .evidence_view import detail_png
                         return self.send(200,detail_png(store,path.rsplit('/',1)[1],query.get('region',[''])[0]),'image/png')

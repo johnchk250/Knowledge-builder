@@ -29,6 +29,7 @@
   pathStages[4]=['blending','crushing','bunkerfeed','bunkers'];
   const pathTitles={1:'Ship → stockyard',2:'Ship → bunkers + stacking',3:'Reclaim → bunkers',4:'Silos → bunkers',5:'Ship → silos + stacking'};
   const pretty=s=>String(s||'').replaceAll('_',' ');
+  const natCmp=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}).compare;
   function reference(e,classes){return e.category==='document'||classes.some(c=>/calculation|control_requirement_scheme|engineering_standard|design_basis|equipment_design_reference|piping_specification/.test(c));}
   function stageForLabel(label){
     const n=String(label).toUpperCase().trim();
@@ -45,9 +46,16 @@
     if(/^(TT-[1-4]|FG-(19|20|21|22)|UNIT-[12] COAL BUNKER BAY|BUNKER-[A-F] OF UNIT-[12])$/.test(n))return 'bunkers';
     return null;
   }
+  const _dateParseCache=new Map();
+  function parseIsoCached(s){
+    let v=_dateParseCache.get(s);
+    if(v===undefined){v=Date.parse(s);_dateParseCache.set(s,v);}
+    return v;
+  }
   function current(a,at){
-    const c=a.context||{};
-    const start=c.valid_from?Date.parse(c.valid_from):null,end=c.valid_to?Date.parse(c.valid_to):null;
+    const c=a.context;
+    if(!c||(!c.valid_from&&!c.valid_to))return true;
+    const start=c.valid_from?parseIsoCached(c.valid_from):null,end=c.valid_to?parseIsoCached(c.valid_to):null;
     return (!c.valid_from||(Number.isFinite(start)&&start<=at))&&(!c.valid_to||(Number.isFinite(end)&&at<end));
   }
   function qualificationSeverity(a){
@@ -56,16 +64,40 @@
     if(/capacity|t\/h|tph|flow|m3\/h|head|pressure|\bbar\b|\bkpa\b|speed|m\/s|\brpm\b|diameter|width|length|elevation|travel|stroke|nozzle|quantity|count|ratio|pulley|idler|chute|gate/i.test(text))return 'medium';
     return 'low';
   }
+  const _PRIMARY_CLASS_RE=/belt_conveyor|belt_feeder|transfer_point|transfer_house|primary_screening_house|coal_blending_silo_house|crusher_house|plant_building|functional_area|ship_unloader|stacker_machine|portal_reclaimer|ring_granulator|vibrating_screen|coal_silo|silo_extractor|coal_bunker|tripper|coal_sampling_system|sampling_system|dust_extraction_system|dust_suppression_system|dfds_system|service_water_system|potable_water_system|feed_water_system|runoff_pond|pump_house|elevator|coal_analyser|belt_weigher|metal_detector|magnetic_separator/;
   function isPrimaryEquipment(p,id){
+    if(p._primarySet)return p._primarySet.has(id);
     const e=p.entities.get(id);
     if(!e||p.refs.has(id)||e.category==='document')return false;
     if([e.label,...(e.aliases||[])].some(n=>stageForLabel(n)))return true;
     const classes=p.classes.get(id)||[];
-    if(classes.some(c=>/belt_conveyor|belt_feeder|transfer_point|transfer_house|primary_screening_house|coal_blending_silo_house|crusher_house|plant_building|functional_area|ship_unloader|stacker_machine|portal_reclaimer|ring_granulator|vibrating_screen|coal_silo|silo_extractor|coal_bunker|tripper|coal_sampling_system|sampling_system|dust_extraction_system|dust_suppression_system|dfds_system|service_water_system|potable_water_system|feed_water_system|runoff_pond|pump_house|elevator|coal_analyser|belt_weigher|metal_detector|magnetic_separator/.test(c)))return true;
+    if(classes.some(c=>_PRIMARY_CLASS_RE.test(c)))return true;
     const parents=(p.parents.get(id)||[]).filter(a=>p.entities.get(a.canonical_object)?.label!=='Maitree Coal Handling Plant');
     if(!parents.length&&(p.children.get(id)||[]).length>0)return true;
     return false;
   }
+
+  // Hoist prefix rules to module scope to avoid re-allocating closures per entity
+  const PREFIX_RULES=[
+    [/\bUEF-(\d+)\b/i, (_,n)=>[`TP-${n}`,`TP ${n}`,`Transfer Point ${n}`,`Transfer House ${n}`,`TH-${n}`]],
+    [/\bTP-(\d+)\b/i, (_,n)=>[`UEF-${n}`,`UEF ${n}`,`Transfer Point ${n}`]],
+    [/\bUEE-1\b/i, ()=>['PSH','Primary Screening House','Primary Screen House']],
+    [/\bUEE-2\b/i, ()=>['CBSH','Coal Blending Silo House','Silo House']],
+    [/\bUEE-3\b/i, ()=>['CRH','Crusher House']],
+    [/\bEAC-(\d+[AB]?)\b/i, (_,n)=>[`BCN-${n}`,`BC-${n}`,`Conveyor ${n}`,`Belt ${n}`]],
+    [/\bEBA-(\d+[AB]?)\b/i, (_,n)=>[`BCN-${n}`,`BC-${n}`,`EAC-${n}`,`Conveyor ${n}`,`Belt ${n}`]],
+    [/\bEAD-(\d+)\b/i, (_,n)=>[`Stacker ${n}`,`Coal Stacker ${n}`,`STK-${n}`]],
+    [/\bEAE-(\d+)\b/i, (_,n)=>[`Stockpile ${n}`,`Coal Stockpile ${n}`]],
+    [/\bEAF-(\d+)\b/i, (_,n)=>[`Reclaimer ${n}`,`Portal Reclaimer ${n}`,`PSR-${n}`]],
+    [/\bSUL-(\d+)\b/i, (_,n)=>[`Coal Ship Unloader-${n}`,`Ship Unloader ${n}`,`SU-${n}`,`Unloader ${n}`]],
+    [/\bEAU-1\b/i, ()=>['CSU-1','UEF-3 Coal Sampling System','TP-3 Sampler','Coal Sampler 1']],
+    [/\bEAU-2\b/i, ()=>['CSU-2','UEF-13 Coal Sampling System','TP-13 Sampler','Coal Sampler 2']],
+    [/\bEBB-([12])\b/i, (_,n)=>[`Coal Silo ${n}`,`Blending Silo ${n}`,`Silo ${n}`,'CBSH','UEE-2']],
+    [/\bEBE-CES-([12])\b/i, (_,n)=>[`RE-${n}`,`Rotary Extractor ${n}`,`Silo Extractor ${n}`,'CBSH','UEE-2']],
+    [/\bEBC-([12])\b/i, (_,n)=>[`Crusher ${n}`,`Ring Granulator ${n}`,`CR-${n}`,'CRH','UEE-3']],
+    [/\bEBD-([1-4])\b/i, (_,n)=>[`Primary Screen ${n}`,`Roller Screen ${n}`,`Grizzly Screen ${n}`,'PSH','UEE-1']],
+    [/\bEBD-([56])\b/i, (_,n)=>[`Secondary Screen ${Number(n)-4}`,`Crusher Screen ${n}`,'CRH','UEE-3']]
+  ];
 
   /**
    * Derive comprehensive engineering aliases, plant codes, KKS/BHEL/ISG equivalents,
@@ -351,33 +383,15 @@
     }
 
     // 13. Prefix-based alias expansion for sub-assemblies & child components
-    const prefixRules=[
-      [/\bUEF-(\d+)\b/i, (_,n)=>[`TP-${n}`,`TP ${n}`,`Transfer Point ${n}`,`Transfer House ${n}`,`TH-${n}`]],
-      [/\bTP-(\d+)\b/i, (_,n)=>[`UEF-${n}`,`UEF ${n}`,`Transfer Point ${n}`]],
-      [/\bUEE-1\b/i, ()=>['PSH','Primary Screening House','Primary Screen House']],
-      [/\bUEE-2\b/i, ()=>['CBSH','Coal Blending Silo House','Silo House']],
-      [/\bUEE-3\b/i, ()=>['CRH','Crusher House']],
-      [/\bEAC-(\d+[AB]?)\b/i, (_,n)=>[`BCN-${n}`,`BC-${n}`,`Conveyor ${n}`,`Belt ${n}`]],
-      [/\bEBA-(\d+[AB]?)\b/i, (_,n)=>[`BCN-${n}`,`BC-${n}`,`EAC-${n}`,`Conveyor ${n}`,`Belt ${n}`]],
-      [/\bEAD-(\d+)\b/i, (_,n)=>[`Stacker ${n}`,`Coal Stacker ${n}`,`STK-${n}`]],
-      [/\bEAE-(\d+)\b/i, (_,n)=>[`Stockpile ${n}`,`Coal Stockpile ${n}`]],
-      [/\bEAF-(\d+)\b/i, (_,n)=>[`Reclaimer ${n}`,`Portal Reclaimer ${n}`,`PSR-${n}`]],
-      [/\bSUL-(\d+)\b/i, (_,n)=>[`Coal Ship Unloader-${n}`,`Ship Unloader ${n}`,`SU-${n}`,`Unloader ${n}`]],
-      [/\bEAU-1\b/i, ()=>['CSU-1','UEF-3 Coal Sampling System','TP-3 Sampler','Coal Sampler 1']],
-      [/\bEAU-2\b/i, ()=>['CSU-2','UEF-13 Coal Sampling System','TP-13 Sampler','Coal Sampler 2']],
-      [/\bEBB-([12])\b/i, (_,n)=>[`Coal Silo ${n}`,`Blending Silo ${n}`,`Silo ${n}`,'CBSH','UEE-2']],
-      [/\bEBE-CES-([12])\b/i, (_,n)=>[`RE-${n}`,`Rotary Extractor ${n}`,`Silo Extractor ${n}`,'CBSH','UEE-2']],
-      [/\bEBC-([12])\b/i, (_,n)=>[`Crusher ${n}`,`Ring Granulator ${n}`,`CR-${n}`,'CRH','UEE-3']],
-      [/\bEBD-([1-4])\b/i, (_,n)=>[`Primary Screen ${n}`,`Roller Screen ${n}`,`Grizzly Screen ${n}`,'PSH','UEE-1']],
-      [/\bEBD-([56])\b/i, (_,n)=>[`Secondary Screen ${Number(n)-4}`,`Crusher Screen ${n}`,'CRH','UEE-3']]
-    ];
-    for(const [rx,fn] of prefixRules){
-      const match=rx.exec(lbl);
-      if(match){
-        for(const syn of fn(...match)){
-          add(syn);
-          if(lbl.toUpperCase()!==match[0].toUpperCase()){
-            add(lbl.replace(rx,syn));
+    if(lbl.includes('-')||lbl.includes('UE')||lbl.includes('EA')||lbl.includes('EB')||lbl.includes('SUL')||lbl.includes('TP')){
+      for(const [rx,fn] of PREFIX_RULES){
+        const match=rx.exec(lbl);
+        if(match){
+          for(const syn of fn(...match)){
+            add(syn);
+            if(lbl.toUpperCase()!==match[0].toUpperCase()){
+              add(lbl.replace(rx,syn));
+            }
           }
         }
       }
@@ -492,41 +506,132 @@
     return q;
   }
 
-  function tokenMatchesHaystack(token,hayRaw,hayCompact){
+  // Compile a query token matcher ONCE outside the 5,824-entity search loop
+  function compileTokenMatcher(token){
     const t=token.toLowerCase();
     const tCompact=normCompact(t);
-    if(!tCompact)return true;
-    // If token starts with a digit (e.g. "5a", "2", "18a"), enforce non-digit boundary before it so "5a" does NOT match "15a"
+    if(!tCompact)return ()=>true;
     if(/^\d/.test(t)){
       const rx=new RegExp(`(?:^|[^0-9])${escapeRx(t)}(?![0-9])`,'i');
-      if(rx.test(hayRaw))return true;
       const rxCompact=new RegExp(`(?:^|[a-z])${escapeRx(tCompact)}(?![0-9])`,'i');
-      return rxCompact.test(hayCompact);
+      return (hayRaw,hayCompact)=>(hayRaw.includes(t)&&rx.test(hayRaw))||(hayCompact.includes(tCompact)&&rxCompact.test(hayCompact));
     }
-    // Check tag-number tokens like "uef-5", "bcn-18a", "eac-5a", "uax-1" so "uef-1" does NOT match "uef-10" or "uef-13"
     const tagMatch=/^([a-z]+(?:-[a-z]+)*)-(\d+[a-z]?)$/.exec(t);
     if(tagMatch){
-      const prefix=tagMatch[1],num=tagMatch[2];
+      const prefix=tagMatch[1],num=tagMatch[2],prefCompact=normCompact(prefix);
       const tagRx=new RegExp(`(?:^|[^a-z0-9])${escapeRx(prefix)}[-_\\s]*0*${escapeRx(num)}(?![0-9a-z])`,'i');
-      if(tagRx.test(hayRaw))return true;
-      const compactRx=new RegExp(`(?:^|[^a-z0-9])${escapeRx(normCompact(prefix))}0*${escapeRx(num)}(?![0-9a-z])`,'i');
-      return compactRx.test(hayCompact);
+      const compactRx=new RegExp(`(?:^|[^a-z0-9])${escapeRx(prefCompact)}0*${escapeRx(num)}(?![0-9a-z])`,'i');
+      return (hayRaw,hayCompact)=>(hayRaw.includes(prefix)&&tagRx.test(hayRaw))||(hayCompact.includes(prefCompact)&&compactRx.test(hayCompact));
     }
     const syns=SEARCH_SYNONYMS[t]||[t];
-    for(const syn of syns){
-      if(hayRaw.includes(syn))return true;
+    const synChecks=syns.map(syn=>{
       const sc=normCompact(syn);
-      if(sc&&sc.length>=2&&hayCompact.includes(sc)){
-        const m=/^([a-z]+)(\d+[a-z]?)$/.exec(sc);
-        if(m){
-          const tagRx=new RegExp(`(?:^|[^a-z0-9])${escapeRx(m[1])}[-_\\s]*0*${escapeRx(m[2])}(?![0-9a-z])`,'i');
-          if(tagRx.test(hayRaw))return true;
-        }else{
-          return true;
+      const m=(sc&&sc.length>=2)?/^([a-z]+)(\d+[a-z]?)$/.exec(sc):null;
+      const tagRx=m?new RegExp(`(?:^|[^a-z0-9])${escapeRx(m[1])}[-_\\s]*0*${escapeRx(m[2])}(?![0-9a-z])`,'i'):null;
+      return {syn,sc:sc&&sc.length>=2?sc:null,tagRx};
+    });
+    return (hayRaw,hayCompact)=>{
+      for(let i=0;i<synChecks.length;i++){
+        const c=synChecks[i];
+        if(hayRaw.includes(c.syn))return true;
+        if(c.sc&&hayCompact.includes(c.sc)){
+          if(c.tagRx){if(c.tagRx.test(hayRaw))return true;}
+          else return true;
         }
       }
+      return false;
+    };
+  }
+
+  function ensureSearchIndex(p){
+    if(p._searchIndex)return p._searchIndex;
+    const index=[];
+    const byId=new Map();
+    for(const e of p.entities.values()){
+      const canonList=[e.label,...(e.aliases||[])];
+      const searchAlList=p.searchAliases?.get(e.id)||[];
+      const canonLen=canonList.length;
+      const totalLen=canonLen+searchAlList.length;
+      const ownLowerArr=new Array(totalLen);
+      const ownCompactArr=new Array(totalLen);
+      const canonExactSet=new Set();
+      const aliasExactSet=new Set();
+      const wordTokenSet=new Set();
+
+      for(let i=0;i<canonLen;i++){
+        const nl=String(canonList[i]||'').toLowerCase();
+        const nc=nl.replace(/[^a-z0-9]/g,'');
+        ownLowerArr[i]=nl;
+        ownCompactArr[i]=nc;
+        canonExactSet.add(nl);
+        canonExactSet.add(nc);
+      }
+      for(let i=0;i<searchAlList.length;i++){
+        const nl=String(searchAlList[i]||'').toLowerCase();
+        const nc=nl.replace(/[^a-z0-9]/g,'');
+        ownLowerArr[canonLen+i]=nl;
+        ownCompactArr[canonLen+i]=nc;
+        aliasExactSet.add(nl);
+        aliasExactSet.add(nc);
+      }
+      for(let i=0;i<totalLen;i++){
+        const parts=ownLowerArr[i].split(/[\s()/·,]+/);
+        for(let j=0;j<parts.length;j++){
+          const tok=parts[j];
+          if(!tok)continue;
+          wordTokenSet.add(tok);
+          if(tok.includes('-')||tok.includes('_')||tok.includes('.')){
+            const tc=tok.replace(/[^a-z0-9]/g,'');
+            if(tc)wordTokenSet.add(tc);
+          }
+        }
+      }
+      const cls=p.classes.get(e.id)||[];
+      const clsStr=cls.length?cls.map(c=>c.toLowerCase()+' '+c.toLowerCase().replaceAll('_',' ')).join(' '):'';
+      const ownHayRaw=clsStr?ownLowerArr.join(' ')+' '+clsStr:ownLowerArr.join(' ');
+      const ownHayCompact=ownCompactArr.join(' ');
+      const isRef=p.refs.has(e.id);
+      const isPrimary=isPrimaryEquipment(p,e.id);
+      const hasMembership=Boolean(p.memberships?.has(e.id));
+      const entry={
+        entity:e,
+        isRef,
+        isPrimary,
+        hasMembership,
+        labelPenalty:Math.min(60,e.label.length),
+        ownLowerArr,
+        ownCompactArr,
+        canonExactSet,
+        aliasExactSet,
+        wordTokenSet,
+        ownHayRaw,
+        ownHayCompact,
+        fullHayRaw:ownHayRaw,
+        fullHayCompact:ownHayCompact
+      };
+      index.push(entry);
+      byId.set(e.id,entry);
     }
-    return false;
+    // Second pass: memoize lowered/compact location alias strings by joined key (only ~120 unique parent locations across 5,672 entities!)
+    const locCache=new Map();
+    for(let i=0;i<index.length;i++){
+      const entry=index[i];
+      if(entry.isRef)continue;
+      const locNames=p.locationAliases?.get(entry.entity.id);
+      if(!locNames||!locNames.length)continue;
+      const key=locNames.join('\x01');
+      let cached=locCache.get(key);
+      if(!cached){
+        const raw=locNames.join(' ').toLowerCase();
+        cached={raw,compact:raw.replace(/[^a-z0-9\s]/g,'')};
+        locCache.set(key,cached);
+      }
+      entry.fullHayRaw=entry.ownHayRaw+' '+cached.raw;
+      entry.fullHayCompact=entry.ownHayCompact+' '+cached.compact;
+    }
+    p._searchIndex=index;
+    p._searchResultCache=new Map();
+    return index;
   }
 
   function searchEntities(p,query){
@@ -539,69 +644,76 @@
     const words=normQ.split(/\s+/).filter(Boolean);
     if(!words.length)return [];
 
+    const index=ensureSearchIndex(p);
+    if(p._searchResultCache&&p._searchResultCache.has(qLower))return p._searchResultCache.get(qLower);
+    const matchers=words.map(compileTokenMatcher);
     const scored=[];
-    for(const e of p.entities.values()){
-      const ownNames=[e.label,...(e.aliases||[]),...(p.searchAliases?.get(e.id)||[])];
-      const locNames=p.locationAliases?.get(e.id)||[];
-      const classes=(p.classes.get(e.id)||[]).flatMap(c=>[c,pretty(c)]);
-      const ownHayRaw=[...ownNames,...classes].join(' ').toLowerCase();
-      const ownHayCompact=ownNames.map(normCompact).join(' ');
-      const fullHayRaw=[ownHayRaw,...locNames.map(s=>s.toLowerCase())].join(' ');
-      const fullHayCompact=[ownHayCompact,...locNames.map(normCompact)].join(' ');
 
-      const matchesOwn=words.every(w=>tokenMatchesHaystack(w,ownHayRaw,ownHayCompact));
-      const matchesWithLoc=!matchesOwn&&words.every(w=>tokenMatchesHaystack(w,fullHayRaw,fullHayCompact));
-      const directCompactMatch=qCompact.length>=2&&ownNames.some(n=>{
-        const nc=normCompact(n);
-        if(nc===qCompact||nc===normQCompact)return true;
-        if((qCompact.length>=3&&nc.startsWith(qCompact)&&!/^\d/.test(nc.slice(qCompact.length)))||
-           (normQCompact.length>=3&&nc.startsWith(normQCompact)&&!/^\d/.test(nc.slice(normQCompact.length))))return true;
-        return n.toLowerCase().split(/[\s()/·,]+/).some(tok=>{
-          const tc=normCompact(tok);
-          return tc===qCompact||tc===normQCompact;
-        });
-      });
+    for(let idx=0;idx<index.length;idx++){
+      const item=index[idx];
+      let matchesFull=true;
+      for(let w=0;w<matchers.length;w++){
+        if(!matchers[w](item.fullHayRaw,item.fullHayCompact)){matchesFull=false;break;}
+      }
+      let matchesOwn=false,matchesWithLoc=false;
+      if(matchesFull){
+        matchesOwn=true;
+        if(item.fullHayRaw!==item.ownHayRaw){
+          for(let w=0;w<matchers.length;w++){
+            if(!matchers[w](item.ownHayRaw,item.ownHayCompact)){matchesOwn=false;break;}
+          }
+        }
+        matchesWithLoc=!matchesOwn;
+      }
+      let directCompactMatch=false;
+      if(!matchesOwn&&!matchesWithLoc&&qCompact.length>=2){
+        if(item.canonExactSet.has(qCompact)||item.canonExactSet.has(normQCompact)||item.aliasExactSet.has(qCompact)||item.aliasExactSet.has(normQCompact)||item.wordTokenSet.has(qCompact)||item.wordTokenSet.has(normQCompact)){
+          directCompactMatch=true;
+        }else if((qCompact.length>=3&&item.ownHayCompact.includes(qCompact))||(normQCompact.length>=3&&item.ownHayCompact.includes(normQCompact))){
+          for(let j=0;j<item.ownCompactArr.length;j++){
+            const nc=item.ownCompactArr[j];
+            if((qCompact.length>=3&&nc.startsWith(qCompact)&&!/^\d/.test(nc.slice(qCompact.length)))||
+               (normQCompact.length>=3&&nc.startsWith(normQCompact)&&!/^\d/.test(nc.slice(normQCompact.length)))){
+              directCompactMatch=true;break;
+            }
+          }
+        }
+      }
 
       if(!matchesOwn&&!matchesWithLoc&&!directCompactMatch)continue;
 
-      const isRef=p.refs.has(e.id);
-      const isPrimary=isPrimaryEquipment(p,e.id);
-      const canonicalExact=[e.label,...(e.aliases||[])].some(n=>{
-        const nl=n.toLowerCase(),nc=normCompact(n);
-        return nl===qLower||nl===normQ||nc===qCompact||nc===normQCompact;
-      });
-      const aliasExact=!canonicalExact&&(p.searchAliases?.get(e.id)||[]).some(n=>{
-        const nl=n.toLowerCase(),nc=normCompact(n);
-        return nl===qLower||nl===normQ||nc===qCompact||nc===normQCompact;
-      });
+      const canonicalExact=item.canonExactSet.has(qLower)||item.canonExactSet.has(normQ)||item.canonExactSet.has(qCompact)||item.canonExactSet.has(normQCompact);
+      const aliasExact=!canonicalExact&&(item.aliasExactSet.has(qLower)||item.aliasExactSet.has(normQ)||item.aliasExactSet.has(qCompact)||item.aliasExactSet.has(normQCompact));
       const exactName=canonicalExact||aliasExact;
-      const prefixName=ownNames.some(n=>{
-        const nl=n.toLowerCase(),nc=normCompact(n);
-        return nl.startsWith(qLower)||nl.startsWith(normQ)||
+      let prefixName=false;
+      for(let j=0;j<item.ownLowerArr.length;j++){
+        const nl=item.ownLowerArr[j],nc=item.ownCompactArr[j];
+        if(nl.startsWith(qLower)||nl.startsWith(normQ)||
           (qCompact.length>=3&&nc.startsWith(qCompact)&&!/^\d/.test(nc.slice(qCompact.length)))||
-          (normQCompact.length>=3&&nc.startsWith(normQCompact)&&!/^\d/.test(nc.slice(normQCompact.length)));
-      });
-      const wordTokenExact=ownNames.some(n=>n.toLowerCase().split(/[\s()/·,]+/).some(tok=>{
-        const tc=normCompact(tok);
-        return tok===qLower||tok===normQ||tc===qCompact||tc===normQCompact;
-      }));
+          (normQCompact.length>=3&&nc.startsWith(normQCompact)&&!/^\d/.test(nc.slice(normQCompact.length)))){
+          prefixName=true;break;
+        }
+      }
+      const wordTokenExact=item.wordTokenSet.has(qLower)||item.wordTokenSet.has(normQ)||item.wordTokenSet.has(qCompact)||item.wordTokenSet.has(normQCompact);
 
-      let tier=isRef?4:(isPrimary?2:3);
-      if(exactName&&!isRef)tier=1;
+      let tier=item.isRef?4:(item.isPrimary?2:3);
+      if(exactName&&!item.isRef)tier=1;
       let score=(5-tier)*1000;
       if(canonicalExact)score+=3500;
       else if(aliasExact)score+=2800;
       else if(matchesOwn&&wordTokenExact)score+=1100;
       else if(matchesOwn&&prefixName)score+=600;
-      else if(matchesWithLoc)score-=350; // Location/building children appear right after the building itself!
-      if(isPrimary)score+=400;
-      if(p.memberships?.has(e.id))score+=220;
-      if(!isRef)score+=150;
-      if(!isPrimary)score-=Math.min(60,e.label.length);
-      scored.push({entity:e,tier,isPrimary,isRef,score});
+      else if(matchesWithLoc)score-=350;
+      if(item.isPrimary)score+=400;
+      if(item.hasMembership)score+=220;
+      if(!item.isRef)score+=150;
+      if(!item.isPrimary)score-=item.labelPenalty;
+      scored.push({entity:item.entity,tier,isPrimary:item.isPrimary,isRef:item.isRef,score});
     }
-    scored.sort((a,b)=>b.score-a.score||a.entity.label.localeCompare(b.entity.label,undefined,{numeric:true}));
-    return scored.map(x=>x.entity);
+    scored.sort((a,b)=>b.score-a.score||natCmp(a.entity.label,b.entity.label));
+    const res=scored.map(x=>x.entity);
+    if(p._searchResultCache){if(p._searchResultCache.size>64)p._searchResultCache.clear();p._searchResultCache.set(qLower,res);}
+    return res;
   }
 
   function commonName(p,id){
@@ -618,10 +730,14 @@
     const entities=new Map((model.entities||[]).filter(e=>e.id===e.canonical_id&&!e.inactive).map(e=>[e.id,e]));
     const facts=(model.assertions||[]).filter(a=>!a.retirement&&!a.suppressed&&entities.has(a.canonical_subject)&&(!a.canonical_object||entities.has(a.canonical_object)));
     const outgoing=new Map(),incoming=new Map(),children=new Map(),parents=new Map(),classes=new Map(),memberships=new Map();
-    const add=(map,key,value)=>{if(!map.has(key))map.set(key,[]);map.get(key).push(value);};
+    const add=(map,key,value)=>{let arr=map.get(key);if(!arr){arr=[];map.set(key,arr);}arr.push(value);};
     for(const a of facts){
       add(outgoing,a.canonical_subject,a);if(a.canonical_object)add(incoming,a.canonical_object,a);
-      if(a.predicate==='instance_of'&&!(classes.get(a.canonical_subject)||[]).includes(String(a.value)))add(classes,a.canonical_subject,String(a.value));
+      if(a.predicate==='instance_of'){
+        const sVal=String(a.value);
+        const curCls=classes.get(a.canonical_subject);
+        if(!curCls||!curCls.includes(sVal))add(classes,a.canonical_subject,sVal);
+      }
       if(a.predicate==='part_of'&&a.canonical_object&&current(a,at)){add(children,a.canonical_object,a);add(parents,a.canonical_subject,a);}
     }
     const refs=new Set([...entities.values()].filter(e=>reference(e,classes.get(e.id)||[])).map(e=>e.id));
@@ -631,17 +747,20 @@
       if(groups.size)memberships.set(e.id,groups);
     }
     // A recorded location or part-of chain may place an item in a browse group.
-    // This is not inheritance of specifications or a claim of installation.
+    // Pre-filter placement edges once instead of scanning all 40,372 facts on every pass.
     const directlyPlaced=new Set(memberships.keys());
+    const placementEdges=facts.filter(a=>(a.predicate==='located_at'||a.predicate==='part_of')&&a.canonical_object&&current(a,at)&&!refs.has(a.canonical_subject)&&!directlyPlaced.has(a.canonical_subject));
     let changed=true;
     while(changed){
       changed=false;
-      for(const a of facts){
-        if(!['located_at','part_of'].includes(a.predicate)||!a.canonical_object||!current(a,at)||refs.has(a.canonical_subject)||directlyPlaced.has(a.canonical_subject))continue;
+      for(let i=0;i<placementEdges.length;i++){
+        const a=placementEdges[i];
         const target=memberships.get(a.canonical_object);if(!target)continue;
-        const own=memberships.get(a.canonical_subject)||new Set();
-        for(const id of target)if(!own.has(id)){own.add(id);changed=true;}
-        if(own.size)memberships.set(a.canonical_subject,own);
+        let own=memberships.get(a.canonical_subject);
+        for(const id of target){
+          if(!own){own=new Set();memberships.set(a.canonical_subject,own);}
+          if(!own.has(id)){own.add(id);changed=true;}
+        }
       }
     }
 
@@ -680,6 +799,9 @@
     }
 
     const networks=facts.filter(a=>a.canonical_object&&a.context?.kind==='connection'&&a.context?.verification==='documented'&&a.origin!=='inferred'&&current(a,at));
+    const networkSet=new Set(networks);
+    const boundaryPreds=new Set(['serves','serves_equipment','supplies_water_to','utility_supply_to','associated_with']);
+    const boundaryCandidates=facts.filter(a=>a.canonical_object&&current(a,at)&&(networkSet.has(a)||boundaryPreds.has(a.predicate)));
     const material=networks.filter(a=>a.context.network==='material');
     const links=new Map();
     for(const a of material){
@@ -695,8 +817,9 @@
       const own=outgoing.get(e.id)||[],summary=own.find(a=>a.predicate==='sequence_logic'&&typeof a.value==='string');
       if(summary)paths.push({id:match[1],entity:e,title:pathTitles[match[1]],summary,stages:pathStages[match[1]],facts:own.filter(a=>a.predicate!=='instance_of'&&a.predicate!=='part_of')});
     }
-    const stageList=stages.map(s=>({...s,entities:[...entities.values()].filter(e=>memberships.get(e.id)?.has(s.id)).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}))}));
-    const applicable=id=>(incoming.get(id)||[]).filter(a=>a.origin!=='inferred'&&current(a,at)&&['control_scheme_applies_to','applies_to_conveyor','calculation_applies_to','calculation_applies_to_equipment','sampling_applies_to_conveyor'].includes(a.predicate));
+    const stageList=stages.map(s=>({...s,entities:[...entities.values()].filter(e=>memberships.get(e.id)?.has(s.id)).sort((a,b)=>natCmp(a.label,b.label))}));
+    const applicablePreds=new Set(['control_scheme_applies_to','applies_to_conveyor','calculation_applies_to','calculation_applies_to_equipment','sampling_applies_to_conveyor']);
+    const applicable=id=>(incoming.get(id)||[]).filter(a=>a.origin!=='inferred'&&current(a,at)&&applicablePreds.has(a.predicate));
     const relatedFacts=id=>applicable(id).flatMap(link=>(outgoing.get(link.canonical_subject)||[]).filter(a=>!a.canonical_object&&a.predicate!=='instance_of').map(a=>({fact:a,via:link})));
     const sevOrder={high:0,medium:1,low:2};
     const qualifications=id=>[...(outgoing.get(id)||[]).map(fact=>({fact})),...relatedFacts(id)]
@@ -723,12 +846,16 @@
     };
     const designCandidates=id=>[...entities.values()].filter(e=>e.id!==id&&!refs.has(e.id)&&!memberships.has(e.id)&&(classes.get(e.id)||[]).some(c=>(classes.get(id)||[]).includes(c))&&((children.get(e.id)||[]).length||(outgoing.get(e.id)||[]).length>10)).slice(0,6);
     const assemblyBoundary=id=>{
-      const ids=new Set(assembly(id).map(item=>item.id));
-      return facts.filter(a=>a.canonical_object&&current(a,at)&&
-        (ids.has(a.canonical_subject)!==ids.has(a.canonical_object))&&
-        (networks.includes(a)||['serves','serves_equipment','supplies_water_to','utility_supply_to','associated_with'].includes(a.predicate)));
+      const ids=assembly(id)._ids||new Set(assembly(id).map(item=>item.id));
+      return boundaryCandidates.filter(a=>ids.has(a.canonical_subject)!==ids.has(a.canonical_object));
     };
-    return {version:model.version,entities,facts,outgoing,incoming,children,parents,classes,refs,memberships,searchAliases,commonNames,locationAliases,networks,material,links:[...links.values()],stages:stageList,paths:paths.sort((a,b)=>a.id-b.id),applicable,relatedFacts,qualifications,designCandidates,assembly,assemblyBoundary};
+    const proj={version:model.version,entities,facts,outgoing,incoming,children,parents,classes,refs,memberships,searchAliases,commonNames,locationAliases,networks,material,links:[...links.values()],stages:stageList,paths:paths.sort((a,b)=>a.id-b.id),applicable,relatedFacts,qualifications,designCandidates,assembly,assemblyBoundary,_flowCache:new Map(),_areaGraphCache:new Map()};
+    const primarySet=new Set();
+    for(const eid of entities.keys()){
+      if(isPrimaryEquipment(proj,eid))primarySet.add(eid);
+    }
+    proj._primarySet=primarySet;
+    return proj;
   }
   function factGroup(a){
     const p=a.predicate;
@@ -755,26 +882,43 @@
    * attached to every single value for 1-click source review (`data-action="fact-source"`).
    */
   const FLOW_CATEGORY_META={
-    process:{id:'process',title:'Process Duty & Conveying Profile',icon:'⇄'},
-    drive:{id:'drive',title:'Drive Train, Torque & Power Transmission',icon:'⚙'},
-    mechanical:{id:'mechanical',title:'Mechanical Geometry, Rollers & Wear Parts',icon:'◈'},
+    process:{id:'process',title:'Process Duty & Operating Ratings',icon:'⇄'},
+    drive:{id:'drive',title:'Drive Train, Motors & Power Transmission',icon:'⚙'},
+    electrical:{id:'electrical',title:'Electrical Supply, MCC & Feeder Schedule',icon:'⚡'},
+    mechanical:{id:'mechanical',title:'Mechanical Geometry, Travel & Wear Parts',icon:'◈'},
     tensions:{id:'tensions',title:'Belt Tensions, Take-Up & Structural Loads',icon:'⊥'},
     fluid:{id:'fluid',title:'Water, Air, Dust & Lubrication Systems',icon:'💧'},
-    electrical:{id:'electrical',title:'Electrical, Instrumentation & Protection Logic',icon:'⚡'},
-    access:{id:'access',title:'Hoists, Access, Civil & Maintenance Provisions',icon:'🏗'},
-    notes:{id:'notes',title:'Engineering Notes & Drawing Context',icon:'📋'}
+    access:{id:'access',title:'Hoists, Access, Civil & Maintenance',icon:'🏗'},
+    calculations:{id:'calculations',title:'Design Calculations & Coasting Worksheet',icon:'📐',collapsedByDefault:true},
+    notes:{id:'notes',title:'Verbatim Drawing Context & Source Notes',icon:'📋',collapsedByDefault:true}
   };
 
-  function classifySpecRow(key,val,pred,entityClasses){
+  function cleanAuditNoise(txt){
+    if(!txt)return '';
+    return String(txt)
+      .replace(/\s*\((?:verbatim[^)]*|approved\s+\d+-[A-Za-z]+-\d+[^)]*|top-model[^)]*|triangle\s*\d+[^)]*|printed\s+[^)]*row)\)/gi,'')
+      .replace(/\s+/g,' ')
+      .trim();
+  }
+
+  function isCalculationPredicate(pred,key,cond){
+    const p=String(pred||'').toLowerCase(),k=String(key||'').toLowerCase(),c=String(cond||'').toLowerCase();
+    return /^(case[12]_|coasting_calculation_|theoretical_|calculation_|braking_torque_required|applied_brake_torque|selected_brake_max_torque|selected_brake_model_design|brake_provided_in_design|selected_deceleration_time|maximum_available_stopping_time|material_mass_during_stopping)/.test(p)
+      ||/brake-selection calculation|case-1|case-2|calculated as printed/i.test(c)
+      ||/^coasting calculation|^case[12] /i.test(k);
+  }
+
+  function classifySpecRow(key,val,pred,entityClasses,cond=''){
     const k=String(key||'').toLowerCase(),v=String(val||'').toLowerCase(),p=String(pred||'').toLowerCase(),t=k+' '+p;
-    if(/belt_tension|t1|t2|t3|takeup|take-up|counterweight|hgtu|rope_diameter|minimum_breaking|sheave_diameter|wheel load|anchoring|clamping force|vz|fx|fy|wind speed/i.test(t))return 'tensions';
+    if(isCalculationPredicate(p,k,cond))return 'calculations';
+    if(p==='document_note'||p==='assembly_arrangement'||p==='control_role'||p==='reported_statement')return 'notes';
+    if(/electrical_feeder|compartment_number|breaker_rating|motor_voltage|power_supply_voltage|rated_voltage|voltage|frequency|scheme_number|lt_ckt_code|cable_size|cable_reel|switchboard|mcc|sld|transformer|plc|enclosure|ip65|ip66|ip67|switch|pcs|bss|zss|pull-cord|belt-sway|zero-speed|probe|sensor|radar|level|weigher|load_cell|detector/i.test(t))return 'electrical';
+    if(/belt_tension|t1|t2|t3|takeup|take-up|counterweight|hgtu|rope_diameter|minimum_breaking|sheave_diameter|wheel_load|wheel load|anchoring|clamping_force|clamping force|vz|fx|fy|wind_speed|wind speed/i.test(t))return 'tensions';
     if(/motor|gearbox|gear_ratio|coupling|scoop|fluid_coupling|brake|torque|thruster|drum_diameter|excitation|cardan|pinion|slew|drive_power|rated_power/i.test(t))return 'drive';
-    if(/pulley|face_width|bearing|shaft|lagging|idler|trough|pitch|roll_diameter|belt_construction|carcass|cover_thickness|cover_grade|scraper|cleaner|plough|skirt|chute|liner|hardox|ss304|valley angle|flap|stroke|cylinder|blade|grab|trolley|boom/i.test(t))return 'mechanical';
-    if(/flow|pressure|pump|head|nozzle|spray|compressor|fad|dryer|receiver|filter|bag|airlock|ralv|fan|damper|oil|grease|lube|lubrication|tank|sump|strainer|valve|pipe|header/i.test(t))return 'fluid';
-    if(/switch|pcs|bss|zss|pull-cord|belt-sway|zero-speed|probe|sensor|radar|level|weigher|load_cell|detector|ip65|ip66|ip67|contact|cam|mcc|switchboard|sld|transformer|cable|reel|plc|interlock|trip|alarm|delay|timer|permissive|control|voltage|frequency|enclosure/i.test(t))return 'electrical';
-    if(/hoist|crane|monorail|walkway|stair|manhole|elevation|floor|rail|hvac|pressurization|fire/i.test(t))return 'access';
-    if(/capacity|tph|belt_width|belt_speed|belt_length|lift|material|density|lump|moisture|hgi|screen|aperture|sample|cutter|bunker|volume|storage|quantity|individual_device_count/i.test(t))return 'process';
-    if(p==='document_note'&&k==='engineering note')return 'notes';
+    if(/pulley|face_width|bearing|shaft|lagging|idler|trough|pitch|roll_diameter|belt_construction|carcass|cover_thickness|cover_grade|scraper|cleaner|plough|skirt|chute|liner|hardox|ss304|valley angle|flap|stroke|cylinder|blade|grab|trolley|boom|wheel_count|wheel_diameter|travel_speed|hopper_|grizzly_|buffer_|headroom|clearance|weight/i.test(t))return 'mechanical';
+    if(/flow|pressure|pump|head|nozzle|spray|compressor|fad|dryer|receiver|filter|bag|airlock|ralv|fan|damper|oil|grease|lube|lubrication|tank|sump|strainer|valve|pipe|header|dust_suppression/i.test(t))return 'fluid';
+    if(/hoist|crane|monorail|walkway|stair|manhole|elevation|floor|rail_clamp|rail|hvac|pressurization|fire|drain|civil/i.test(t))return 'access';
+    if(/capacity|tph|unloading_rate|belt_width|belt_speed|belt_length|center_distance|profile_length|wrap_angle|lift|material|density|lump|moisture|hgi|screen|aperture|sample|cutter|bunker|volume|storage|quantity|individual_device_count/i.test(t))return 'process';
     if((entityClasses||[]).some(c=>/motor|gearbox|coupling|brake/.test(c)))return 'drive';
     if((entityClasses||[]).some(c=>/pulley|idler|scraper|conveyor_belt|mechanical_component/.test(c)))return 'mechanical';
     if((entityClasses||[]).some(c=>/pump|compressor|filter|fan|valve|tank|spray|dust/.test(c)))return 'fluid';
@@ -784,12 +928,12 @@
 
   function preferredCategoryOrder(entityClasses,entityLabel){
     const c=(entityClasses||[]).join(' ').toLowerCase()+' '+String(entityLabel||'').toLowerCase();
-    if(/motor|gearbox|coupling|brake|drive/.test(c))return ['drive','mechanical','electrical','fluid','tensions','process','access','notes'];
-    if(/pulley|idler|scraper|cleaner|take_up|take-up|counterweight|rope|belt and mechanical/.test(c))return ['mechanical','tensions','process','drive','electrical','fluid','access','notes'];
-    if(/switch|sensor|weigher|detector|protection|panel|mcc|switchboard|cable_reel/.test(c))return ['electrical','process','mechanical','drive','tensions','fluid','access','notes'];
-    if(/pump|compressor|dryer|filter|fan|airlock|spray|dfds|spds|water|lubrication|hydraulic/.test(c))return ['fluid','process','drive','mechanical','electrical','tensions','access','notes'];
-    if(/hoist|bogie|rail_clamp|access/.test(c))return ['access','mechanical','drive','tensions','electrical','process','fluid','notes'];
-    return ['process','drive','mechanical','tensions','fluid','electrical','access','notes'];
+    if(/motor|gearbox|coupling|brake|drive/.test(c))return ['drive','electrical','mechanical','fluid','tensions','process','access','calculations','notes'];
+    if(/pulley|idler|scraper|cleaner|take_up|take-up|counterweight|rope|belt and mechanical/.test(c))return ['mechanical','tensions','process','drive','electrical','fluid','access','calculations','notes'];
+    if(/switch|sensor|weigher|detector|protection|panel|mcc|switchboard|cable_reel/.test(c))return ['electrical','process','mechanical','drive','tensions','fluid','access','calculations','notes'];
+    if(/pump|compressor|dryer|filter|fan|airlock|spray|dfds|spds|water|lubrication|hydraulic/.test(c))return ['fluid','process','drive','electrical','mechanical','tensions','access','calculations','notes'];
+    if(/hoist|bogie|rail_clamp|access/.test(c))return ['access','mechanical','drive','tensions','electrical','process','fluid','calculations','notes'];
+    return ['process','drive','electrical','mechanical','tensions','fluid','access','calculations','notes'];
   }
 
   function formatScalarValue(a){
@@ -812,10 +956,13 @@
     }
     if(!bits.length){
       const role=own.find(a=>['equipment_role','assembly_arrangement','purpose'].includes(a.predicate)&&typeof a.value==='string');
-      if(role)return {summary:role.value.length>88?role.value.slice(0,86)+'…':role.value,fact:role};
+      if(role){
+        const clean=cleanAuditNoise(role.value);
+        return {summary:clean.length>88?clean.slice(0,86)+'…':clean,fact:role};
+      }
       const note=own.find(a=>a.predicate==='document_note'&&typeof a.value==='string');
       if(note){
-        const first=note.value.split(/;\s*/)[0]||'';
+        const first=cleanAuditNoise(note.value.split(/;\s*/)[0]||'');
         return {summary:first.length>88?first.slice(0,86)+'…':first,fact:note};
       }
     }
@@ -823,7 +970,132 @@
     return {summary:bits.join(' · '),fact:firstFact};
   }
 
+  /**
+   * Distill raw, multi-sentence protection, permissive, and sequence assertions into
+   * a clean, non-repetitive 4-group Protection & Control Matrix:
+   *   1. specificRules: Equipment-specific route/interlock conditions recorded directly on this entity
+   *   2. permissives: Short, atomic Ready / Start Permissive rules
+   *   3. trips: Short, atomic Safety Trips & Fault Protection rules
+   *   4. sequence: Short, atomic Sequence & Timer Setpoints
+   *   5. verbatimItems: Full raw clauses kept tucked inside a collapsed drawer for audit
+   */
+  function buildStructuredProtectionSummary(own,applicableRefs,entityClasses){
+    const allCandidates=[
+      ...own.filter(a=>!a.canonical_object&&a.predicate!=='instance_of').map(fact=>({fact,via:null,isOwn:true})),
+      ...applicableRefs.map(x=>({...x,isOwn:false}))
+    ];
+    const specificRules=[];
+    const permissives=[];
+    const trips=[];
+    const sequence=[];
+    const timerBadges=[];
+    const verbatimItems=[];
+    const seenSpec=new Set(),seenPerm=new Set(),seenTrip=new Set(),seenSeq=new Set();
+
+    const addUnique=(arr,set,title,detail,fact,badge)=>{
+      const key=(title+'|'+detail).toLowerCase().replace(/[^a-z0-9]/g,'');
+      if(set.has(key))return;
+      set.add(key);
+      arr.push({title,detail,fact,badge,id:fact.id});
+    };
+
+    for(const {fact:a,via,isOwn} of allCandidates){
+      const pred=a.predicate;
+      const valStr=cleanAuditNoise(formatScalarValue(a));
+      const condStr=cleanAuditNoise(a.context?.condition||'');
+      const fullTxt=`${pred} ${valStr} ${condStr}`;
+      const isProtOrSeq=/permissive|interlock|trip|protection|sequence_logic|control_timer_delay|emergency_stop|alarm|fault/i.test(pred)
+        ||(pred==='operating_requirement'&&/permissive|interlock|trip|start|stop|scoop|brake|gate|running|delay|pcs|bss|zss|cbs/i.test(fullTxt));
+      if(!isProtOrSeq)continue;
+
+      verbatimItems.push({fact:a,via,isOwn,text:valStr,condition:condStr,label:pretty(pred)});
+
+      // 1. Handle timer delays cleanly (e.g. "60 s" + condition "Zero-speed protection delay")
+      if(pred==='control_timer_delay'||/^\d+\s*s(?:ec)?$/i.test(valStr)){
+        const timerLabel=condStr||pretty(pred);
+        timerBadges.push({value:valStr,label:timerLabel,fact:a});
+        addUnique(sequence,seenSeq,timerLabel,valStr,a,'TIMER');
+        continue;
+      }
+
+      // 2. Detect standard HT Scoop / General Conveyor scheme mega-paragraphs so we replace 18 repetitive paragraphs with crisp atomic rules!
+      if(/conveyor brake and scoop scheme|scoop out needs oil pump on|scoop control requires local\/electrical healthy|scoop disengages for pcs\/bss|motor has no independent auto-on\/off|conveyor brake releases with main conveyor|scoop oil pump start requires|scoop requires pump and own main motor/i.test(valStr)){
+        addUnique(permissives,seenPerm,'Main Motor Thermal & Electrical','Winding < 120°C · Bearing < 70°C · Electrical healthy & local stop reset',a,'READY');
+        addUnique(permissives,seenPerm,'Downstream & Gate Interlock','Succeeding conveyor running & diverter flap gate proved in position',a,'READY');
+        addUnique(permissives,seenPerm,'Scoop Coupling Engage (OUT)','Oil pump ON · Main motor ON · Brake released · PCS / BSS / CBS clear',a,'READY');
+        addUnique(trips,seenTrip,'Belt Safety Switches (PCS / BSS / CBS)','Pull-cord, belt-sway, or chute blockage disengages scoop & trips upstream feed',a,'TRIP');
+        addUnique(trips,seenTrip,'Zero-Speed Switch (ZSS)','Trips below 85% rated speed (after 60 s startup bypass delay)',a,'TRIP');
+        addUnique(trips,seenTrip,'Motor Thermal & Electrical Fault','Hard motor trip on Winding > 130°C, Bearing > 80°C, or electrical overload',a,'TRIP');
+        addUnique(sequence,seenSeq,'HT Process Trip Behavior','Process interlock fault disengages fluid coupling (HT motor idles at no-load)',a,'LOGIC');
+        addUnique(sequence,seenSeq,'Startup & Stopping Order','Start: Radiator → Oil pump → Motor (Scoop IN) → Brake release → Scoop OUT',a,'SEQUENCE');
+        continue;
+      }
+
+      if(/starting proceeds opposite material flow|fault trips upstream feeding equipment|interlock-scheme membership|auto and manual operation retain permissives|brake and rail-clamp released permissive|selected in-path gates\/dividers cannot move|if last equipment does not start within/i.test(valStr)){
+        if(/starting proceeds opposite material flow/i.test(valStr)){
+          addUnique(sequence,seenSeq,'Anti-Spillage Sequence','Starts downstream-to-upstream; stops upstream-to-downstream with clearing delay',a,'SEQUENCE');
+        }
+        if(/fault trips upstream feeding equipment/i.test(valStr)){
+          addUnique(trips,seenTrip,'Cascade Upstream Trip','Fault trips upstream feeding equipment while downstream continues clearing',a,'TRIP');
+        }
+        if(/selected in-path gates/i.test(valStr)){
+          addUnique(permissives,seenPerm,'In-Path Gate Lockout','Active route gates locked during run; opposing gates blocked from same target',a,'READY');
+        }
+        continue;
+      }
+
+      // 3. Equipment-specific rules (or crusher / screen / gate / sampler specific interlocks)
+      if(isOwn&&!/unresolved copy error/i.test(valStr)){
+        const cleanRule=valStr.replace(/\s*Cross-stream motor tags.*$/i,'').trim();
+        if(cleanRule){
+          const parts=cleanRule.length>125?cleanRule.split(/;\s*|\.\s+(?=[A-Z])/).map(s=>s.trim()).filter(Boolean):[cleanRule];
+          for(const pt of parts){
+            const colon=pt.indexOf(':');
+            const title=colon>0&&colon<42?pt.slice(0,colon).trim():(condStr&&condStr.length<=38?condStr:pretty(pred));
+            const detail=colon>0&&colon<42?pt.slice(colon+1).trim():pt;
+            if(/trip|fault|overload|overspeed|emergency|stop|alarm/i.test(pt)){
+              addUnique(trips,seenTrip,title,detail,a,'TRIP');
+            }else if(/permissive|require|before start|prior to|must run|in position|released|healthy/i.test(pt)){
+              addUnique(permissives,seenPerm,title,detail,a,'READY');
+            }else{
+              addUnique(specificRules,seenSpec,title,detail,a,'ROUTE');
+            }
+          }
+        }
+      }else if(!isOwn&&valStr.length<=140&&!/disputed cbs polarity|unresolved copy/i.test(valStr)){
+        const colon=valStr.indexOf(':');
+        const title=colon>0&&colon<42?valStr.slice(0,colon).trim():(condStr&&condStr.length<=38?condStr:pretty(pred));
+        const detail=colon>0&&colon<42?valStr.slice(colon+1).trim():valStr;
+        if(/trip|fault|overload|overspeed/i.test(valStr)){
+          addUnique(trips,seenTrip,title,detail,a,'TRIP');
+        }else if(/permissive|require|healthy|released/i.test(valStr)){
+          addUnique(permissives,seenPerm,title,detail,a,'READY');
+        }else{
+          addUnique(sequence,seenSeq,title,detail,a,'LOGIC');
+        }
+      }
+    }
+
+    const atomicChecklist=[
+      ...specificRules.map(r=>({id:r.id,kind:'sequence',badge:'ROUTE RULE',title:r.title,text:r.detail,fact:r.fact})),
+      ...permissives.map(r=>({id:r.id,kind:'permissive',badge:'PERMISSIVE',title:r.title,text:r.detail,fact:r.fact})),
+      ...trips.map(r=>({id:r.id,kind:'trip',badge:'TRIP',title:r.title,text:r.detail,fact:r.fact})),
+      ...sequence.map(r=>({id:r.id,kind:'sequence',badge:r.badge||'LOGIC',title:r.title,text:r.detail,fact:r.fact}))
+    ];
+
+    return {
+      specificRules,
+      permissives,
+      trips,
+      sequence,
+      timerBadges,
+      verbatimItems,
+      atomicChecklist
+    };
+  }
+
   function buildEquipmentFlow(p,id){
+    if(p._flowCache&&p._flowCache.has(id))return p._flowCache.get(id);
     const e=p.entities.get(id);
     if(!e)return null;
     const own=p.outgoing.get(id)||[];
@@ -833,71 +1105,91 @@
     const locatedEdges=own.filter(a=>a.predicate==='located_at'&&a.canonical_object);
     const childEdges=p.children.get(id)||[];
 
-    // 1. Operational Lead & Role Statements (with direct source citation)
-    const narrativePreds=['equipment_role','purpose','equipment_description','function','assembly_arrangement','location_description','control_role'];
+    // 1. Operational Lead & Role Statements — ONLY concise 1-sentence role statements (<= 165 chars, no semicolon dumps)!
+    const shortRolePreds=['equipment_role','purpose','function','equipment_description','location_description'];
     const roleStatements=[];
     const seenRoleText=new Set();
-    for(const pred of narrativePreds){
-      for(const a of own.filter(x=>x.predicate===pred&&typeof x.value==='string')){
-        const normTxt=a.value.trim();
-        if(normTxt&&!seenRoleText.has(normTxt.toLowerCase())){
-          seenRoleText.add(normTxt.toLowerCase());
-          roleStatements.push({label:pretty(pred),text:normTxt,fact:a});
+    const noteFacts=[];
+
+    for(const a of own){
+      if(a.canonical_object||typeof a.value!=='string')continue;
+      if(shortRolePreds.includes(a.predicate)){
+        const clean=cleanAuditNoise(a.value);
+        if(clean.length>0&&clean.length<=165&&!clean.includes(';')&&roleStatements.length<2){
+          if(!seenRoleText.has(clean.toLowerCase())){
+            seenRoleText.add(clean.toLowerCase());
+            roleStatements.push({label:pretty(a.predicate),text:clean,fact:a});
+          }
+        }else{
+          noteFacts.push(a);
         }
+      }else if(['assembly_arrangement','control_role','document_note','reported_statement'].includes(a.predicate)){
+        noteFacts.push(a);
       }
     }
 
-    // 2. Parse scalar specifications + structured key:value segments from document_note
-    const skipPreds=new Set(['instance_of','part_of','located_at','depicted_in','source_discrepancy','source_gap',...narrativePreds]);
+    // 2. Collect clean typed scalar specifications first
+    const protPreds=new Set(['operating_requirement','interlock_requirement','control_logic_requirement','sequence_logic','protection_requirement','control_timer_delay']);
+    const skipPreds=new Set(['instance_of','scene_archetype','conveyor_archetype','part_of','located_at','depicted_in','source_discrepancy','source_gap',...shortRolePreds,'assembly_arrangement','control_role','document_note','reported_statement',...protPreds]);
     const rawRows=[];
     const revisionRows=[];
 
     for(const a of own){
       if(a.canonical_object||skipPreds.has(a.predicate))continue;
-      if(a.predicate==='document_note'&&typeof a.value==='string'){
-        const segments=a.value.split(/;\s*/).map(s=>s.trim()).filter(Boolean);
-        for(const seg of segments){
-          const colonIdx=seg.indexOf(':');
-          if(colonIdx>0&&colonIdx<68){
-            const key=seg.slice(0,colonIdx).trim();
-            const val=seg.slice(colonIdx+1).trim();
-            if(/^rev(?:ision)?\b/i.test(key)||/\brev\s*\d+\b/i.test(key)){
-              revisionRows.push({key,value:val,condition:a.context?.condition,fact:a});
-            }else{
-              const cat=classifySpecRow(key,val,'document_note',entityClasses);
-              rawRows.push({key,value:val,unit:'',condition:a.context?.condition,fact:a,category:cat,fromNote:true});
-            }
-          }else{
-            rawRows.push({key:'Engineering Note',value:seg,unit:'',condition:a.context?.condition,fact:a,category:'notes',fromNote:true});
-          }
-        }
-      }else if(a.value!==null&&a.value!==undefined){
+      if(a.value!==null&&a.value!==undefined){
         const key=pretty(a.predicate);
-        const val=typeof a.value==='boolean'?(a.value?'Yes':'No'):String(a.value);
-        const cat=classifySpecRow(key,val,a.predicate,entityClasses);
+        const val=typeof a.value==='boolean'?(a.value?'Yes':'No'):cleanAuditNoise(String(a.value));
+        const cat=classifySpecRow(key,val,a.predicate,entityClasses,a.context?.condition);
         rawRows.push({key,value:val,unit:a.unit||'',condition:a.context?.condition,fact:a,category:cat,predicate:a.predicate,fromNote:false});
       }
     }
 
-    // Deduplicate identical key+value rows (preferring typed scalar predicates over parsed note strings)
+    // Only parse key:value pairs out of document_note/assembly_arrangement when the entity has fewer than 6 typed scalar specs!
+    // Otherwise keep narrative notes intact inside the collapsed 'notes' section so they never clutter primary spec tables.
+    const scalarCount=rawRows.filter(r=>r.category!=='calculations').length;
+    for(const a of noteFacts){
+      const cleaned=cleanAuditNoise(a.value);
+      if(!cleaned)continue;
+      if(scalarCount<6&&cleaned.includes(':')){
+        const segs=cleaned.split(/;\s*/).map(s=>s.trim()).filter(Boolean);
+        for(const seg of segs){
+          const cIdx=seg.indexOf(':');
+          if(cIdx>0&&cIdx<45){
+            const k=seg.slice(0,cIdx).trim(),v=seg.slice(cIdx+1).trim();
+            if(/^rev(?:ision)?\b/i.test(k)||/\brev\s*\d+\b/i.test(k)){
+              revisionRows.push({key:k,value:v,condition:a.context?.condition,fact:a});
+            }else{
+              const cat=classifySpecRow(k,v,'',entityClasses,a.context?.condition);
+              rawRows.push({key:pretty(k),value:v,unit:'',condition:a.context?.condition,fact:a,category:cat,fromNote:true});
+            }
+          }else{
+            rawRows.push({key:pretty(a.predicate),value:seg,unit:'',condition:a.context?.condition,fact:a,category:'notes',fromNote:true});
+          }
+        }
+      }else{
+        rawRows.push({key:pretty(a.predicate),value:cleaned,unit:'',condition:a.context?.condition,fact:a,category:'notes',fromNote:true});
+      }
+    }
+
+    // Deduplicate identical key+value rows
     const dedupedRows=[];
     const seenRowKey=new Set();
     for(const r of rawRows){
-      const sig=`${r.key.toLowerCase().replace(/[^a-z0-9]/g,'')}:${String(r.value).toLowerCase().replace(/\s+/g,'')}`;
+      const sig=`${r.key.toLowerCase().replace(/[^a-z0-9]/g,'')}:${String(r.value).toLowerCase().replace(/\s+/g,'').slice(0,80)}`;
       if(seenRowKey.has(sig))continue;
       seenRowKey.add(sig);
       dedupedRows.push(r);
     }
 
-    // 3. Headline Key Metrics Ribbon (2 to 6 adaptive badges with 1-click source review)
-    const metricPriority=['rated_capacity','design_capacity','coal_rated_capacity','belt_width','belt_speed','belt_length','motor_rated_power','drive_power_rating','rated_power','motor_voltage','power_supply_voltage','rated_voltage','motor_speed','motor_rated_speed','rated_rotational_speed','manufacturer','model_number','electrical_feeder_schedule','compartment_number','breaker_rating','cable_size','gear_ratio_nominal','coupling_power_rating','brake_rated_torque','pulley_diameter','face_width','bearing_center_distance','takeup_travel','counterweight_mass','idler_roll_diameter','idler_trough_angle','idler_spacing','quantity','individual_device_count','scheduled_nozzle_count','rated_flow','working_pressure','hydraulic_working_pressure'];
+    // 3. Headline Key Metrics Ribbon (up to 6 crisp, short nameplate badges)
+    const metricPriority=['rated_capacity','design_capacity','coal_rated_capacity','belt_width','belt_speed','belt_length','horizontal_center_distance','motor_rated_power','drive_power_rating','rated_power','motor_voltage','power_supply_voltage','rated_voltage','motor_speed','motor_rated_speed','gear_ratio','gear_ratio_nominal','compartment_number','breaker_rating','pulley_diameter','takeup_travel','counterweight_mass','quantity','individual_device_count','scheduled_nozzle_count','rated_flow','working_pressure','hoist_capacity'];
     const headlineMetrics=[];
     const usedMetricKeys=new Set();
     for(const pred of metricPriority){
-      const matches=dedupedRows.filter(r=>r.predicate===pred);
+      const matches=dedupedRows.filter(r=>r.predicate===pred&&String(r.value).length<=42);
       if(matches.length){
         const first=matches[0];
-        const combinedVal=[...new Set(matches.map(m=>m.unit?`${m.value} ${m.unit}`:m.value))].join(' / ');
+        const combinedVal=[...new Set(matches.map(m=>m.unit?`${m.value} ${m.unit}`:m.value))].slice(0,2).join(' / ');
         headlineMetrics.push({label:first.key,value:combinedVal,condition:first.condition,fact:first.fact,allFacts:matches.map(m=>m.fact)});
         usedMetricKeys.add(pred);
         usedMetricKeys.add(first.key.toLowerCase());
@@ -907,7 +1199,7 @@
     if(headlineMetrics.length<4){
       for(const r of dedupedRows){
         const rKeyLower=r.key.toLowerCase();
-        if(r.category!=='notes'&&r.value.length<=68&&!usedMetricKeys.has(r.predicate)&&!usedMetricKeys.has(rKeyLower)){
+        if(!['notes','calculations'].includes(r.category)&&r.value.length<=40&&r.key.length<=28&&!usedMetricKeys.has(r.predicate)&&!usedMetricKeys.has(rKeyLower)){
           const formattedVal=r.unit?`${r.value} ${r.unit}`:r.value;
           headlineMetrics.push({label:r.key,value:formattedVal,condition:r.condition,fact:r.fact,allFacts:[r.fact]});
           usedMetricKeys.add(r.predicate);
@@ -950,7 +1242,7 @@
         partEdge:edge
       });
     }
-    childrenCards.sort((a,b)=>b.subCount-a.subCount||a.label.localeCompare(b.label,undefined,{numeric:true}));
+    childrenCards.sort((a,b)=>b.subCount-a.subCount||natCmp(a.label,b.label));
 
     // 6. Multi-Network Process & Mechanical Wiring Groups
     const netMeta=[
@@ -960,8 +1252,9 @@
       ['electrical','Electrical Power Supply'],
       ['control','Control, Protection & Interlocks']
     ];
-    const allEdges=p.networks.filter(a=>a.canonical_subject===id||a.canonical_object===id);
-    const nonNetLinks=[...(p.incoming.get(id)||[]),...own].filter(a=>a.canonical_object&&!['instance_of','part_of','located_at'].includes(a.predicate)&&!allEdges.includes(a));
+    const allEdges=[...(p.outgoing.get(id)||[]),...(p.incoming.get(id)||[])].filter(a=>a.canonical_object&&a.context?.kind==='connection'&&a.context?.verification==='documented'&&a.origin!=='inferred');
+    const allEdgesSet=new Set(allEdges);
+    const nonNetLinks=[...(p.incoming.get(id)||[]),...own].filter(a=>a.canonical_object&&!['instance_of','part_of','located_at'].includes(a.predicate)&&!allEdgesSet.has(a));
     const wiringGroups=[];
     for(const [netKey,netTitle] of netMeta){
       const edges=allEdges.filter(a=>a.context?.network===netKey);
@@ -989,44 +1282,11 @@
     const qualifications=p.qualifications(id);
     const applicableRefs=p.relatedFacts(id);
 
-    // 8. Start Permissives, Trip Conditions & Interlocks Checklist
-    const checklistCandidates=[
-      ...own.filter(a=>!a.canonical_object&&a.predicate!=='instance_of').map(fact=>({fact,via:null})),
-      ...applicableRefs
-    ];
-    const permissivesChecklist=[];
-    const seenCheckSig=new Set();
-    for(const {fact:a,via} of checklistCandidates){
-      const pred=a.predicate;
-      const valStr=formatScalarValue(a);
-      const fullTxt=`${pred} ${valStr} ${a.context?.condition||''}`;
-      let kind=null;
-      if(/permissive|prior to start|before start|ready to start|healthy|zero.speed.*start/i.test(pred+' '+valStr)){
-        kind='permissive';
-      }else if(/trip|emergency_stop|fault|pull.cord|belt.sway|plugged.chute|chute.block|over.temp|high.temp|overload|\b(?:PCS|BSS|ZSS)\b/i.test(pred+' '+valStr)&&factGroup(a)==='protection'){
-        kind='trip';
-      }else if(['sequence_logic','interlock_requirement','control_timer_delay'].includes(pred)||(pred==='operating_requirement'&&/interlock|sequence|start|stop|delay/i.test(fullTxt))){
-        kind='sequence';
-      }
-      if(!kind)continue;
-      const sig=`${kind}:${valStr.toLowerCase().slice(0,120)}`;
-      if(seenCheckSig.has(sig))continue;
-      seenCheckSig.add(sig);
-      permissivesChecklist.push({
-        id:a.id,
-        kind,
-        badge:kind==='permissive'?'PERMISSIVE':kind==='trip'?'TRIP / PROTECT':'INTERLOCK',
-        label:pretty(pred),
-        text:valStr,
-        condition:a.context?.condition||'',
-        fact:a,
-        via
-      });
-    }
-    const kindRank={permissive:0,trip:1,sequence:2};
-    permissivesChecklist.sort((a,b)=>(kindRank[a.kind]??9)-(kindRank[b.kind]??9));
+    // 8. Structured Protection, Permissives & Interlocks Summary Matrix
+    const protectionSummary=buildStructuredProtectionSummary(own,applicableRefs,entityClasses);
+    const permissivesChecklist=protectionSummary.atomicChecklist;
 
-    return {
+    const res={
       entity:e,
       commonName:commonName(p,id),
       searchAliases:p.searchAliases?.get(id)||[],
@@ -1042,15 +1302,20 @@
       wiringGroups,
       qualifications,
       applicableRefs,
-      permissivesChecklist
+      permissivesChecklist,
+      protectionSummary
     };
+    if(p._flowCache)p._flowCache.set(id,res);
+    return res;
   }
 
   // Lay out only recorded in-area edges. Condense cycles before ranking so a
   // recycle loop cannot hang navigation or imply an invented process sequence.
   function areaGraph(projection,area,root=null){
+    const cacheKey=`${area}|${root||''}`;
+    if(projection._areaGraphCache&&projection._areaGraphCache.has(cacheKey))return projection._areaGraphCache.get(cacheKey);
     const members=new Set(projection.stages.find(s=>s.id===area)?.entities.map(e=>e.id)||[]);
-    if(root){const scope=new Set(projection.assembly(root).map(item=>item.id));for(const id of members)if(!scope.has(id))members.delete(id);}
+    if(root){const scope=projection.assembly(root)._ids||new Set(projection.assembly(root).map(item=>item.id));for(const id of members)if(!scope.has(id))members.delete(id);}
     const grouped=new Map();
     for(const a of projection.material){
       if(!members.has(a.canonical_subject)||!members.has(a.canonical_object))continue;
@@ -1081,7 +1346,7 @@
     const columns=[];
     for(const id of ids){const c=rank[componentOf.get(id)];(columns[c]??=[]).push(id);}
     const structure=id=>(projection.classes.get(id)||[]).includes('plant_building')?1:0;
-    const compare=(a,b)=>structure(a)-structure(b)||projection.entities.get(a).label.localeCompare(projection.entities.get(b).label,undefined,{numeric:true});
+    const compare=(a,b)=>structure(a)-structure(b)||natCmp(projection.entities.get(a).label,projection.entities.get(b).label);
     columns.forEach(col=>col.sort(compare));
     const positions=()=>new Map(columns.flatMap(col=>col.map((id,i)=>[id,i])));
     // Barycentric sweeps keep parallel A/B and yard branches visually adjacent.
@@ -1093,7 +1358,9 @@
     edges.forEach(e=>{if(rank[componentOf.get(e.to)]-rank[componentOf.get(e.from)]>1)e.bypassLane=bypass++;});
     const top=20+bypass*12;
     const nodes=columns.flatMap((col,c)=>col.map((id,r)=>({id,x:16+c*206,y:top+r*118,cycle:components[componentOf.get(id)].length>1||adj.get(id).includes(id)})));
-    return {nodes,edges,width:Math.max(340,columns.length*206-30),height:Math.max(160,...columns.map(c=>c.length*118+top))};
+    const graphRes={nodes,edges,width:Math.max(340,columns.length*206-30),height:Math.max(160,...columns.map(c=>c.length*118+top))};
+    if(projection._areaGraphCache)projection._areaGraphCache.set(cacheKey,graphRes);
+    return graphRes;
   }
-  return {build,stages,pathStages,pretty,stageForLabel,factGroup,current,areaGraph,buildEquipmentFlow,searchEntities,isPrimaryEquipment,qualificationSeverity,commonName,normalizeUserQuery};
+  return {build,stages,pathStages,pretty,natCmp,stageForLabel,factGroup,current,areaGraph,buildEquipmentFlow,searchEntities,isPrimaryEquipment,qualificationSeverity,commonName,normalizeUserQuery};
 });

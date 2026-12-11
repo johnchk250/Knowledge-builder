@@ -227,7 +227,6 @@ test('pump seal and receiver drain keep their physical forms under parent labels
 
 
 test('stacker and portal reclaimer 3D models are built on demand with exact GA dimensions and kinematic articulation',()=>{
-  const Y3D=require('../dist/plant-yard-3d.js');
   // Verify dist/plant-scene.js defines both window.PlantScene and window.PlantYard3D and executes full 2D -> 3D -> 2D bind/mount/unmount lifecycle
   const vm=require('node:vm'),fs=require('node:fs');
   const M=require('../dist/plant-model.js');
@@ -249,6 +248,7 @@ test('stacker and portal reclaimer 3D models are built on demand with exact GA d
   });
   const rootEl=mkEl('ps-root');
   const doc={
+    documentElement:{getAttribute:()=>''},
     body:{classList:{toggle:()=>{}}},addEventListener:()=>{},removeEventListener:()=>{},
     querySelector:sel=>(sel==='.ps-root'?rootEl:null),querySelectorAll:()=>[],
     getElementById:id=>(elMap.has(id)?elMap.get(id):(elMap.set(id,mkEl(id)),elMap.get(id)))
@@ -270,6 +270,7 @@ test('stacker and portal reclaimer 3D models are built on demand with exact GA d
   assert.equal(typeof bctx.PlantYard3D,'object','dist/plant-scene.js must define window.PlantYard3D');
   assert.equal(typeof bctx.PlantYard3D.unmount,'function','window.PlantYard3D.unmount must be a function');
   assert.equal(typeof bctx.PlantYard3D.destroy3DHost,'function','window.PlantYard3D.destroy3DHost must be a function');
+  const Y3D=bctx.PlantYard3D;
   assert.equal(Y3D.isMounted(),false,'3D engine must not mount during module load or 2D browsing');
 
   // 1. Stacker (EAD-1) 3D geometry & kinematic check
@@ -354,14 +355,15 @@ test('stacker and portal reclaimer 3D models are built on demand with exact GA d
   assert.ok(r0.dimLines.some(d=>d.label.includes('55,800 mm')),'Portal reclaimer 3D model must include 55,800 mm rail span dimension');
   assert.ok(r0.dimLines.some(d=>d.label.includes('37,145 mm')),'Portal reclaimer 3D model must include 37,145 mm main boom sprocket centers');
   assert.ok(r0.dimLines.some(d=>d.label.includes('14,800 mm')),'Portal reclaimer 3D model must include 14,800 mm aux boom sprocket centers');
-  const mb0=r0.items.find(i=>i.entity_id==='mboom');
-  const mb1=r1.items.find(i=>i.entity_id==='mboom');
+  const mb0=r0.items.find(i=>i.entity_id==='mboom'||/Main Scraper Boom Girder/i.test(i.label));
+  const mb1=r1.items.find(i=>i.entity_id==='mboom'||/Main Scraper Boom Girder/i.test(i.label));
+  assert.ok(mb0&&mb1,'Main scraper boom girder must be present in 3D reclaimer scene');
   assert.ok(mb1.bbox.lo[1]>mb0.bbox.lo[1]+8,'Hoisting main scraper boom from -24 deg to +8 deg must raise the boom tail elevation');
   // 3. Full PlantScene.view() + PlantScene.bind() 2D -> 3D -> 2D lifecycle check
   const helpers={fact:()=>'',entityLink:()=>'',docLink:()=>''};
   bctx.location.hash='#overview?equipment=eaf1';
   elMap.clear();
-  assert.ok(bctx.PlantScene.view(pRec,helpers).includes('🧊 3D Model'),'2D reclaimer view must include 3D Model toggle');
+  assert.ok(bctx.PlantScene.view(pRec,helpers).includes('🧊 3D'),'2D reclaimer view must include 3D toggle');
   bctx.PlantScene.bind();
   assert.equal(bctx.PlantYard3D.isMounted(),false,'3D engine must stay unmounted in 2D view');
 

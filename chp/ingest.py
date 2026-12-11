@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import zipfile
 from pathlib import Path
 from .store import uid, now, dumps
@@ -11,14 +12,14 @@ from .store import uid, now, dumps
 SUPPORTED = {'.txt','.md','.csv','.tsv','.pdf','.xlsx','.png','.jpg','.jpeg'}
 MAX_BYTES = 40 * 1024 * 1024
 CHUNK = 6000
-
+_PUA_RE = re.compile(r'[\uf000-\uf0ff]')
 
 
 def decode_broken_cmap_text(text):
     if not text:
         return text
     # 1. Decode Windows Symbol / Private Use Area (0xF000-0xF0FF) shifted characters
-    if any(0xF000 <= ord(c) <= 0xF0FF for c in text):
+    if not text.isascii() and _PUA_RE.search(text):
         out = []
         for c in text:
             code = ord(c)

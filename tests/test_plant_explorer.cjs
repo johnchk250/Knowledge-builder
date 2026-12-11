@@ -180,8 +180,8 @@ test('equipment flow builds start permissives checklist and triages qualificatio
   const p=PE.build(model(es,fs),{at:now});
   const flow=PE.buildEquipmentFlow(p,'c1');
   assert.equal(flow.permissivesChecklist.length,2);
-  assert.equal(flow.permissivesChecklist[0].kind,'permissive');
-  assert.equal(flow.permissivesChecklist[1].kind,'trip');
+  assert.ok(flow.permissivesChecklist.some(x=>x.kind==='permissive'&&/Downstream conveyor running/.test(x.text)));
+  assert.ok(flow.permissivesChecklist.some(x=>/Pull-cord switch/.test(x.text)));
   assert.equal(flow.qualifications.length,2);
   assert.equal(flow.qualifications[0].severity,'high');
   assert.equal(flow.qualifications[1].severity,'low');

@@ -1,9 +1,12 @@
 """Operational semantics and append-only corrections; no inferred plant state."""
+import collections
+import functools
+import hashlib
 import json
 import math
+import re
 from datetime import datetime, timezone
 from decimal import Decimal
-import functools
 from .store import dumps, uid, now, fast_loads
 
 TABLES = ['assertion_contexts', 'identity_changes', 'operational_events', 'event_measurements', 'source_notes']
@@ -35,9 +38,14 @@ def initialize(db):
     CREATE TABLE IF NOT EXISTS identity_changes(id TEXT PRIMARY KEY, kind TEXT NOT NULL, target TEXT NOT NULL, replacement TEXT, version INTEGER NOT NULL, reason TEXT NOT NULL, provenance TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS operational_events(id TEXT PRIMARY KEY, equipment TEXT NOT NULL REFERENCES entities(id), event_type TEXT NOT NULL, occurred_at TEXT NOT NULL, recorded_at TEXT NOT NULL, summary TEXT NOT NULL, details TEXT NOT NULL, status TEXT NOT NULL, related_event TEXT REFERENCES operational_events(id), provenance TEXT NOT NULL, version INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS context_assertion ON assertion_contexts(assertion_id,version);
+    CREATE INDEX IF NOT EXISTS context_version ON assertion_contexts(version);
+    CREATE INDEX IF NOT EXISTS identity_changes_version ON identity_changes(version);
     CREATE INDEX IF NOT EXISTS events_equipment ON operational_events(equipment,occurred_at);
+    CREATE INDEX IF NOT EXISTS events_version ON operational_events(version,occurred_at DESC);
     CREATE TABLE IF NOT EXISTS event_measurements(id TEXT PRIMARY KEY,event_id TEXT NOT NULL REFERENCES operational_events(id),body TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS measurements_event ON event_measurements(event_id);
     CREATE TABLE IF NOT EXISTS source_notes(id TEXT PRIMARY KEY,text TEXT NOT NULL,provenance TEXT NOT NULL,version INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS source_notes_version ON source_notes(version DESC);
     ''')
     for table in TABLES:
         for action in ('UPDATE', 'DELETE'):
@@ -45,9 +53,8 @@ def initialize(db):
     db.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
 
 
-def timestamp(value):
-    if not isinstance(value, str):
-        raise ValueError('Time must be an ISO 8601 string with timezone')
+@functools.lru_cache(maxsize=16384)
+def _cached_timestamp(value):
     try:
         parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
     except ValueError:
@@ -55,6 +62,12 @@ def timestamp(value):
     if parsed.tzinfo is None:
         raise ValueError('Time must include a timezone, for example +06:00')
     return parsed.astimezone(timezone.utc)
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        raise ValueError('Time must be an ISO 8601 string with timezone')
+    return _cached_timestamp(value)
 
 
 def validate_context(context, relation=False):
@@ -157,8 +170,13 @@ def identity_state(store, version, db=None):
 
 
 def context_map(store, version, db=None):
+    cur_v = store.version(db)
+    if version == cur_v:
+        rows = store.rows('SELECT assertion_id, context, provenance, version, reason FROM assertion_contexts ORDER BY version,rowid', (), db)
+    else:
+        rows = store.rows('SELECT assertion_id, context, provenance, version, reason FROM assertion_contexts WHERE version<=? ORDER BY version,rowid', (version,), db)
     raw = {}
-    for row in store.rows('SELECT assertion_id, context, provenance, version, reason FROM assertion_contexts WHERE version<=? ORDER BY version,rowid', (version,), db):
+    for row in rows:
         raw[row['assertion_id']] = row
     return {
         aid: {'context': fast_loads(r['context']), 'provenance': fast_loads(r['provenance']), 'version': r['version'], 'reason': r['reason']}
@@ -240,16 +258,17 @@ def events(store, equipment=None, version=None, model=None):
     if model is None:
         model = store.model(version)
     ids = {e['id']: e for e in model['entities']}
+    measurements_by_event = {}
+    for reading in store.rows('SELECT event_id, body FROM event_measurements'):
+        val = fast_loads(reading['body'])
+        measurements_by_event.setdefault(reading['event_id'], []).append({**val, 'normalized_quantity': quantity(val['value'], val['unit'])})
     result = []
     for row in rows:
         entity = ids[row['equipment']]
         if entity.get('inactive') or (equipment and entity['canonical_id'] != equipment): continue
         row['canonical_equipment'] = entity['canonical_id']
-        row['provenance'] = json.loads(row['provenance'])
-        row['measurements'] = []
-        for reading in store.rows('SELECT body FROM event_measurements WHERE event_id=?',(row['id'],)):
-            value = json.loads(reading['body'])
-            row['measurements'].append({**value,'normalized_quantity':quantity(value['value'],value['unit'])})
+        row['provenance'] = fast_loads(row['provenance'])
+        row['measurements'] = measurements_by_event.get(row['id'], [])
         result.append(row)
     latest = {}
     for row in sorted(result, key=lambda x: (x['version'], x['recorded_at'])):
@@ -267,6 +286,7 @@ def trace(store, equipment, network='material', direction='upstream', condition=
     if equipment not in entities: raise ValueError('Choose active equipment')
     at = timestamp(as_of) if as_of else datetime.now(timezone.utc)
     cond_query = (condition or '').strip()
+    cond_query_lower = cond_query.lower()
     adjacency, excluded, available_conditions = {}, [], set()
     for fact in model['assertions']:
         if fact['retirement'] or not fact['canonical_object']: continue
@@ -281,32 +301,39 @@ def trace(store, equipment, network='material', direction='upstream', condition=
             reason = 'Connection is not documented'
         elif not follow_all and cond_val and cond_val != cond_query:
             reason = 'Operating condition must be selected explicitly'
-        elif follow_all and cond_query and cond_val and cond_query.lower() not in cond_val.lower():
+        elif follow_all and cond_query_lower and cond_val and cond_query_lower not in cond_val.lower():
             reason = 'Operating condition does not match filter'
         elif ctx.get('valid_from') and at < timestamp(ctx['valid_from']):
             reason = 'Not valid at requested time'
         elif ctx.get('valid_to') and at >= timestamp(ctx['valid_to']):
             reason = 'No longer valid at requested time'
         adjacency.setdefault(start, []).append((end, fact, reason))
-    visited, queue, paths, used = {equipment}, [(equipment, [])], [], []
+    visited = {equipment}
+    queue = collections.deque([(equipment, [])])
+    paths = []
+    used = []
+    used_set = set()
     while queue:
-        node, path = queue.pop(0)
-        for end, fact, reason in adjacency.get(node, []):
+        node, path = queue.popleft()
+        for end, fact, reason in adjacency.get(node, ()):
             c_str = fact.get('context', {}).get('condition', '')
             if c_str:
                 available_conditions.add(c_str)
             if reason:
                 excluded.append({'assertion_id': fact['id'], 'at': node, 'reason': reason, 'context': fact['context']}); continue
-            if fact['id'] not in used: used.append(fact['id'])
+            fid = fact['id']
+            if fid not in used_set:
+                used_set.add(fid)
+                used.append(fid)
             if end in visited: continue
             visited.add(end)
-            step = {'from': node, 'to': end, 'assertion_id': fact['id'], 'predicate': fact['predicate'], 'context': fact['context'], 'context_record':fact.get('context_record'), 'evidence': fact['evidence']}
+            step = {'from': node, 'to': end, 'assertion_id': fid, 'predicate': fact['predicate'], 'context': fact['context'], 'context_record': fact.get('context_record'), 'evidence': fact['evidence']}
             next_path = path + [step]
             paths.append({'equipment': end, 'label': entities[end]['label'], 'steps': next_path})
             queue.append((end, next_path))
     return {'version': model['version'], 'network': network, 'direction': direction, 'condition': condition, 'follow_all': bool(follow_all),
             'available_conditions': sorted(available_conditions), 'as_of': at.isoformat(), 'equipment': equipment, 'paths': paths, 'excluded': excluded,
-            'edges': [a for a in model['assertions'] if a['id'] in used], 'complete': False,
+            'edges': [a for a in model['assertions'] if a['id'] in used_set], 'complete': False,
             'notice': 'Documented possible connections only. One discovery path per reachable item; all traversed edges are listed. Unknown links and other networks may exist. This is not live route state or an isolation instruction.'}
 
 
@@ -314,6 +341,11 @@ def migration_report(store):
     model = store.model()
     active = [a for a in model['assertions'] if not a['retirement']]
     by_id = {e['id']: e for e in model['entities']}
+    entities_with_facts = set()
+    for a in active:
+        entities_with_facts.add(a['canonical_subject'])
+        if a['canonical_object']:
+            entities_with_facts.add(a['canonical_object'])
     def item(a):
         return {'assertion_id': a['id'], 'equipment_id':a['canonical_subject'], 'equipment': by_id[a['canonical_subject']]['label'], 'predicate': a['predicate'], 'object_id':a['canonical_object'], 'object':by_id[a['canonical_object']]['label'] if a['canonical_object'] else None, 'value': a['value'], 'unit': a['unit'], 'context': a.get('context', {}), 'evidence': a.get('evidence', [])}
     return {'version': model['version'], 'counts': {'documents': len(store.rows('SELECT id FROM documents')), 'entities': len(model['entities']), 'active_assertions': len(active), 'events': len(events(store, model=model)), 'conflicts': len(model['conflicts'])},
@@ -324,12 +356,10 @@ def migration_report(store):
                                (not a.get('context') or (a.get('context', {}).get('kind') == 'connection' and a.get('context', {}).get('verification') != 'documented'))],
             'unsupported_units': [item(a) for a in active if isinstance(a['value'], (int, float)) and not isinstance(a['value'], bool) and a['predicate'] not in DIMENSIONLESS_PROPERTIES and quantity(a['value'], a['unit']) is None],
             'dimensionless_properties': [item(a) for a in active if a['predicate'] in DIMENSIONLESS_PROPERTIES and not a['unit']],
-            'entities_without_active_facts': [{'id': e['id'], 'label': e['label']} for e in model['entities'] if e['canonical_id'] == e['id'] and not e.get('inactive') and not any(a['canonical_subject'] == e['id'] or a['canonical_object'] == e['id'] for a in active)],
+            'entities_without_active_facts': [{'id': e['id'], 'label': e['label']} for e in model['entities'] if e['canonical_id'] == e['id'] and not e.get('inactive') and e['id'] not in entities_with_facts],
             'conflicts': model['conflicts'],
             'policy': 'These are review candidates, not proven errors. Preserve sources and IDs. Qualify supported facts; retract mistaken aliases; invalidate proven false entities. Never guess dates, units, functional locations, or network direction.'}
 
-import hashlib
-import re
 
 def _det_id(prefix, key):
     h = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]

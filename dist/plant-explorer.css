@@ -39,3 +39,51 @@
 .pe-wiring-group h4{margin:0 0 10px;font-size:12px;text-transform:uppercase;letter-spacing:.7px;color:#526e6a}
 
 .pe-common-alias{margin:4px 0 6px;font-size:13.5px;color:#1d665b}
+
+/* === PE_STICKY_DOSSIER_AND_FLOATING_DOCK === */
+/* Slim Single-Row Sticky Header & Tab Bar in Full Dossier Mode (Zero Clutter) */
+.pe-sticky-chrome{
+  position:sticky;
+  top:54px;
+  z-index:26;
+  background:rgba(252,253,249,.96);
+  backdrop-filter:blur(10px);
+  border-bottom:1px solid #cde0dc;
+  padding:8px 0 0;
+  margin-bottom:20px;
+}
+.pe-sticky-top{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+  padding-bottom:6px;
+}
+.pe-sticky-chrome .pe-breadcrumbs{
+  margin:0;
+  font-size:12.5px;
+}
+.pe-sticky-chrome .pe-breadcrumbs strong{
+  color:#153b37;
+  font-size:14px;
+}
+.pe-sticky-chrome .pe-detail-tabs{
+  margin:0;
+  border-bottom:0;
+  gap:2px 20px;
+}
+.pe-sticky-chrome .pe-detail-tabs a{
+  padding:8px 2px;
+  font-size:13px;
+}
+.pe-top-btn{
+  border:1px solid #c2dad6;
+  background:#f1f8f6;
+  color:#195953!important;
+  font:650 11.5px/1.2 system-ui,sans-serif;
+  padding:5px 10px;
+  border-radius:14px;
+  cursor:pointer;
+}
+.pe-top-btn:hover{background:#16756c;color:#ffffff!important}

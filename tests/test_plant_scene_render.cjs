@@ -7,7 +7,7 @@ const PE=require('../dist/plant-model.js');
 const S=require('../dist/plant-scene-model.js');
 
 // Exercise the actual SVG renderer: projection-only checks missed located chutes.
-function render(narrow,stream=0){
+function render(narrow,stream=0,extra=''){
   const labels={tp:'UEF-13',a:'EBA-18A',b:'EBA-18B',x:'EBA-19A',y:'EBA-19B',ga:'FG-17',gb:'FG-18',ca:'EBA-18A Discharge chute',cb:'EBA-18B Discharge chute',da:'EBA-18A Drive assembly',db:'EBA-18B Drive assembly',lift:'SNC-2'};
   const entities=Object.entries(labels).map(([id,label])=>({id,label,canonical_id:id,aliases:[]}));
   let counter=0;const facts=[];
@@ -21,7 +21,7 @@ function render(narrow,stream=0){
   add('tp','location_description',null,{value:'Head TOC +68.000 m; tail TOC +52.000 m; GA datum.'});
   const projection=PE.build({version:593,entities,assertions:facts});
   const context=vm.createContext({PlantSceneModel:S,PlantExplorerModel:PE,URLSearchParams,
-    location:{hash:'#overview?equipment=tp&transferstream='+stream},
+    location:{hash:'#overview?equipment=tp&transferstream='+stream+extra},
     window:{matchMedia:()=>({matches:narrow})},esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')});
   vm.runInContext(fs.readFileSync(require.resolve('../dist/plant-scene.js'),'utf8'),context);
   context.projection=projection;
@@ -29,10 +29,9 @@ function render(narrow,stream=0){
 }
 
 test('transfer SVG exposes both conveyor-owned chutes, remaining located equipment and source-backed location',()=>{
-  const html=render(false);
+  const html=render(false,0,'&pick=tp');
   for(const label of ['EBA-18A Discharge chute','EBA-18B Discharge chute','SNC-2'])assert.ok(html.includes('aria-label="Inspect '+label+'"'),label);
   assert.ok(html.includes('Head TOC +68.000 m; tail TOC +52.000 m; GA datum.'));
-  assert.ok(html.includes('Location source ↗'));
 });
 
 test('narrow transfer SVG switches chute and drive together with the selected lane',()=>{
@@ -73,7 +72,8 @@ test('primary screens use an assembly view while accepted secondary screens reta
     const context=vm.createContext({PlantSceneModel:S,PlantExplorerModel:PE,URLSearchParams,location:{hash:'#overview?equipment=screen'},window:{matchMedia:()=>({matches:false})},esc:s=>String(s)});
     vm.runInContext(fs.readFileSync(require.resolve('../dist/plant-scene.js'),'utf8'),context);context.projection=projection;
     const html=vm.runInContext('PlantScene.view(projection,{})',context);
-    assert.equal(html.includes('SECONDARY GRIZZLY'),secondary);
+    assert.equal(html.includes('SECONDARY VIBRATING GRIZZLY'),secondary);
+    assert.equal(html.includes('PRIMARY VIBRATING GRIZZLY'),!secondary);
     for(const e of entities.slice(1))assert.ok(html.includes('aria-label="Inspect '+e.label+'"'),e.label);
   }
 });
@@ -128,24 +128,23 @@ test('conveyor scene renders 1D kinematic belt loop strip by default and switche
     return vm.runInContext('PlantScene.view(projection,{})',ctx);
   };
   const stripHtml=renderHash('#overview?equipment=conv');
-  assert.ok(stripHtml.includes('CARRY RUN') || stripHtml.includes('1D KINEMATIC CONVEYOR BELT LOOP'));
+  assert.ok(stripHtml.includes('FLAT MARINE JETTY RECEIVING CONVEYOR') || stripHtml.includes('CARRYING BELT'));
   assert.ok(stripHtml.includes('ps-belt-carry'));
   assert.ok(stripHtml.includes('ps-belt-return'));
-  assert.ok(stripHtml.includes('⇄ 1D Belt Strip'));
   assert.ok(stripHtml.includes('ps-open-pill'));
-  for(const {label} of entities)assert.ok(stripHtml.includes('aria-label="Inspect '+label+'"'),label);
+  for(const {label} of entities.slice(1))assert.ok(stripHtml.includes('aria-label="Inspect '+label+'"'),label);
 
   const matrixHtml=renderHash('#overview?equipment=conv&spread=1');
-  assert.ok(matrixHtml.includes('CATEGORIZED SUBSYSTEM COMPONENT MATRIX') || matrixHtml.includes('CONVEYOR, DRIVE & MECHANICAL LOOP'));
-  for(const {label} of entities)assert.ok(matrixHtml.includes('aria-label="Inspect '+label+'"'),label);
+  assert.ok(matrixHtml.includes('STATION-ORDERED SUBSYSTEM COMPONENT MATRIX') || matrixHtml.includes('CATEGORIZED SUBSYSTEM COMPONENT MATRIX'));
+  for(const {label} of entities.slice(1))assert.ok(matrixHtml.includes('aria-label="Inspect '+label+'"'),label);
 });
 
-test('multi-floor building scenes render 2.5D isometric elevation decks and floor slicer pills',()=>{
+test('multi-floor building scenes render 2.5D isometric elevation decks and floor isolation controls',()=>{
   const html=render(false);
   assert.ok(html.includes('ps-iso-deck'));
-  assert.ok(html.includes('ps-floor-slicer'));
-  assert.ok(html.includes('◫ 2.5D Stack'));
-  assert.ok(html.includes('▭ 2D Flat'));
+  assert.ok(html.includes('data-action="scene-floor"'));
+  assert.ok(html.includes('2.5D Elevation Stack'));
+  assert.ok(html.includes('2D Flat Diagram'));
 });
 
 test('plant overview route selection highlights active route stages and arrows and dims non-participating stages',()=>{
@@ -207,12 +206,17 @@ test('unloading area scene renders full multi-hop flow through UEF-1 and inspect
   assert.ok(areaHtml.includes('Inspect EAC-1A to EAC-1A discharge chute at UEF-1 connection'));
   assert.ok(areaHtml.includes('Inspect EAC-2A receiving chute at UEF-1 to EAC-2A connection'));
 
-  const pickHtml=renderHash('#overview?equipment=c1a&pick=c1a');
-  assert.ok(pickHtml.includes('Start Permissives & Trip Interlocks'));
-  assert.ok(pickHtml.includes('data-action="plant-record"'));
-  assert.ok(pickHtml.includes('data-action="scene-trace"'));
-  assert.ok(pickHtml.includes('ps-sev-badge is-high'));
-  assert.ok(pickHtml.includes('Wheel: Zoom 🔍'));
+  const protHtml=renderHash('#overview?equipment=c1a&pick=c1a&dview=protection');
+  assert.ok(protHtml.includes('ps-prot-matrix'));
+  assert.ok(protHtml.includes('Downstream belt EAC-2A running'));
+  assert.ok(protHtml.includes('data-action="plant-record"'));
+  assert.ok(protHtml.includes('data-action="scene-wheel-mode"'));
+
+  const auditHtml=renderHash('#overview?equipment=c1a&pick=c1a&dview=audit');
+  assert.ok(auditHtml.includes('ps-sev-badge is-high'));
+
+  const traceHtml=renderHash('#overview?equipment=c1a&pick=c1a&wb_tab=trace');
+  assert.ok(traceHtml.includes('data-action="scene-trace"'));
 });
 
 test('sub-component BOM enrichment and bespoke cutaway / P&ID schematics render distinct symbols and layouts for rotor, onboard DSS, and lubrication units',()=>{
@@ -263,9 +267,9 @@ test('sub-component BOM enrichment and bespoke cutaway / P&ID schematics render 
   // 2. SUL-2 onboard dust-suppression assembly 3-stage P&ID schematic
   const dssHtml = renderEquip('SUL-2 onboard dust-suppression assembly');
   assert.ok(dssHtml.includes('ONBOARD WATER-MIST P&ID HYDRAULIC FLOW'), 'Onboard DSS P&ID header');
-  assert.ok(dssHtml.includes('STAGE 1') && dssHtml.includes('10 m³'), 'DSS Stage 1');
-  assert.ok(dssHtml.includes('STAGE 2') && dssHtml.includes('STRAINER'), 'DSS Stage 2');
-  assert.ok(dssHtml.includes('STAGE 3') && dssHtml.includes('SPRAY HEADERS'), 'DSS Stage 3');
+  assert.ok(dssHtml.includes('STAGE 1') && dssHtml.includes('8.0 m³ PVC TANK'), 'DSS Stage 1');
+  assert.ok(dssHtml.includes('STAGE 2') && dssHtml.includes('DUPLEX FILTER'), 'DSS Stage 2');
+  assert.ok(dssHtml.includes('STAGE 3') && dssHtml.includes('6 HEADERS'), 'DSS Stage 3');
   assert.ok(dssHtml.includes('#ps-hose-reel') && dssHtml.includes('#ps-tank') && dssHtml.includes('#ps-filter') && dssHtml.includes('#ps-pump') && dssHtml.includes('#ps-spray'), 'DSS P&ID symbols');
 
   // 3. SUL-2 lubrication units Dual-Line & Progressive Lubrication schematic

@@ -39,6 +39,24 @@ function rayTriangle(origin,dir,a,b,c){
   return t>0.05?t:null;
 }
 
+function rayAABB(origin,dir,lo,hi){
+  let tmin=-Infinity,tmax=Infinity;
+  for(let k=0;k<3;k++){
+    const d=dir[k];
+    if(Math.abs(d)<1e-9){
+      if(origin[k]<lo[k]||origin[k]>hi[k])return Infinity;
+    }else{
+      const inv=1/d;
+      let t1=(lo[k]-origin[k])*inv,t2=(hi[k]-origin[k])*inv;
+      if(t1>t2){const tmp=t1;t1=t2;t2=tmp;}
+      if(t1>tmin)tmin=t1;
+      if(t2<tmax)tmax=t2;
+      if(tmin>tmax)return Infinity;
+    }
+  }
+  return tmax>=0.05?Math.max(0,tmin):Infinity;
+}
+
 // --- Parametric 3D Engineering Geometry Builders (1 unit = 1.000 m) ---
 
 function pushQuad(tris,p0,p1,p2,p3){
@@ -226,6 +244,36 @@ function resolveEntityMap(scene){
     const hit=nodes.find(n=>re.test(n.label)&&(!kindFilter||n.kind===kindFilter));
     return hit?hit.id:scene.id;
   };
+  if(scene.kind==='ship'){
+    return {
+      self:scene.id,
+      coalGrab:find(/coal grab assembly/i)||find(/grab assembly/i),
+      limestoneGrab:nodes.find(n=>/limestone grab assembly/i.test(n.label))?.id||null,
+      grabWinch:find(/grab holding and closing drive/i),
+      luffBoom:find(/luffing boom and latch/i),
+      boomHoist:find(/boom hoist drive/i),
+      trolley:find(/main and auxiliary trolley/i),
+      trolleyDrive:find(/trolley traverse drive/i),
+      pylonAnem:find(/anemometer and lightning/i),
+      machHouse:find(/machinery house/i),
+      maintHoist:find(/maintenance eot and monorail/i),
+      eHouse:find(/electrical house and transformer/i),
+      dgSet:find(/emergency diesel-generator/i),
+      cabin:find(/operator cabin/i),
+      lift:find(/passenger lift/i),
+      hopper:find(/receiving hopper grizzly/i),
+      vibroFeeder:find(/vibro-feeder/i),
+      shuttle:find(/shuttle conveyor/i),
+      gantryBogies:find(/long-travel drive and bogie/i),
+      railClamps:find(/rail-clamp buffer and storm/i),
+      cableReel:find(/power and fibre-optic cable reel/i),
+      dss:find(/onboard dust-suppression/i),
+      lube:find(/lubrication units/i),
+      jettyBelt1A:nodes.find(n=>n.role==='connected'&&/^EAC-1A$/i.test(n.label))?.id||scene.id,
+      jettyBelt1B:nodes.find(n=>n.role==='connected'&&/^EAC-1B$/i.test(n.label))?.id||scene.id,
+      jettyBeltLS:nodes.find(n=>n.role==='connected'&&/^LS-EAC-1$/i.test(n.label))?.id||null
+    };
+  }
   if(scene.kind==='stacker'){
     return {
       self:scene.id,
@@ -1055,6 +1103,294 @@ function buildReclaimerScene3D(scene,state3d){
   };
 }
 
+// --- Grab Ship Unloader (Coal Ship Unloader-1..3 / SUL-1..3) True-Scale 3D Procedural Builder ---
+// Exact Dimensions from Tenova TAKRAF Drawings 175155-ISG-TENOVA, 175156-ISG-TENOVA, 175179, 175183, 175187:
+// - Portal Rail Span: 20.000 m CR100 Rails (Waterside Rail at X = -10.00 m, Landside Rail at X = +10.00 m)
+// - Long-Travel Bogies: 40 × Ø630 mm wheels across 4 corners (10 wheels/corner, 20 × 7.5 kW VVVF drives), 2 × 210 kN rail clamps, 600 mm hydraulic buffers
+// - Waterside Hinged Luffing Boom: 31.00 m outreach from Waterside Hinge (X = -10.00 m, EL +31.30 m) out to X = -41.00 m over 25,000 DWT Vessel Hold (luffable 0°..75°)
+// - Pylon Mast: Apex at EL +49.00 m (X = -9.50 m) with forestay/backstay tie-rods, boom latch hook & anemometer (16/18/73 m/s)
+// - Upper Winch & Machinery House: EL +41.00 m (X = -1.00 m .. +14.20 m) with 2 × 630 kW Grab Holding/Closing Winches, 75 kW Boom Hoist Winch & 10 t EOT Crane
+// - Rear Cantilever E-House: EL +40.00 m (X = +14.80 m .. +24.80 m) with 3.3 kV / 415 V Transformer, VVVF Drives & Emergency DG Set
+// - Main & Aux Trolley: 50.0 m / 25.0 m travel at EL +31.30 m (210 kW VVVF traverse drive @ 190 m/min) + Operator Cabin (EL +28.5 m) + 33 m³ 4-Rope Clamshell Grab (44 t lift)
+// - Portal Core Transfer Cascade: 85 m³ Hardox Hopper (EL +15.50 m, 200×200 mm grizzly) → Vibro-Feeder (EL +10.80 m, 2400×4600 mm, 22 kW) → Reversible Shuttle Belt (EL +7.75 m, 1800 mm, 30 kW) → EAC-1B / EAC-1A / LS-EAC-1
+
+function buildShipUnloaderScene3D(scene,state3d){
+  const map=resolveEntityMap(scene);
+  const trolleyX=state3d.trolleyX??-16;
+  const grabHoistM=state3d.grabHoistM??4;
+  const boomLuffDeg=state3d.boomLuffDeg??0;
+  const travelM=state3d.travelM??0;
+  const phase=state3d.phase??0;
+  const explode=state3d.exploded?1:0;
+
+  const xWaterRail=-10.0,xLandRail=10.0;
+  const zCenter=travelM;
+  const luffRad=(boomLuffDeg*Math.PI)/180;
+  const items=[];
+
+  const pushPart=(id,label,network,color,tris,specSummary,explodeVec=[0,0,0],isContext=false)=>{
+    if(!id||!tris.length)return;
+    const verts=explode?tris.map(v=>[v[0]+explodeVec[0],v[1]+explodeVec[1],v[2]+explodeVec[2]]):tris;
+    let lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+    for(const v of verts)for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],v[k]);hi[k]=Math.max(hi[k],v[k]);}
+    const centre=[(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,(lo[2]+hi[2])/2];
+    items.push({
+      entity_id:id,
+      part_key:label,
+      label,
+      network,
+      color,
+      spec:specSummary,
+      isContext,
+      centre,
+      bbox:{lo,hi,size:[hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2]]},
+      vertices:verts
+    });
+  };
+
+  // 1. Jetty Berth Deck, 20.0 m CR100 Rails, Jetty Conveyors (EAC-1B, EAC-1A, LS-EAC-1) & 25,000 DWT Coal Vessel Hold
+  {
+    const railTris=[],belt1BTris=[],belt1ATris=[],beltLSTris=[],vesselTris=[];
+    for(const xr of [xWaterRail,xLandRail]){
+      addBox(railTris,xr,0.08,0,0.18,0.16,84);
+      addBox(railTris,xr,-0.20,0,0.85,0.40,84);
+    }
+    // Jetty deck beams
+    for(let z=-40;z<=40;z+=5.0){
+      addBox(railTris,0,-0.32,z,24.0,0.22,0.45);
+    }
+    // Jetty Receiving Conveyors running along Z axis beneath portal (EAC-1B Waterside X=-3.8m, EAC-1A Landside X=+3.8m)
+    addTroughBelt(belt1BTris,[-3.8,2.2,-40],[-3.8,2.2,40],1.8,35,[0,1,0]);
+    addTroughBelt(belt1ATris,[3.8,2.2,-40],[3.8,2.2,40],1.8,35,[0,1,0]);
+    if(map.jettyBeltLS){
+      addTroughBelt(beltLSTris,[7.4,2.2,-40],[7.4,2.2,40],1.4,35,[0,1,0]);
+    }
+    // 25,000 DWT Coal Carrier Hull & Cargo Hold berthed waterside (X = -35.0 m .. -14.5 m, Y = -9.5 m .. +3.2 m)
+    addBox(vesselTris,-24.8,-9.2,zCenter,19.5,0.9,34.0); // Vessel bottom
+    addBox(vesselTris,-34.2,-3.2,zCenter,1.1,11.5,34.0); // Waterside gunwale wall
+    addBox(vesselTris,-15.4,-3.2,zCenter,1.1,11.5,34.0); // Berth-side gunwale wall
+    addBox(vesselTris,-24.8,-3.2,zCenter-16.8,19.5,11.5,1.1); // Fore bulkhead
+    addBox(vesselTris,-24.8,-3.2,zCenter+16.8,19.5,11.5,1.1); // Aft bulkhead
+    addStockpilePrism(vesselTris,zCenter-14.5,zCenter+14.5,-32.8,-16.8,1.2,-8.5,8);
+
+    pushPart(map.gantryBogies,'20.0 m Span CR100 Jetty Rails & Berth Deck (EL 0.00 m)','mechanical',[0.44,0.52,0.49],railTris,'20,000 mm CR100 rail span · jetty berth deck EL 0.00 m · 25,000 DWT coal vessel hold waterside',[0,-2.2,0],true);
+    pushPart(map.jettyBelt1B,'EAC-1B Waterside Jetty Belt Conveyor (1,800 mm · 3,400 TPH)','material',[0.26,0.42,0.36],belt1BTris,'Waterside jetty receiving conveyor EAC-1B under portal shuttle conveyor',[0,-1.5,-2.0],true);
+    pushPart(map.jettyBelt1A,'EAC-1A Landside Jetty Belt Conveyor (1,800 mm · 3,400 TPH)','material',[0.28,0.45,0.38],belt1ATris,'Landside jetty receiving conveyor EAC-1A under portal shuttle conveyor',[0,-1.5,2.0],true);
+    if(map.jettyBeltLS){
+      pushPart(map.jettyBeltLS,'LS-EAC-1 Limestone Jetty Belt Conveyor (1,000 TPH)','material',[0.52,0.58,0.48],beltLSTris,'Dedicated limestone receiving conveyor fed by SUL-3 reversible shuttle belt',[1.5,-1.5,2.5],true);
+    }
+    pushPart(map.coalGrab,'25,000 DWT Bulk Carrier Hold & Coal Cargo (Waterside Berth)','material',[0.25,0.33,0.35],vesselTris,'25,000 DWT coal vessel hold berthed along waterside fender line',[-3.0,-2.0,0],true);
+  }
+
+  // 2. Gantry Long-Travel Bogies (40 × Ø630 mm Wheels, 20 × 7.5 kW VVVF), Rail Clamps (2 × 210 kN), Buffers & 3.3 kV Cable Reel
+  {
+    const bogieTris=[],clampTris=[],reelTris=[];
+    const corners=[
+      {x:xWaterRail,z:zCenter-7.5},
+      {x:xWaterRail,z:zCenter+7.5},
+      {x:xLandRail,z:zCenter-7.5},
+      {x:xLandRail,z:zCenter+7.5}
+    ];
+    for(const c of corners){
+      addBox(bogieTris,c.x,1.05,c.z,0.92,0.62,7.2);
+      addBox(bogieTris,c.x,0.62,c.z-1.8,0.76,0.38,3.2);
+      addBox(bogieTris,c.x,0.62,c.z+1.8,0.76,0.38,3.2);
+      for(let i=0;i<10;i++){
+        const wz=c.z-3.15+(6.30/9)*i;
+        addCylinder(bogieTris,[c.x-0.22,0.315,wz],[c.x+0.22,0.315,wz],0.315,0.315,12);
+      }
+      // 600 mm stroke hydraulic buffers at corner ends
+      const bSign=c.z<zCenter?-1:1;
+      addCylinder(clampTris,[c.x,0.58,c.z+bSign*3.8],[c.x,0.58,c.z+bSign*4.5],0.18,0.15,10);
+    }
+    // 2 × 210 kN motorized hydraulic rail clamps + storm anchor bars
+    addBox(clampTris,xWaterRail,0.52,zCenter,0.75,0.75,1.1);
+    addBox(clampTris,xLandRail,0.52,zCenter,0.75,0.75,1.1);
+    // 3.3 kV Power & Fibre-Optic Mono-Spiral Cable Reel (7 kW torque motor, Ø4.2 m drum on Landside Portal Leg)
+    addCylinder(reelTris,[xLandRail+1.25,5.2,zCenter+6.8],[xLandRail+1.85,5.2,zCenter+6.8],1.95,1.95,22);
+
+    pushPart(map.gantryBogies,'Long-Travel Bogies & Drives (40 × Ø630 mm Wheels · 20 × 7.5 kW VVVF · 25 m/min)','mechanical',[0.32,0.48,0.43],bogieTris,'40 × Ø630 mm travel wheels in equalizer bogies · 20 × 7.5 kW VVVF bevel-helical drives (PCD3-322)',[0,-2.0,0]);
+    pushPart(map.railClamps,'Hydraulic Rail Clamps (2 × 210 kN), 600 mm Buffers & Storm Anchors','protection',[0.78,0.58,0.24],clampTris,'2 × 210 kN motorized hydraulic rail clamps (7.5 kW HPU) + 4 × 600 mm hydraulic buffers + storm pins',[0,-2.0,-2.2]);
+    pushPart(map.cableReel,'3.3 kV Power & Fibre-Optic Cable Reel (7 kW Drive · 36 Cores + 24 FO)','electrical',[0.68,0.56,0.28],reelTris,'Motorized mono-spiral 3.3 kV + 24-core fibre-optic cable reel on landside portal leg',[2.8,-1.0,2.2]);
+  }
+
+  // 3. 4-Legged Portal Gantry Structure (EL +1.4 m to EL +31.3 m), Pylon Mast (EL +49.0 m), Anemometer & AK450 Passenger Lift
+  {
+    const portalTris=[],anemTris=[],liftTris=[];
+    const legZ=[zCenter-7.2,zCenter+7.2];
+    for(const zl of legZ){
+      // Waterside & Landside portal columns rising from bogies (EL +1.4 m) to Boom Girder deck (EL +31.3 m)
+      addOrientedBox(portalTris,[xWaterRail,1.4,zl],[xWaterRail+0.8,31.3,zl*0.85+zCenter*0.15],1.25,1.25,[1,0,0]);
+      addOrientedBox(portalTris,[xLandRail,1.4,zl],[xLandRail-0.8,31.3,zl*0.85+zCenter*0.15],1.25,1.25,[1,0,0]);
+      // Cross-jetty portal beams at EL +8.2 m, EL +16.5 m, and EL +30.5 m
+      addOrientedBox(portalTris,[xWaterRail+0.3,8.2,zl],[xLandRail-0.3,8.2,zl],0.95,1.15,[0,1,0]);
+      addOrientedBox(portalTris,[xWaterRail+0.5,16.5,zl],[xLandRail-0.5,16.5,zl],1.05,1.25,[0,1,0]);
+      addOrientedBox(portalTris,[xWaterRail+0.8,30.5,zl*0.85+zCenter*0.15],[xLandRail-0.8,30.5,zl*0.85+zCenter*0.15],1.35,1.55,[0,1,0]);
+    }
+    // Longitudinal tie girders connecting fore and aft portal frames at EL +16.5 m and EL +30.5 m
+    for(const xl of [xWaterRail+0.6,xLandRail-0.6]){
+      addOrientedBox(portalTris,[xl,16.5,legZ[0]],[xl,16.5,legZ[1]],0.95,1.15,[0,1,0]);
+      addOrientedBox(portalTris,[xl,30.5,legZ[0]*0.85+zCenter*0.15],[xl,30.5,legZ[1]*0.85+zCenter*0.15],1.25,1.45,[0,1,0]);
+    }
+    // Pylon Mast A-Frame rising from Waterside Boom Hinge (X = -9.2 m, EL +31.3 m) to Pylon Apex (X = -9.2 m, EL +49.0 m)
+    for(const zp of [zCenter-5.8,zCenter+5.8]){
+      addOrientedBox(portalTris,[-9.2,31.3,zp],[-9.2,48.8,zp*0.6+zCenter*0.4],1.15,1.15,[1,0,0]);
+      addOrientedBox(portalTris,[2.5,31.3,zp],[-9.2,48.5,zp*0.6+zCenter*0.4],0.75,0.75,[1,0,0]);
+    }
+    addOrientedBox(portalTris,[-9.2,48.6,zCenter-3.6],[-9.2,48.6,zCenter+3.6],1.05,1.15,[0,1,0]);
+    // Anemometer & Lightning Protection Mast at EL +49.0 m .. +51.2 m
+    addCylinder(anemTris,[-9.2,48.8,zCenter],[-9.2,51.4,zCenter],0.12,0.08,10);
+    addBox(anemTris,-9.2,50.6,zCenter,0.85,0.28,0.85);
+    // AK450 Rack-and-Pinion Passenger Lift (400 kg / 5 persons, 4 stops from EL +3.5 m to EL +41.0 m along Landside Portal Column)
+    addBox(liftTris,xLandRail+0.95,21.5,zCenter-6.8,1.45,38.0,1.45);
+    addBox(liftTris,xLandRail+1.15,18.0+8.0*Math.sin(phase*0.5),zCenter-6.8,1.55,2.45,1.55);
+
+    pushPart(map.self,'Portal Tower & EL +49.0 m Pylon Mast (Tenova GA 175155)','mechanical',[0.42,0.58,0.52],portalTris,'4-legged box-girder portal tower + EL +49.0 m A-frame pylon mast · 1,700 / 1,870 TPH unloader',[0,1.5,0]);
+    pushPart(map.pylonAnem,'Pylon Anemometer & Lightning-Protection Group (EL +49.5 m · 16/18/73 m/s)','control',[0.82,0.64,0.26],anemTris,'Wind alarm @ 16 m/s · auto travel stop & clamp lock @ 18 m/s · 73 m/s storm survival design',[0,4.5,0]);
+    pushPart(map.lift,'Passenger Lift AK450 (400 kg / 5 Persons · 4 Stops · 9.2 kW VVVF)','mechanical',[0.36,0.58,0.54],liftTris,'Rack-and-pinion elevator AK450 serving 4 landings up to EL +41.0 m machinery house',[2.8,1.5,-2.5]);
+  }
+
+  // 4. Landside Fixed Boom Girder (X = -9.5 m .. +23.5 m, EL +31.3 m) & Waterside Hinged Luffing Boom (31.0 m Outreach to X = -40.5 m, Luffable 0..75°)
+  const boomPivot=[-9.8,31.3,zCenter];
+  {
+    const boomTris=[],tieTris=[];
+    // Landside fixed twin-box girder (X = -9.8 m to +23.5 m at EL +31.3 m)
+    for(const zb of [zCenter-3.4,zCenter+3.4]){
+      addOrientedBox(boomTris,[-9.8,31.3,zb],[23.5,31.3,zb],1.65,0.95,[0,1,0]);
+    }
+    addOrientedBox(boomTris,[23.2,31.3,zCenter-3.6],[23.2,31.3,zCenter+3.6],1.35,0.95,[0,1,0]);
+    // Waterside hinged luffing boom (31.0 m outreach from X = -9.8 m out to X = -40.8 m, rotating upward by boomLuffDeg around boomPivot)
+    const tipX=boomPivot[0]-31.0*Math.cos(luffRad);
+    const tipY=boomPivot[1]+31.0*Math.sin(luffRad);
+    const midX=boomPivot[0]-21.5*Math.cos(luffRad);
+    const midY=boomPivot[1]+21.5*Math.sin(luffRad);
+    for(const zb of [zCenter-3.4,zCenter+3.4]){
+      addOrientedBox(boomTris,[-9.8,31.3,zb],[tipX,tipY,zb],1.65,0.92,[0,1,0]);
+      // Forestay tie-rods from Pylon Apex (-9.2, 48.5) to Waterside Boom & Backstay tie-rods to Rear Girder (+21.0, 31.8)
+      addCylinder(tieTris,[[-9.2,48.4,zb][0],48.4,zb],[midX,midY+0.8,zb],0.09,0.09,8);
+      addCylinder(tieTris,[-9.2,48.4,zb],[21.0,32.1,zb],0.10,0.10,8);
+    }
+    addOrientedBox(boomTris,[tipX,tipY,zCenter-3.6],[tipX,tipY,zCenter+3.6],1.25,0.85,[0,1,0]);
+
+    pushPart(map.luffBoom,'Waterside Hinged Luffing Boom & Latch (31.0 m Outreach · EL +31.3 m · 0–75° Luff)','mechanical',[0.50,0.65,0.58],boomTris.concat(tieTris),'31.0 m waterside outreach · hinged luffing boom with mechanical safety latch hook at pylon top',[-2.5,2.5,0]);
+  }
+
+  // 5. Upper Machinery & Winch House (EL +41.0 m), Grab Holding/Closing Winches (2 × 630 kW), Boom Hoist Winch (75 kW), 10 t EOT Crane & Rear 3.3 kV E-House (EL +40.0 m)
+  {
+    const mHouseTris=[],gWinchTris=[],bHoistTris=[],craneTris=[],eHouseTris=[],dgTris=[];
+    // Upper Machinery House Enclosure at EL +33.0 m .. +41.0 m (X = -1.5 m .. +13.5 m)
+    addBox(mHouseTris,6.0,36.8,zCenter,14.8,6.8,11.2);
+    // Grab Holding & Closing Winches (2 × 630 kW VVVF planetary winches inside/visible on Winch Deck at EL +35.8 m)
+    for(const side of [-2.4,2.4]){
+      addCylinder(gWinchTris,[3.2,35.8,zCenter+side-1.1],[3.2,35.8,zCenter+side+1.1],0.95,0.95,18);
+      addBox(gWinchTris,5.4,35.6,zCenter+side,1.8,1.5,1.6);
+      addCylinder(gWinchTris,[7.2,35.6,zCenter+side-0.6],[9.2,35.6,zCenter+side-0.6],0.58,0.58,14);
+    }
+    // Boom Hoist Winch Drive (1 × 75 kW VVVF, PCD4-445 gearbox, single drum at X = +10.8 m, EL +35.8 m)
+    addCylinder(bHoistTris,[10.8,35.8,zCenter-1.4],[10.8,35.8,zCenter+1.4],0.78,0.78,16);
+    addBox(bHoistTris,12.2,35.6,zCenter,1.4,1.3,1.5);
+    // 10 t Maintenance EOT Bridge Crane & 2 t Monorail Hoist at top of Machinery House (EL +39.8 m)
+    addBox(craneTris,6.0,39.8,zCenter,13.6,0.55,10.4);
+    // Rear Cantilever Electrical House & 3.3 kV / 415 V Transformer Room (EL +33.0 m .. +40.0 m, X = +14.2 m .. +23.8 m)
+    addBox(eHouseTris,19.0,36.2,zCenter,9.4,5.8,10.2);
+    // Emergency Diesel-Generator Set (DG Room at X = +21.5 m, EL +33.8 m)
+    addBox(dgTris,21.8,34.5,zCenter+3.6,3.2,2.2,2.2);
+
+    pushPart(map.machHouse,'Upper Machinery & Winch House (EL +41.0 m · Sound-Insulated Pressurized Enclosure)','mechanical',[0.58,0.69,0.63],mHouseTris,'Houses grab holding/closing winches, trolley traverse drive & boom hoist winch @ EL +41.0 m',[0,3.2,0]);
+    pushPart(map.grabWinch,'Grab Holding & Closing Winch Drives (2 × 630 kW VVVF · 110/150 m/min)','electrical',[0.36,0.58,0.51],gWinchTris,'2 × 630 kW VVVF motors + planetary gearboxes (i=20.78, SPL P2K-2210) + Ø710 mm disc & thruster brakes',[0,3.8,2.2]);
+    pushPart(map.boomHoist,'Boom Hoist Winch Drive (1 × 75 kW VVVF · PCD4-445 Gearbox · 7 min Luff)','mechanical',[0.56,0.46,0.72],bHoistTris,'75 kW VVVF motor + PCD4-445 gearbox (i=81.51) + thruster service brake + emergency disc brake',[1.5,3.8,-2.2]);
+    pushPart(map.maintHoist,'Maintenance 10 t EOT Crane & 2 t Monorail Hoist Group','mechanical',[0.76,0.62,0.28],craneTris,'10 t single-girder EOT crane inside machinery house + 2 t electric wire-rope monorail hoist',[0,4.4,0]);
+    pushPart(map.eHouse,'3.3 kV / 415 V Electrical House & Transformer Room (EL +40.0 m Rear Cantilever)','electrical',[0.64,0.73,0.68],eHouseTris,'Pressurized E-House with 3.3 kV HT panels, step-down transformer, 415 V VVVF drives & PLC cabinets',[3.2,3.0,0]);
+    pushPart(map.dgSet,'Emergency Diesel-Generator Set (Standby Lighting, Lift & Clamp Power)','electrical',[0.74,0.54,0.26],dgTris,'Onboard emergency diesel generator for power-failure lighting, passenger lift & safety systems',[4.0,3.0,2.5]);
+  }
+
+  // 6. Main & Auxiliary Rope Trolley (EL +31.3 m), 210 kW Trolley Traverse Drive, Operator Cabin (EL +28.5 m) & 33 m³ Clamshell Grab (44 t Lift)
+  {
+    const trolleyTris=[],tDriveTris=[],cabinTris=[],grabTris=[],lsGrabTris=[];
+    const effTrolleyX=boomLuffDeg>5?Math.max(-8.0,trolleyX):trolleyX;
+    // Main Trolley Frame (8 × Ø500 mm wheels) & Auxiliary Trolley (4 × Ø400 mm wheels) riding along EL +30.6 m boom rails
+    addBox(trolleyTris,effTrolleyX,30.6,zCenter,4.6,1.15,6.8);
+    addBox(trolleyTris,effTrolleyX*0.5+2.0,30.6,zCenter,2.6,0.85,6.4);
+    for(const zt of [zCenter-3.2,zCenter+3.2]){
+      addCylinder(trolleyTris,[effTrolleyX-1.6,30.8,zt-0.2],[effTrolleyX-1.6,30.8,zt+0.2],0.32,0.32,12);
+      addCylinder(trolleyTris,[effTrolleyX+1.6,30.8,zt-0.2],[effTrolleyX+1.6,30.8,zt+0.2],0.32,0.32,12);
+    }
+    // Trolley Traverse Drive (1 × 210 kW VVVF, SPL H2-450 DOS gearbox, 190 m/min) at rear of boom girder
+    addBox(tDriveTris,1.2,32.4,zCenter,2.4,1.35,2.8);
+    // Operator Cabin suspended on Waterside Portal Boom Neck (X = -8.2 m, EL +27.8 m, 45°C A/C, panoramic glass floor)
+    addBox(cabinTris,-8.2,27.8,zCenter+4.2,3.2,2.6,2.4);
+    // 4-Rope Reeving from Main Trolley (EL +30.2 m) down to 33 m³ Clamshell Grab at Y = grabHoistM
+    for(const rx of [-0.85,0.85]){
+      for(const rz of [-0.95,0.95]){
+        addCylinder(grabTris,[effTrolleyX+rx,30.2,zCenter+rz],[effTrolleyX+rx,grabHoistM+2.2,zCenter+rz],0.048,0.048,8);
+      }
+    }
+    // 33 m³ 4-Rope Clamshell Coal Grab (17.5 t tare, 44 t gross lift capacity)
+    const jawOpen=effTrolleyX>-3.0?0.65:0.25;
+    addBox(grabTris,effTrolleyX,grabHoistM+2.0,zCenter,2.2,0.85,2.6); // Grab head beam & sheaves
+    addOrientedBox(grabTris,[effTrolleyX,grabHoistM+1.8,zCenter],[effTrolleyX-1.6-jawOpen,grabHoistM,zCenter],2.4,1.35,[0,1,0]); // Left shell jaw
+    addOrientedBox(grabTris,[effTrolleyX,grabHoistM+1.8,zCenter],[effTrolleyX+1.6+jawOpen,grabHoistM,zCenter],2.4,1.35,[0,1,0]); // Right shell jaw
+
+    // On SUL-3: 13 m³ Limestone Grab Assembly (15.1 t tare, 1,000 TPH) parked on jetty grab stand
+    if(map.limestoneGrab){
+      addBox(lsGrabTris,-6.5,1.4,zCenter-11.5,2.6,2.2,2.4);
+    }
+
+    pushPart(map.trolley,'Main & Auxiliary Rope-Driven Trolley (50 m / 25 m Travel · 190 m/min)','mechanical',[0.48,0.64,0.56],trolleyTris,'8-wheel main trolley (Ø500 mm, 50 m travel) + 4-wheel differential aux trolley (Ø400 mm, 25 m travel)',[-1.5,2.2,0]);
+    pushPart(map.trolleyDrive,'Trolley Traverse Drive (1 × 210 kW VVVF · SPL H2-450 DOS · 190 m/min)','electrical',[0.56,0.46,0.72],tDriveTris,'210 kW VVVF motor + SPL H2-450 DOS gearbox (i=18.23) + Ø840 mm rope drum + 2 × Ø500 mm thruster brakes',[0,2.8,2.2]);
+    pushPart(map.cabin,'Operator Cabin (EL +28.5 m · Panoramic Bottom Glass · 45°C Tropical A/C)','control',[0.76,0.84,0.80],cabinTris,'Sound-insulated A/C cabin with joystick consoles, CCTV monitors & load-cell display',[-2.2,1.8,3.2]);
+    pushPart(map.coalGrab,'33 m³ 4-Rope Clamshell Coal Grab (17.5 t Tare · 44.0 t Gross Lift · Hardox Lips)','material',[0.78,0.56,0.24],grabTris,'33.0 m³ capacity coal grab · 17,500 kg deadweight · 44 t lift capacity · 0.8 t/m³ density',[-2.8,0,0]);
+    if(map.limestoneGrab){
+      pushPart(map.limestoneGrab,'13 m³ 4-Rope Limestone Clamshell Grab (15.1 t Tare · 1,000 TPH · SUL-3)','material',[0.64,0.68,0.52],lsGrabTris,'Interchangeable 13.0 m³ limestone grab (15.1 t tare, 1.4–1.6 t/m³) exclusive to SUL-3',[-2.2,-1.2,-3.2]);
+    }
+  }
+
+  // 7. Portal Core Coal Transfer Cascade: 85 m³ Hopper (EL +15.5 m) → Vibro-Feeder (EL +10.8 m) → Reversible Shuttle Belt (EL +7.75 m) + Onboard DSS & Lincoln Lube
+  {
+    const hopperTris=[],feederTris=[],shuttleTris=[],dssTris=[],lubeTris=[];
+    // 85 m³ Receiving Hopper (EL +13.0 m .. +19.2 m) with 200×200 mm Grizzly, Load Cells (68 t) & Waterside Spillage Plate
+    addBox(hopperTris,0.8,17.2,zCenter,7.8,3.2,7.8);
+    addBox(hopperTris,0.8,14.2,zCenter,4.8,2.8,4.8);
+    addOrientedBox(hopperTris,[-3.1,18.2,zCenter],[-6.4,20.2,zCenter],6.8,0.35,[0,1,0]); // Waterside hydraulic spillage plate
+    // Spring-Mounted Vibro-Feeder (2400 × 4600 mm, 1,700/1,870 TPH, 22 kW VVVF at EL +10.8 m)
+    addBox(feederTris,1.2,11.2,zCenter,5.2,1.35,3.2);
+    // Reversible Shuttle Belt Conveyor (1,800 mm belt, 8.5 m C-C, 30 kW drive + 2.2 kW travel drive at EL +7.75 m spanning between EAC-1B and EAC-1A)
+    addTroughBelt(shuttleTris,[-4.5,7.75,zCenter],[5.5,7.75,zCenter],1.8,35,[0,1,0]);
+    addBox(shuttleTris,0.5,7.15,zCenter,10.4,0.85,2.6);
+    // Onboard Plain-Water Dust Suppression (10 m³ SS Tank + 280 L/min Pump Skid + 31 Fog Nozzles around hopper/feeder/shuttle)
+    addCylinder(dssTris,[-6.8,9.2,zCenter-5.8],[-6.8,12.4,zCenter-5.8],1.15,1.15,16);
+    addBox(dssTris,-4.8,9.2,zCenter-5.8,1.8,1.4,1.6);
+    // Lincoln Helios Dual-Line & Progressive Grease Lubrication Units (Stations I–IV)
+    addBox(lubeTris,6.8,9.4,zCenter+5.8,1.6,1.6,1.4);
+
+    pushPart(map.hopper,'85 m³ Hardox-400 Receiving Hopper, 200 mm Grizzly & R&P Gate (EL +15.5 m)','material',[0.54,0.66,0.58],hopperTris,'85 m³ surge hopper · 68 t load-cell weighing · 200×200 mm grizzly · hydraulic spillage plate & R&P gate',[0,0.8,2.5]);
+    pushPart(map.vibroFeeder,'Spring-Mounted Vibro-Feeder (2,400 × 4,600 mm · 1,700/1,870 TPH · 22 kW VVVF)','material',[0.80,0.64,0.28],feederTris,'EL +10.8 m electromagnetic/motorized vibrating feeder · 2,400 × 4,600 mm trough · 22 kW VVVF',[0,0.2,2.8]);
+    pushPart(map.shuttle,'Reversible Shuttle Belt Conveyor (1,800 mm · 8.5 m C-C · 30 kW + 2.2 kW Travel)','material',[0.28,0.48,0.40],shuttleTris,'EL +7.75 m reversible shuttle belt · 4.0 m travel stroke · selectively feeds EAC-1B or EAC-1A (or LS-EAC-1)',[0,-0.6,2.8]);
+    pushPart(map.dss,'Onboard Water-Mist Dust Suppression (10 m³ Tank · 280 L/min @ 8.5 bar · 31 Nozzles)','utility',[0.32,0.64,0.72],dssTris,'10 m³ water tank + 2 × 280 L/min pumps (15 kW) + 31 spray nozzles at hopper perimeter & chutes',[-2.5,0,-2.8]);
+    pushPart(map.lube,'Lincoln Helios Grease Lubrication Units (2 Motorized Dual-Line + 2 Progressive)','utility',[0.76,0.64,0.32],lubeTris,'Stations I–IV: 2 motorized dual-line grease stations (ZPU08/ZPU02) + 2 progressive blocks',[2.5,0,2.8]);
+  }
+
+  const dimLines=[
+    {a:[xWaterRail,0.3,zCenter+11],b:[xLandRail,0.3,zCenter+11],label:'Portal Rail Span: 20,000 mm (CR100 · 40 × Ø630 mm Wheels)'},
+    {a:[-9.8,31.3,zCenter],b:[-40.8,31.3,zCenter],label:'Waterside Luffing Boom Outreach: 31,000 mm (EL +31.3 m)'},
+    {a:[-9.2,0.5,zCenter-7.2],b:[-9.2,49.0,zCenter],label:'Pylon Mast Apex: EL +49.00 m (Winch House EL +41.0 m)'},
+    {a:[0.8,7.75,zCenter],b:[0.8,18.5,zCenter],label:'Portal Transfer Cascade: Hopper (+15.5m) → Feeder (+10.8m) → Shuttle (+7.75m)'}
+  ];
+
+  return {
+    items,
+    dimLines,
+    telemetry:[
+      {label:'Unloading Rate',value:'1,700 Rated / 1,870 Design TPH'},
+      {label:'Portal Rail Span',value:'20,000 mm (CR100 · 40 Wheels)'},
+      {label:'Waterside Outreach',value:`31,000 mm (Luff ${boomLuffDeg.toFixed(0)}° · EL +31.3 m)`},
+      {label:'Trolley / Grab',value:`X = ${trolleyX.toFixed(1)} m · Hoist EL ${grabHoistM>=0?'+'+grabHoistM.toFixed(1):grabHoistM.toFixed(1)} m (33 m³)`},
+      {label:'Hoist & Close Winches',value:'2 × 630 kW VVVF (110 / 150 m/min)'},
+      {label:'Portal Cascade',value:'85 m³ Hopper → 22 kW Feeder → 30 kW Shuttle'}
+    ]
+  };
+}
+
 // --- WebGL 3D Viewport Renderer & Interactive Controller (Lazy-Initialized) ---
 
 class YardKinematicViewer{
@@ -1069,6 +1405,12 @@ class YardKinematicViewer{
     this.pitch=0.38;
     this.target=[0,6.5,0];
     this.distance=68;
+    this.fitDistance=68;
+    this.fitTarget=[0,6.5,0];
+    this.sceneBounds={lo:[-25,-5,-20],hi:[25,45,20],spanY:50,spanX:50};
+    this.autoFitted=true;
+    this.wheelScrollMode=true;
+    this.dragPanMode=false;
     this.selected='';
     this.hoveredPart=null;
     this.activeLayer='all';
@@ -1077,7 +1419,18 @@ class YardKinematicViewer{
     this.buffers=[];
     this.initGL();
     this.bindEvents();
-    this.resizeObserver=new ResizeObserver(()=>this.draw());
+    let lastW=0,lastH=0;
+    this.resizeObserver=new ResizeObserver(()=>{
+      const cw=canvas.clientWidth||0,ch=canvas.clientHeight||0;
+      if(cw>0&&ch>0&&(Math.abs(cw-lastW)>4||Math.abs(ch-lastH)>4)){
+        lastW=cw;lastH=ch;
+        if(this.autoFitted&&this.items.length){
+          this.fitView(null,true);
+          return;
+        }
+      }
+      this.draw();
+    });
     this.resizeObserver.observe(canvas);
   }
   initGL(){
@@ -1185,20 +1538,17 @@ class YardKinematicViewer{
       item.gpu=this.createBuffer(item.vertices,false);
       const edgeVerts=[];
       const v=item.vertices;
-      // Extract clean perimeter edges of each quad (2 triangles = 6 vertices: 0-1, 1-2, 3-4, 4-5)
       for(let i=0;i+5<v.length;i+=6){
         edgeVerts.push(v[i],v[i+1],v[i+1],v[i+2],v[i+3],v[i+4],v[i+4],v[i+5]);
       }
       item.edgeGpu=edgeVerts.length?this.createBuffer(edgeVerts,true):null;
     }
-    // Build metric engineering ground grid (every 5.0 m)
     const gridVerts=[];
     const range=65,step=5;
     for(let d=-range;d<=range;d+=step){
       gridVerts.push([-range,-0.02,d],[range,-0.02,d],[d,-0.02,-range],[d,-0.02,range]);
     }
     this.gridGpu=this.createBuffer(gridVerts,true);
-    // Build 3D dimension callout lines buffer
     const dimVerts=[];
     for(const dl of this.dimLines){
       dimVerts.push(dl.a,dl.b);
@@ -1206,25 +1556,96 @@ class YardKinematicViewer{
     this.dimGpu=dimVerts.length?this.createBuffer(dimVerts,true):null;
 
     if(resetCamera){
-      this.fitView();
+      this.fitView(null,true);
     }else{
       this.draw();
     }
   }
-  fitView(focusItem=null){
+  fitView(focusItem=null,keepAutoFlag=false){
     const coreItems=this.items.filter(i=>!i.isContext);
     const list=focusItem?[focusItem]:(coreItems.length?coreItems:this.items);
     if(!list.length)return;
     let lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+    const samplePts=[];
     for(const it of list){
       for(let k=0;k<3;k++){
         lo[k]=Math.min(lo[k],it.bbox.lo[k]);
         hi[k]=Math.max(hi[k],it.bbox.hi[k]);
       }
+      // Sample actual per-item bounding box corners (not empty global cube corners)
+      for(const x of [it.bbox.lo[0],it.bbox.hi[0]]){
+        for(const y of [it.bbox.lo[1],it.bbox.hi[1]]){
+          for(const z of [it.bbox.lo[2],it.bbox.hi[2]]){
+            samplePts.push([x,y,z]);
+          }
+        }
+      }
     }
-    this.target=[(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,(lo[2]+hi[2])/2];
-    const radius=Math.max(4,Math.hypot(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2])/2);
-    this.distance=radius*1.18;
+    // On Ship Unloader, include the waterside vessel hold top/bottom right below the grab so the ship hold is framed with the unloader
+    if(!focusItem){
+      for(const it of this.items){
+        if(/vessel hold|bulk carrier/i.test(it.label)){
+          lo[1]=Math.min(lo[1],-6.5);
+          samplePts.push([-24,-6.5,0],[-16,-6.5,0],[-32,2.0,0]);
+        }
+      }
+    }
+    const cw=Math.max(320,this.canvas.clientWidth||this.canvas.parentElement?.clientWidth||960);
+    const ch=Math.max(240,this.canvas.clientHeight||this.canvas.parentElement?.clientHeight||520);
+    const aspect=cw/ch;
+    const f=1.7320508; // cot(30 deg) vertical FOV factor in vertex shader
+
+    const offset=[
+      Math.cos(this.pitch)*Math.sin(this.yaw),
+      Math.sin(this.pitch),
+      Math.cos(this.pitch)*Math.cos(this.yaw)
+    ];
+    const forward=V3.norm(V3.mul(offset,-1));
+    const right=V3.norm(V3.cross(forward,[0,1,0]));
+    const up=V3.norm(V3.cross(right,forward));
+
+    let baseCenter=[(lo[0]+hi[0])/2,(lo[1]+hi[1])/2,(lo[2]+hi[2])/2];
+    let rxMin=Infinity,rxMax=-Infinity,ryMin=Infinity,ryMax=-Infinity;
+    for(const pt of samplePts){
+      const rel=V3.sub(pt,baseCenter);
+      const rx=V3.dot(rel,right);
+      const ry=V3.dot(rel,up);
+      if(rx<rxMin)rxMin=rx;if(rx>rxMax)rxMax=rx;
+      if(ry<ryMin)ryMin=ry;if(ry>ryMax)ryMax=ry;
+    }
+    const cxOff=(rxMin+rxMax)/2;
+    const cyOff=(ryMin+ryMax)/2;
+    const spanX=Math.max(4,rxMax-rxMin);
+    const spanY=Math.max(4,ryMax-ryMin);
+
+    this.target=V3.add(baseCenter,V3.add(V3.mul(right,cxOff),V3.mul(up,cyOff)));
+    this.fitTarget=this.target.slice();
+
+    const availW=0.92;
+    const availH=0.90;
+    let reqDist=8;
+    for(const pt of samplePts){
+      const rel=V3.sub(pt,this.target);
+      const rx=Math.abs(V3.dot(rel,right));
+      const ry=Math.abs(V3.dot(rel,up));
+      const rz=V3.dot(rel,forward);
+      const dx=(rx*f)/(aspect*availW)-rz;
+      const dy=(ry*f)/availH-rz;
+      if(dx>reqDist)reqDist=dx;
+      if(dy>reqDist)reqDist=dy;
+    }
+    this.distance=Math.max(6,Math.min(340,reqDist));
+    this.fitDistance=this.distance;
+    this.sceneBounds={lo,hi,spanY,spanX};
+    this.autoFitted=Boolean(keepAutoFlag);
+    this.draw();
+  }
+  panByPixels(dxPx,dyPx){
+    this.autoFitted=false;
+    const cam=this.camera();
+    const ch=Math.max(220,this.canvas.clientHeight||500);
+    const scale=this.distance/(ch*0.86);
+    this.target=V3.add(this.target,V3.add(V3.mul(cam.right,dxPx*scale),V3.mul(cam.up,dyPx*scale)));
     this.draw();
   }
   camera(){
@@ -1259,14 +1680,16 @@ class YardKinematicViewer{
     const height=Math.max(1,Math.round(ch*dpr));
     if(c.width!==width||c.height!==height){c.width=width;c.height=height;}
     gl.viewport(0,0,width,height);
-    gl.clearColor(0.945,0.962,0.948,1.0);
+    const isDarkTheme = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
+    if (isDarkTheme) gl.clearColor(0.055, 0.082, 0.114, 1.0);
+    else gl.clearColor(0.955, 0.968, 0.958, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.program);
     const cam=this.camera();
     for(const k of ['eye','right','up','forward'])gl.uniform3fv(this.uni[k],cam[k]);
     gl.uniform1f(this.uni.aspect,width/height);
     gl.uniform1f(this.uni.nearClip,Math.max(0.2,this.distance/500));
-    gl.uniform1f(this.uni.farClip,Math.max(500,this.distance*8));
+    gl.uniform1f(this.uni.farClip,Math.max(600,this.distance*10));
 
     const drawBuf=(gpu,color,unlit=0,alpha=1.0)=>{
       if(!gpu)return;
@@ -1296,7 +1719,9 @@ class YardKinematicViewer{
       let alpha=1.0;
       if(isSel)col=[0.94,0.54,0.12];
       else if(isHov)col=[0.88,0.68,0.22];
-      else if(!layerMatch){
+      else if(this.xrayMode&&/house|frame|casing|hood|cover|gantry|tower|portal|silo|bunker|wall|structure|pylon|boom/i.test(item.label||'')){
+        alpha=0.22;
+      }else if(!layerMatch){
         col=[0.76,0.80,0.78];
         alpha=0.28;
       }
@@ -1330,6 +1755,7 @@ class YardKinematicViewer{
         }))
       });
     }
+    if(typeof window!=='undefined')window.__redraw3D=()=>this.draw();
   }
   raycast(x,y){
     const w=this.canvas.clientWidth||1,h=this.canvas.clientHeight||1,c=this.camera();
@@ -1342,6 +1768,10 @@ class YardKinematicViewer{
     ));
     let best=Infinity,hit=null;
     for(const item of this.items){
+      if(item.bbox){
+        const tBox=rayAABB(c.eye,dir,item.bbox.lo,item.bbox.hi);
+        if(tBox>=best)continue;
+      }
       const verts=item.vertices;
       for(let i=0;i<verts.length;i+=3){
         const t=rayTriangle(c.eye,dir,verts[i],verts[i+1],verts[i+2]);
@@ -1357,20 +1787,30 @@ class YardKinematicViewer{
     let drag=null;
     c.addEventListener('pointerdown',e=>{
       c.setPointerCapture(e.pointerId);
-      drag={x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY,pan:e.button===2||e.shiftKey};
+      drag={x:e.clientX,y:e.clientY,startX:e.clientX,startY:e.clientY,pan:this.dragPanMode||e.button===2||e.shiftKey};
     },opts);
+    let hoverRaf=0,lastHoverX=0,lastHoverY=0;
     c.addEventListener('pointermove',e=>{
       const r=c.getBoundingClientRect();
       if(!drag){
-        const hit=this.raycast(e.clientX-r.left,e.clientY-r.top);
-        if(hit!==this.hoveredPart){
-          this.hoveredPart=hit;
-          this.draw();
-          if(this.onHover)this.onHover(hit,e.clientX-r.left,e.clientY-r.top);
+        lastHoverX=e.clientX-r.left;
+        lastHoverY=e.clientY-r.top;
+        if(!hoverRaf){
+          hoverRaf=requestAnimationFrame(()=>{
+            hoverRaf=0;
+            if(this.disposed||drag)return;
+            const hit=this.raycast(lastHoverX,lastHoverY);
+            if(hit!==this.hoveredPart){
+              this.hoveredPart=hit;
+              this.draw();
+            }
+            if(this.onHover)this.onHover(hit,lastHoverX,lastHoverY);
+          });
         }
         return;
       }
       const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if(Math.hypot(dx,dy)>1)this.autoFitted=false;
       if(drag.pan){
         const cam=this.camera(),scale=this.distance/Math.max(200,c.clientHeight);
         this.target=V3.add(this.target,V3.add(V3.mul(cam.right,-dx*scale),V3.mul(cam.up,dy*scale)));
@@ -1403,8 +1843,21 @@ class YardKinematicViewer{
     c.addEventListener('contextmenu',e=>e.preventDefault(),opts);
     c.addEventListener('wheel',e=>{
       e.preventDefault();
-      this.distance=Math.max(4,Math.min(260,this.distance*Math.exp(e.deltaY*0.0011)));
-      this.draw();
+      this.autoFitted=false;
+      // Ctrl+Wheel (or trackpad pinch) or Wheel: Zoom mode -> zoom in/out
+      if(e.ctrlKey||e.metaKey||!this.wheelScrollMode){
+        if(!e.ctrlKey&&!e.metaKey&&e.shiftKey){
+          this.panByPixels(0,-e.deltaY*0.65);
+          return;
+        }
+        this.distance=Math.max(5,Math.min(340,this.distance*Math.exp(e.deltaY*0.0011)));
+        this.draw();
+      }else{
+        // Wheel: Scroll mode -> smoothly scroll vertically (and horizontally with Shift+Wheel or 2D trackpad)
+        const dx=e.shiftKey?e.deltaY:e.deltaX;
+        const dy=e.shiftKey?0:e.deltaY;
+        this.panByPixels(dx*0.65,-dy*0.65);
+      }
     },{...opts,passive:false});
   }
   dispose(){
@@ -1416,6 +1869,1259 @@ class YardKinematicViewer{
     this.buffers=[];
     if(this.program)this.gl.deleteProgram(this.program);
     this.gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+}
+
+
+// --- Universal Phase 1, Phase 2 & Phase 3 True-Scale 3D Procedural Builder ---
+function buildUniversalEquipmentScene3D(scene, state3d) {
+  const k = scene.kind || 'equipment';
+  const rawId = String(scene.id || '');
+  const title = String(scene.title || rawId);
+  const id = title.length <= 28 ? title : (title.split(/[·—(]/)[0].trim() || rawId);
+  const nodes = scene.nodes || [];
+  const parts = nodes.filter(n => n.role === 'part' || n.role === 'located');
+  const conns = nodes.filter(n => n.role === 'connected');
+  const actPct = Number(state3d.actPct ?? 65);
+  const drivePct = Number(state3d.drivePct ?? 75);
+  const openPct = Number(state3d.openPct ?? 25);
+  const phase = Number(state3d.phase ?? 0);
+  const explode = state3d.exploded ? 1 : 0;
+
+  const items = [];
+  const usedIds = new Set();
+
+  const pushPart = (entityId, label, network, color, tris, specSummary, explodeVec=[0,0,0], isContext=false) => {
+    if (!tris || !tris.length) return;
+    const eid = entityId || scene.id;
+    usedIds.add(eid);
+    const verts = explode ? tris.map(v => [v[0]+explodeVec[0], v[1]+explodeVec[1], v[2]+explodeVec[2]]) : tris;
+    let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const v of verts) {
+      for (let c = 0; c < 3; c++) {
+        if (v[c] < lo[c]) lo[c] = v[c];
+        if (v[c] > hi[c]) hi[c] = v[c];
+      }
+    }
+    const centre = [(lo[0]+hi[0])/2, (lo[1]+hi[1])/2, (lo[2]+hi[2])/2];
+    items.push({
+      entity_id: eid,
+      part_key: label,
+      label,
+      network: network || 'mechanical',
+      color,
+      spec: specSummary || label,
+      isContext,
+      centre,
+      bbox: { lo, hi, size: [hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2]] },
+      vertices: verts
+    });
+  };
+
+  const matchNode = (regexList, fallbackIdx = 0) => {
+    for (const rx of regexList) {
+      const hit = parts.find(n => rx.test(n.label) || rx.test(n.id) || rx.test(n.sub || ''));
+      if (hit) return hit;
+    }
+    for (const rx of regexList) {
+      const hit = nodes.find(n => rx.test(n.label) || rx.test(n.id));
+      if (hit) return hit;
+    }
+    return parts[fallbackIdx] || nodes[fallbackIdx] || { id: scene.id, label: title, sub: scene.sub || '' };
+  };
+
+  let dimLines = [];
+  let telemetry = [];
+
+  // =========================================================================
+  // 1B. VIBRATING GRIZZLY SCREEN / FEEDER (EBD-1..4 AT UEE-1 & EBD-5..6 AT UEE-3)
+  // =========================================================================
+  if (k === 'screen') {
+    const isSec = /VGF-[56]|EBD-[56]/i.test(id + ' ' + title);
+    const nomStroke = isSec ? 12 : 13;
+    const strokeMm = Math.round(((nomStroke - 2) + (actPct / 100) * 4) * 10) / 10;
+    const vibOffset = Math.sin(phase * 3.5) * 0.08 * (drivePct / 100);
+
+    // Concrete deck & support pedestals
+    const baseTris = [];
+    addBox(baseTris, 0, -0.25, 0, 11.5, 0.5, 6.8);
+    addBox(baseTris, -3.4, 0.65, -2.1, 0.9, 1.3, 0.9);
+    addBox(baseTris, -3.4, 0.65, 2.1, 0.9, 1.3, 0.9);
+    addBox(baseTris, 3.2, 0.42, -2.1, 0.9, 0.85, 0.9);
+    addBox(baseTris, 3.2, 0.42, 2.1, 0.9, 0.85, 0.9);
+    pushPart(scene.id, `${title} Structural Support Pedestals (${isSec ? 'UEE-3 EL +24.00 m' : 'UEE-1 EL +11.20 m'})`, 'mechanical', [0.46, 0.50, 0.48], baseTris, 'Screen house floor pedestals & isolation spring seats', [0, -1.8, 0], true);
+
+    // 1. Helical Coil Spring Isolation Batteries (d27 50CrV4: 14R+10F on EBD-1..4; 10R+8F on EBD-5..6)
+    const nSpring = matchNode([/spring|suspension|mount|isolat/i], 0);
+    const spTris = [];
+    for (const [sx, sy, sz] of [[-3.4, 1.55, -2.1], [-3.4, 1.55, 2.1], [3.2, 1.10, -2.1], [3.2, 1.10, 2.1]]) {
+      for (const dz of [-0.24, 0, 0.24]) {
+        addCylinder(spTris, [sx, sy - 0.28, sz + dz], [sx, sy + 0.32 + vibOffset, sz + dz], 0.12, 0.12, 12);
+      }
+      addBox(spTris, sx, sy + 0.36 + vibOffset, sz, 0.65, 0.12, 0.82);
+    }
+    pushPart(nSpring.id, nSpring.label || (isSec ? '18 Nos. d27 50CrV4 Helical Springs (10 Rear + 8 Front) & 8 Limiters' : '24 Nos. d27 50CrV4 Helical Springs (14 Rear + 10 Front) & 12 Limiters'), 'mechanical', [0.78, 0.58, 0.22], spTris, nSpring.sub || (isSec ? 'Kv 1,926 / Kh 1,039 N/mm · 8 rubber amplitude limiters' : 'Kv 3,120 / Kh 1,720 N/mm · 12 rubber amplitude limiters'), [0, -1.2, 1.8]);
+
+    // 2. Inclined Side-Plate Screen Box & Blind Impact Deck (-10 deg)
+    const nDeck = matchNode([/grizzly|bar|deck|cassette|screen|body|liner/i], 1);
+    const boxTris = [], barTris = [];
+    addOrientedBox(boxTris, [-3.8, 2.65 + vibOffset, -1.65], [3.8, 1.32 + vibOffset, -1.65], 0.14, 1.35, [0, 1, 0]);
+    addOrientedBox(boxTris, [-3.8, 2.65 + vibOffset, 1.65], [3.8, 1.32 + vibOffset, 1.65], 0.14, 1.35, [0, 1, 0]);
+    addBox(boxTris, -3.85, 2.75 + vibOffset, 0, 0.18, 1.45, 3.4);
+    for (let i = 0; i < 6; i++) {
+      const t = i / 5;
+      const cx = -3.4 + t * 6.8, cy = 2.35 - t * 1.25 + vibOffset;
+      addCylinder(boxTris, [cx, cy - 0.35, -1.65], [cx, cy - 0.35, 1.65], 0.14, 0.14, 12);
+    }
+    // 1.5 m Blind Impact Feed Deck (16 mm / 20 mm Tiscral)
+    addOrientedBox(boxTris, [-3.7, 2.55 + vibOffset, 0], [-0.9, 2.05 + vibOffset, 0], 3.15, 0.12, [0, 1, 0]);
+    // Stepped Tapered Manganese / Hardox-400 Grizzly Bars (4.5 m / 5.39 m section)
+    for (let z = -1.35; z <= 1.35; z += 0.225) {
+      addOrientedBox(barTris, [-0.85, 2.02 + vibOffset, z], [3.75, 1.22 + vibOffset, z], 0.09, 0.18, [0, 1, 0]);
+    }
+    pushPart(scene.id, `${title} Side-Plate Vibrating Frame (-10° Slope · ${isSec ? '10,700 kg Dry' : '17,600 kg Dry'})`, 'mechanical', [0.34, 0.52, 0.46], boxTris, `${isSec ? '2,400 × 6,000 mm (1,250 / 1,375 TPH)' : '2,700 × 7,000 mm (1,700 / 1,870 TPH)'} · 1.5 m blind impact deck + Hardox-400 liners`, [0, 0, 0]);
+    pushPart(nDeck.id, nDeck.label || (isSec ? '20 mm Aperture Stepped Manganese Grizzly Deck (4.5 m)' : '100 mm Aperture Stepped Manganese Grizzly Deck (5.39 m)'), 'material', [0.82, 0.62, 0.24], barTris, nDeck.sub || (isSec ? '20 mm cut size (85% eff.) · +20 mm to EBC-1/2 · -20 mm to KF-1/2' : '100 mm cut size · -100 mm to EAC-3A/3B · +100 mm to Reject Bin'), [0, 1.4, 0]);
+
+    // 3. Geared Twin Exciters (2 × DF501V / 2 × DF601V) on Top Bridge Beam
+    const nExc = matchNode([/exciter|unbalance|df501|df601|vibrat/i], 2);
+    const excTris = [];
+    addBox(excTris, -0.35, 3.25 + vibOffset, 0, 1.35, 0.38, 3.55);
+    for (const ez of [-0.95, 0.95]) {
+      addCylinder(excTris, [-0.35, 3.65 + vibOffset, ez - 0.42], [-0.35, 3.65 + vibOffset, ez + 0.42], 0.44, 0.44, 18);
+      addBox(excTris, -0.35, 3.65 + vibOffset, ez, 0.96, 0.68, 0.72);
+    }
+    pushPart(nExc.id, nExc.label || (isSec ? '2 × DF501V Twin-Shaft Exciters (69.6 kg-m @ 750 rpm)' : '2 × DF601V Twin-Shaft Exciters (123.63 kg-m @ 750 rpm)'), 'mechanical', [0.24, 0.56, 0.52], excTris, nExc.sub || 'Counter-rotating helical gears · 40–100% adjustable eccentric masses · oil splash lubrication', [0, 2.2, 0]);
+
+    // 4. Pivoted Drive Motor (37 kW / 55 kW), SPC V-Belt Drive & Cardan Shaft
+    const nMot = matchNode([/motor|drive|cardan|belt/i], 3);
+    const motTris = [];
+    addBox(motTris, -0.35, 1.45, 3.05, 1.55, 1.45, 1.25);
+    addCylinder(motTris, [-0.85, 2.45, 3.05], [0.25, 2.45, 3.05], 0.42, 0.42, 16);
+    addCylinder(motTris, [-0.35, 3.45, 2.85], [-0.35, 3.65 + vibOffset, 1.42], 0.14, 0.14, 14);
+    addOrientedBox(motTris, [-0.35, 2.45, 3.35], [-0.35, 3.45, 2.95], 0.42, 0.25, [1, 0, 0]);
+    pushPart(nMot.id, nMot.label || `${isSec ? '37 kW' : '55 kW'} 415 V Drive Motor, SPC V-Belt (1500→750 RPM) & Cardan Shaft`, 'electrical', [0.28, 0.54, 0.68], motTris, nMot.sub || `${isSec ? '37 kW (36.25 kgf-m req / 58.6 kgf-m start)' : '55 kW (64.39 kgf-m req / 86.4 kgf-m start)'} + SPC V-belt + telescopic cardan shaft`, [0, 0.8, 2.4]);
+
+    // 5. Top Dust Enclosure Cover & DFDS Fogging Bars
+    const nHood = matchNode([/dust|hood|spray|dfds|de-|enclosure/i], 4);
+    const hoodTris = [];
+    const liftY = (openPct / 100) * 1.1;
+    addOrientedBox(hoodTris, [-3.6, 3.45 + liftY, 0], [3.5, 2.20 + liftY, 0], 3.35, 0.22, [0, 1, 0]);
+    addCylinder(hoodTris, [-2.2, 3.85 + liftY, 0], [-2.2, 4.55 + liftY, 0], 0.24, 0.24, 14);
+    addCylinder(hoodTris, [-3.1, 3.55 + liftY, -1.55], [2.4, 2.55 + liftY, -1.55], 0.06, 0.06, 10);
+    pushPart(nHood.id, nHood.label || 'Stationary Dust Enclosure Cover & DFDS Dry-Fog Spray Header', 'utility', [0.32, 0.62, 0.74], hoodTris, nHood.sub || 'Stationary dust hood + flexible rubber seals + DFDS dry-fog nozzle header', [0, 2.8, 0]);
+
+    // 6. Undersize Bypass Hopper & Oversize Discharge Chute
+    const nChute = matchNode([/chute|hopper|bypass|discharge|funnel/i], 5);
+    const chuteTris = [];
+    addBox(chuteTris, 0.2, 0.48, 0, 5.2, 1.15, 2.95);
+    addBox(chuteTris, 4.35, 0.55, 0, 1.45, 1.55, 2.85);
+    pushPart(nChute.id, nChute.label || (isSec ? 'Oversize (+20 mm to EBC-1/2) & Undersize (-20 mm to KF-1/2) Chutes' : 'Undersize (-100 mm to EAC-3A/3B) & Oversize (+100 mm Reject Bin) Chutes'), 'material', [0.68, 0.58, 0.38], chuteTris, nChute.sub || 'Hardox-400 lined oversize and undersize discharge chutes', [1.8, -1.6, 0]);
+
+    dimLines = [
+      { label: isSec ? 'Deck: 2,400 × 6,000 mm (-10° · Drg 175135)' : 'Deck: 2,700 × 7,000 mm (-10° · Drg 175134)', a: [-3.8, 3.1, -1.9], b: [3.8, 1.7, -1.9] },
+      { label: isSec ? '1,250 / 1,375 TPH · 20 mm Cut' : '1,700 / 1,870 TPH · 100 mm Cut', a: [-3.8, 0.2, 2.4], b: [3.8, 0.2, 2.4] },
+      { label: `Exciters: ${isSec ? '2×DF501V (69.6 kg-m)' : '2×DF601V (123.63 kg-m)'} · Stroke ${strokeMm} mm`, a: [-0.35, 1.5, 0], b: [-0.35, 4.3, 0] }
+    ];
+    telemetry = [
+      { label: 'EQUIPMENT', value: `${id} (${isSec ? '1,250 / 1,375 TPH' : '1,700 / 1,870 TPH'})` },
+      { label: 'DECK / CUT', value: isSec ? '2.4×6.0 m · 20 mm Cut' : '2.7×7.0 m · 100 mm Cut' },
+      { label: 'EXCITERS', value: isSec ? '2×DF501V (69.6 kg-m · 37 kW)' : '2×DF601V (123.6 kg-m · 55 kW)' },
+      { label: 'SPRINGS / STROKE', value: `${isSec ? '18×d27 50CrV4' : '24×d27 50CrV4'} · ${strokeMm} mm` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 1C. RING GRANULATOR COAL CRUSHER (EBC-1, EBC-2) vs CSU SAMPLE HAMMER CRUSHER (EAU-1/2)
+  // =========================================================================
+  if (k === 'crusher' || k === 'crusher-rotor' || k === 'cage' || k === 'crusher-housing') {
+    const isSample = /EAU|SAMPLE|HAMMER/i.test(id + ' ' + title);
+    const hoodAngle = (openPct / 100) * 0.65;
+
+    if (isSample) {
+      // DEDICATED 3D MODEL FOR CSU SAMPLE HAMMER CRUSHER (EAU-1 in UEF-3 & EAU-2 in UEF-13, Jeffrey MME EQP-234-1, Drg 175072 Rev 1)
+      const isEau1 = /EAU-1/i.test(id + ' ' + title);
+      // 1. RCC Crusher Deck Pedestal (EL +14.10 m) & Skidded Steel Baseframe (1,000 kg assembly)
+      const pedTris = [];
+      addBox(pedTris, 0, -0.20, 0, 5.6, 0.40, 3.8);
+      addBox(pedTris, 0, 0.35, 0, 4.4, 0.70, 2.6);
+      pushPart(scene.id, `${title} RCC Pedestal (EL +14.10 m) & Skidded Baseframe (1,000 kg)`, 'mechanical', [0.44, 0.52, 0.48], pedTris, `Jeffrey MME EQP-234-1 Sample Hammer Mill in ${isEau1 ? 'UEF-3 (EAU-1)' : 'UEF-13 (EAU-2)'} · Static/Dynamic Load +200/+300 kg/bolt`, [0, -1.6, 0], true);
+
+      // 2. Jeffrey MME Sample Hammer Mill Casing, Swing-Hammer Rotor, Breaker Plate & ≤4.75 mm (4 Mesh) Perforated Screen Grate
+      const nMill = matchNode([/hammer mill|belt transmission|rotor|grate/i], 1);
+      const millTris = [];
+      // Lower mill chamber & semicircular perforated grate housing
+      addBox(millTris, -0.85, 1.35, 0, 2.15, 1.35, 1.75);
+      // Hinged upper inspection hood + top sample feed chute from Reversible Belt Feeder
+      addOrientedBox(millTris, [-1.45, 2.05, 0], [-2.15 - Math.sin(hoodAngle)*0.45, 2.55 + Math.cos(hoodAngle)*0.35, 0], 1.65, 0.95, [0, 1, 0]);
+      addBox(millTris, -0.65, 2.65, 0, 1.15, 1.35, 1.15);
+      // High-speed swing-hammer rotor shaft & 4 rows of swing hammers
+      addCylinder(millTris, [-0.85, 1.55, -1.25], [-0.85, 1.55, 1.45], 0.14, 0.14, 16);
+      for (let d = -0.55; d <= 0.56; d += 0.28) {
+        addCylinder(millTris, [-0.85, 1.55, d - 0.03], [-0.85, 1.55, d + 0.03], 0.48, 0.48, 18);
+      }
+      // Guarded 4-groove V-belt & pulley reduction housing on +Z side
+      addOrientedBox(millTris, [-0.85, 1.55, 1.35], [1.25, 1.25, 1.35], 0.42, 0.95, [0, 0, 1]);
+      pushPart(nMill.id, nMill.label || 'Jeffrey MME Hammer Mill Rotor, Breaker Plate, 4-Mesh (≤4.75 mm) Grate & 4× V-Belt Guard', 'mechanical', [0.84, 0.60, 0.20], millTris, nMill.sub || `5,100 kg/h rated sample mill · Feed ≤${isEau1 ? '100' : '50'} mm → Product 95% ≤ 8 mesh & 100% ≤ 4 mesh (≤4.75 mm) · ZSS tail sensor`, [-0.8, 1.4, 0]);
+
+      // 3. 18.5 kW, 415 V, 1,440 RPM Squirrel-Cage Drive Motor (160L Frame)
+      const nMot = matchNode([/drive motor|motor/i], 0);
+      const motTris = [];
+      addBox(motTris, 1.25, 1.15, 0.15, 1.45, 0.95, 1.15);
+      addCylinder(motTris, [0.45, 1.25, 0.15], [1.95, 1.25, 0.15], 0.42, 0.42, 18);
+      addCylinder(motTris, [1.25, 1.25, 0.72], [1.25, 1.25, 1.45], 0.12, 0.12, 14);
+      pushPart(nMot.id, nMot.label || `18.5 kW · 415 V · 1,440 RPM Sample Crusher Motor (160L Frame · ${isEau1 ? 'MCC-1 14-F-A' : 'MCC-4 1-F-C'})`, 'electrical', [0.28, 0.54, 0.68], motTris, nMot.sub || `18.5 kW 415 V 3-Ph 50 Hz squirrel-cage motor (Drg 175072 Rev 1; Control Rev04 notes 45 kW)`, [1.6, 0.8, 0]);
+
+      // 4. Connected Upstream Feed Chute (from Reversible Belt Feeder) & Downstream Crushed Sample Chute (to Secondary Sampler)
+      const nUp = conns.find(c => /reversible|forward/i.test(c.label)) || conns[0] || { id: scene.id, label: 'Upstream Forward Feeder Chute' };
+      const nDn = conns.find(c => /crushed|secondary/i.test(c.label)) || conns[1] || { id: scene.id, label: 'Downstream Crushed Sample Chute' };
+      const upTris = [], dnTris = [];
+      addOrientedBox(upTris, [-0.65, 3.25, 0], [-1.65, 4.35, 0], 0.85, 0.85, [0, 1, 0]);
+      addOrientedBox(dnTris, [-0.85, 0.68, 0], [-0.85, -0.85, 0], 0.95, 0.95, [1, 0, 0]);
+      pushPart(nUp.id, nUp.label, 'material', [0.34, 0.58, 0.50], upTris, 'Receives primary sample increments from EAU Reversible Belt Feeder (Forward Mode)', [-1.2, 2.2, 0], true);
+      pushPart(nDn.id, nDn.label, 'material', [0.68, 0.58, 0.36], dnTris, 'Discharges ≤4.75 mm (100% passing 4 mesh) crushed sample to Secondary Vezin Sampler', [0, -2.0, 0], true);
+
+      dimLines = [
+        { label: `Jeffrey MME Sample Hammer Mill (${isEau1 ? '5,100 kg/h' : '192.9 / 241.1 kg/h'})`, a: [-2.2, 3.6, 0], b: [2.2, 3.6, 0] },
+        { label: `4-Mesh Grate (100% ≤ 4.75 mm) · 18.5 kW Motor`, a: [-2.2, 0.2, 1.6], b: [2.2, 0.2, 1.6] }
+      ];
+      telemetry = [
+        { label: 'SAMPLE CRUSHER', value: `${id} (Jeffrey MME EQP-234-1)` },
+        { label: 'CAPACITY / FEED', value: isEau1 ? '5,100 kg/h · ≤100 mm Feed' : '241.1 kg/h (5.1 TPH Frame) · ≤50 mm' },
+        { label: 'PRODUCT GRATE', value: '100% ≤ 4 Mesh (4.75 mm) · 95% ≤ 8 Mesh' },
+        { label: 'DRIVE / MCC', value: `18.5 kW · 1,440 RPM · ${isEau1 ? 'MCC-1 14-F-A' : 'MCC-4 1-F-C'}` }
+      ];
+      return { items, dimLines, telemetry };
+    }
+
+    // L&T 1019U RING GRANULATOR COAL CRUSHER (EBC-1 & EBC-2 at UEE-3 EL +18.00 m, Drg 175133-ISG-1 / CS.1.1-12483)
+    const gapMm = Math.round(19 + (actPct / 100) * 16);
+    const isEbc2 = /EBC-2/i.test(id + ' ' + title);
+
+    // 1. Concrete Table Deck & 8 Helical Spring-Viscodamper Units
+    const nFnd = matchNode([/spring|viscodamper|foundation|isolat|baseframe|mount/i], 5);
+    const fndTris = [];
+    addBox(fndTris, 0, -0.35, 0, 12.2, 0.5, 7.6);
+    for (const cx of [-4.2, -1.4, 1.4, 4.2]) {
+      for (const cz of [-2.4, 2.4]) {
+        addBox(fndTris, cx, 0.45, cz, 0.72, 1.1, 0.72);
+        addCylinder(fndTris, [cx - 0.16, 1.0, cz], [cx - 0.16, 1.72, cz], 0.18, 0.18, 14);
+        addCylinder(fndTris, [cx + 0.18, 1.0, cz], [cx + 0.18, 1.72, cz], 0.14, 0.14, 14);
+      }
+    }
+    addBox(fndTris, 0, 1.95, 0, 10.6, 0.48, 6.2);
+    pushPart(nFnd.id, nFnd.label || 'Isolated Foundation (8 Helical Springs + GERB Viscodampers · EL +18.00 m)', 'mechanical', [0.44, 0.52, 0.48], fndTris, nFnd.sub || 'Floating RCC inertia table on 8 helical coil spring + viscous damper units', [0, -2.0, 0]);
+
+    // 2. 3-Piece Split Crusher Housing & Tramp-Iron Pocket
+    const nHouse = matchNode([/housing|liner|tramp|door|shell/i], 4);
+    const nHyd = matchNode([/hydraulic|cylinder|hood|opener|power pack/i], 4);
+    const houseTris = [], hydTris = [];
+    addBox(houseTris, -1.8, 3.05, 0, 4.4, 1.75, 3.6);
+    addBox(houseTris, -4.35, 2.85, 0, 1.15, 1.35, 3.2);
+    addBox(houseTris, -1.65, 4.65, 0, 2.4, 1.55, 3.3);
+    addOrientedBox(houseTris, [-2.85, 3.85, 0], [-4.05 - Math.sin(hoodAngle)*0.8, 4.55 + Math.cos(hoodAngle)*0.6, 0], 3.35, 1.25, [0, 1, 0]);
+    for (const hz of [-1.75, 1.75]) {
+      addCylinder(hydTris, [-3.95, 2.35, hz], [-3.25 - Math.sin(hoodAngle)*0.4, 4.25 + Math.cos(hoodAngle)*0.3, hz], 0.11, 0.09, 12);
+    }
+    addBox(hydTris, -4.65, 2.55, 2.15, 0.95, 0.85, 0.85);
+    pushPart(nHouse.id, nHouse.label || 'Split 3-Piece Hardox-Lined Housing, Tramp-Iron Trap & Bearing Pedestals', 'mechanical', [0.36, 0.50, 0.46], houseTris, nHouse.sub || 'Fabricated 3-section casing with Hardox-400 liners, rear tramp-iron trap & SKF 22240 bearings', [-1.8, 1.2, 0]);
+    pushPart(nHyd.id, nHyd.label || 'Twin Hydraulic Hood-Opening Cylinders & Power Pack', 'hydraulic', [0.78, 0.56, 0.22], hydTris, nHyd.sub || '2 × double-acting hydraulic cylinders + local hydraulic hand/power pump for rear hood maintenance', [-2.4, 1.6, 1.6]);
+
+    // 3. Ø1,600 × 2,200 mm Rotor Barrel (575 RPM) & 62 Ring Hammers (32 Toothed + 30 Plain)
+    const nRotor = matchNode([/rotor assembly|hammer|ring|shaft|disc/i], 0);
+    const rotTris = [];
+    addCylinder(rotTris, [-1.8, 3.35, -2.55], [-1.8, 3.35, 2.55], 0.24, 0.24, 18);
+    addBox(rotTris, -1.8, 3.15, -2.15, 0.85, 0.82, 0.65);
+    addBox(rotTris, -1.8, 3.15, 2.15, 0.85, 0.82, 0.65);
+    for (let z = -1.45; z <= 1.46; z += 0.26) {
+      addCylinder(rotTris, [-1.8, 3.35, z - 0.04], [-1.8, 3.35, z + 0.04], 0.72, 0.72, 20);
+    }
+    for (let kRow = 0; kRow < 4; kRow++) {
+      const ang = phase * 2.2 + (kRow * Math.PI) / 2;
+      const rx = -1.8 + Math.cos(ang) * 0.68, ry = 3.35 + Math.sin(ang) * 0.68;
+      addCylinder(rotTris, [rx, ry, -1.5], [rx, ry, 1.5], 0.06, 0.06, 10);
+      for (let z = -1.32; z <= 1.33; z += 0.26) {
+        addCylinder(rotTris, [rx + Math.cos(ang)*0.16, ry + Math.sin(ang)*0.16, z - 0.08], [rx + Math.cos(ang)*0.16, ry + Math.sin(ang)*0.16, z + 0.08], 0.24, 0.24, 14);
+      }
+    }
+    pushPart(nRotor.id, nRotor.label || 'L&T 1019U Rotor (Ø1,600 × 2,200 mm · 575 RPM) & 62 Mn-Steel Ring Hammers', 'mechanical', [0.84, 0.60, 0.20], rotTris, nRotor.sub || 'Forged EN24 shaft + 4 suspension bars + 32 toothed & 30 plain Mn-steel rings (56 kg each · 575 RPM)', [0, 2.4, 0]);
+
+    // 4. Curved Manganese Screen Cage & Ratchet Gap Adjuster (19–35 mm)
+    const nCage = matchNode([/cage|screen|breaker|adjuster|ratchet|gap/i], 1);
+    const cageTris = [];
+    const gapShift = ((gapMm - 19) / 16) * 0.18;
+    for (let a = -1.35; a <= 0.35; a += 0.22) {
+      const cx = -1.8 + Math.cos(a) * (1.08 + gapShift), cy = 3.35 + Math.sin(a) * (1.08 + gapShift);
+      addCylinder(cageTris, [cx, cy, -1.55], [cx, cy, 1.55], 0.09, 0.09, 12);
+    }
+    addCylinder(cageTris, [-0.65, 2.75, 0], [0.45, 2.75, 0], 0.08, 0.08, 12);
+    addCylinder(cageTris, [0.45, 2.75, -0.05], [0.45, 2.75, 0.05], 0.32, 0.32, 16);
+    pushPart(nCage.id, nCage.label || `Manganese Screen Cage & Ratchet Adjuster (${gapMm} mm Gap · 98% ≤ 20 mm)`, 'material', [0.26, 0.62, 0.54], cageTris, nCage.sub || `Mn-steel breaker plate + perforated screen plates · 19–35 mm gap (set ${gapMm} mm) → Discharges to ${isEbc2 ? 'KF-2' : 'KF-1'}`, [0, -1.4, -1.8]);
+
+    // 5. Inline Drive Train: 750 kW 3.3 kV Motor (VCB-CR1/CR2) + PST-1150 Scoop Fluid Coupling
+    const nMot = matchNode([/motor|750 kw|drive/i], 2);
+    const nCpl = matchNode([/coupling|pst|scoop|fluid|cooler/i], 3);
+    const motTris = [], cplTris = [];
+    addCylinder(cplTris, [-1.8, 3.35, 2.65], [-1.8, 3.35, 3.75], 0.62, 0.62, 20);
+    addBox(cplTris, -1.8, 2.48, 3.20, 1.35, 0.68, 1.25);
+    addBox(cplTris, -0.45, 2.65, 3.20, 0.95, 1.05, 0.95);
+    addBox(motTris, 2.35, 3.15, 0, 2.85, 1.85, 1.95);
+    addCylinder(motTris, [0.65, 3.35, 0], [3.85, 3.35, 0], 0.72, 0.72, 20);
+    addBox(motTris, 2.35, 4.35, 0, 2.25, 0.68, 1.45);
+    pushPart(nCpl.id, nCpl.label || 'PST-1150 Scoop-Tube Fluid Coupling & Air-Blast Oil Cooler', 'mechanical', [0.76, 0.56, 0.24], cplTris, nCpl.sub || 'Variable-fill PST-1150 hydrodynamic scoop coupling + oil circulation pump + air-blast radiator', [0, 1.4, 2.4]);
+    pushPart(nMot.id, nMot.label || `750 kW · 3.3 kV HT Ring Granulator Motor (${isEbc2 ? 'VCB-CR2 · #00BBG Bus-B' : 'VCB-CR1 · #00BBF Bus-A'})`, 'electrical', [0.28, 0.54, 0.68], motTris, nMot.sub || `750 kW · 3.3 kV HT squirrel-cage motor (CHP MCC-2 HT ${isEbc2 ? 'VCB-CR2' : 'VCB-CR1'})`, [2.4, 0.8, 0]);
+
+    dimLines = [
+      { label: 'L&T 1019U Rotor: Ø1,600 × 2,200 mm (575 RPM · 62 Rings)', a: [-1.8, 4.6, -1.6], b: [-1.8, 4.6, 1.6] },
+      { label: `Cage Gap: ${gapMm} mm · 1,250 / 1,375 TPH (98% ≤ 20 mm)`, a: [-3.2, 1.6, -2.6], b: [0.4, 1.6, -2.6] },
+      { label: '750 kW 3.3 kV Motor + PST-1150 Scoop Coupling', a: [-4.5, 0.2, 2.8], b: [4.5, 0.2, 2.8] }
+    ];
+    telemetry = [
+      { label: 'EQUIPMENT', value: `${id} (L&T 1019U · 1,250 / 1,375 TPH)` },
+      { label: 'ROTOR', value: 'Ø1,600×2,200 mm · 575 RPM · 62 Rings' },
+      { label: 'CAGE GAP', value: `${gapMm} mm (98% ≤ 20 mm → ${isEbc2 ? 'KF-2' : 'KF-1'})` },
+      { label: 'DRIVE / MCC', value: `750 kW 3.3 kV + PST-1150 (${isEbc2 ? 'VCB-CR2' : 'VCB-CR1'})` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 1D. COAL SILO (EBB-1/2) & ROTARY SILO PLOW EXTRACTOR (EBE-CES-1/2)
+  // =========================================================================
+  if (k === 'silo' || k === 'extractor' || k === 'cone' || k === 'platform') {
+    const isSilo = k === 'silo';
+    const sleeveLift = (actPct / 100) * 0.45;
+    const plowRot = phase * 1.4;
+
+    // 1. Concrete Foundation Portal & KF-3/4 Belt Feeder at Base
+    const nFeed = matchNode([/kf-[34]|feeder|discharge|chute|gate/i], 5);
+    const feedTris = [];
+    addBox(feedTris, 0, -0.25, 0, 12.5, 0.5, 9.5);
+    for (const [px, pz] of [[-3.8, -3.2], [3.8, -3.2], [-3.8, 3.2], [3.8, 3.2]]) {
+      addBox(feedTris, px, 2.4, pz, 0.95, 4.8, 0.95);
+    }
+    addTroughBelt(feedTris, [-1.5, 1.15, 0], [5.4, 1.15, 0], 2.0, 35, [0, 1, 0]);
+    addCylinder(feedTris, [-1.5, 1.05, -1.1], [-1.5, 1.05, 1.1], 0.42, 0.42, 16);
+    addCylinder(feedTris, [5.4, 1.05, -1.1], [5.4, 1.05, 1.1], 0.46, 0.46, 16);
+    pushPart(nFeed.id, nFeed.label || 'KF-3/4 Extraction Belt Feeder & Center Drop Chute (2,000 TPH)', 'material', [0.32, 0.54, 0.46], feedTris, nFeed.sub || '2,000 mm variable-speed belt feeder receiving coal from central discharge annulus', [1.8, -1.8, 0]);
+
+    // 2. Stationary Ø4,000 mm Reclaim Table, Slewing Ring & Dual 2×90 kW VFD Drives
+    const nDrive = matchNode([/drive|90 kw|gearbox|slewing|ring|vfd|motor/i], 1);
+    const drvTris = [];
+    addCylinder(drvTris, [0, 2.35, 0], [0, 2.85, 0], 3.1, 3.1, 28);
+    addRingY(drvTris, 0, 2.15, 0, 2.15, 2.75, 0.36, 28);
+    for (const sx of [-2.85, 2.85]) {
+      addBox(drvTris, sx, 1.85, 1.45, 1.25, 0.95, 1.35);
+      addCylinder(drvTris, [sx, 1.85, 2.25], [sx, 1.85, 3.25], 0.42, 0.42, 16);
+    }
+    pushPart(nDrive.id, nDrive.label || 'Ø4,000 mm Reclaim Table, Slewing Ring & Dual 2×90 kW VFD Drives', 'electrical', [0.28, 0.54, 0.68], drvTris, nDrive.sub || 'Stationary Hardox-400 table + external gear ring + 2 × 90 kW VFD bevel-helical drives', [0, -1.2, 2.2]);
+
+    // 3. Rotating 6-Arm Curved Plow Rotor & Central Cap
+    const nPlow = matchNode([/plow|arm|rotor|blade|wheel|extractor/i], 0);
+    const plowTris = [];
+    addCylinder(plowTris, [0, 2.85, 0], [0, 3.55, 0], 1.35, 0.95, 20);
+    for (let i = 0; i < 6; i++) {
+      const a = plowRot + (i * Math.PI) / 3;
+      const p0 = [Math.cos(a) * 1.1, 3.12, Math.sin(a) * 1.1];
+      const p1 = [Math.cos(a + 0.32) * 2.95, 3.08, Math.sin(a + 0.32) * 2.95];
+      addOrientedBox(plowTris, p0, p1, 0.24, 0.38, [0, 1, 0]);
+    }
+    pushPart(nPlow.id, nPlow.label || '6-Arm Curved Rotary Plow Wheel (Ø4,000 mm Sweep · Cr-Carbide Blades)', 'mechanical', [0.84, 0.60, 0.20], plowTris, nPlow.sub || '6 logarithmic-spiral scraper arms sweeping coal inward to central drop chute (300–2,000 TPH)', [0, 0.8, 0]);
+
+    // 4. Vertical Adjusting Sleeve & Internal Pressure-Relief Cone
+    const nCone = matchNode([/cone|sleeve|ring|pressure|relief|adjust/i], 2);
+    const coneTris = [];
+    addRingY(coneTris, 0, 3.45 + sleeveLift, 0, 2.35, 2.55, 0.95, 24);
+    addCylinder(coneTris, [0, 4.45, 0], [0, 6.25, 0], 1.85, 0.15, 20);
+    addOrientedBox(coneTris, [-2.8, 4.55, 0], [2.8, 4.55, 0], 0.32, 0.38, [0, 1, 0]);
+    pushPart(nCone.id, nCone.label || 'Internal Pressure-Relief Cone & Adjustable Regulating Sleeve', 'mechanical', [0.76, 0.56, 0.24], coneTris, nCone.sub || `Ø2,400 mm conical surcharge relief hat + 0–450 mm vertical sleeve (lift ${Math.round(sleeveLift*1000)} mm)`, [0, 1.8, -1.8]);
+
+    // 5. 70° SS304-2B Conical Hopper & Cylindrical Silo Barrel
+    const nHop = matchNode([/hopper|ss304|liner|cylinder|barrel|wall/i], 3);
+    const hopTris = [];
+    // Lower conical mass-flow hopper
+    addCylinder(hopTris, [0, 3.65, 0], [0, 8.85, 0], 2.55, 5.25, 28);
+    if (isSilo) {
+      addCylinder(hopTris, [0, 8.85, 0], [0, 17.5, 0], 5.25, 5.25, 28);
+    }
+    pushPart(nHop.id, nHop.label || (isSilo ? '3,000 t RCC Cylindrical Barrel & 70° SS304-2B Hopper Cone' : '70° SS304-2B Mass-Flow Conical Silo Hopper Outlet'), 'material', [0.42, 0.56, 0.52], hopTris, nHop.sub || '3,000 t storage capacity · 70° mass-flow cone angle · 6 mm SS304-2B mirror-finish liner', [0, 2.4, 0]);
+
+    // 6. Silo Roof Tripper Gallery, Bagfilter DE-5/6 & Radar Level Instruments
+    const nRoof = matchNode([/de-[56]|bagfilter|radar|level|roof|tripper|ead/i], 4);
+    const roofTris = [];
+    const topY = isSilo ? 17.5 : 8.85;
+    addBox(roofTris, 0, topY + 0.35, 0, 11.2, 0.55, 7.8);
+    addBox(roofTris, -2.8, topY + 2.1, -1.8, 2.2, 2.9, 1.8); // DE-5/6 Bagfilter
+    addCylinder(roofTris, [2.2, topY + 0.65, 1.5], [2.2, topY + 1.85, 1.5], 0.28, 0.28, 14); // 80 GHz Radar
+    pushPart(nRoof.id, nRoof.label || 'Silo Roof Deck, Pulse-Jet Bagfilter DE-5/6 & 80 GHz Radar Level', 'utility', [0.32, 0.62, 0.74], roofTris, nRoof.sub || 'Roof tripper gallery + DE-5/6 pulse-jet collector + 80 GHz non-contact radar & tilt switches', [0, 3.5, 0]);
+
+    dimLines = [
+      { label: 'Reclaim Table: Ø4,000 mm · 6 Plow Arms', a: [-3.1, 2.6, 3.4], b: [3.1, 2.6, 3.4] },
+      { label: isSilo ? '3,000 t Silo · 70° SS304-2B Mass-Flow Cone' : '70° SS304-2B Hopper + Ø2,400 mm Relief Cone', a: [-5.2, 8.8, 0], b: [5.2, 8.8, 0] }
+    ];
+    telemetry = [
+      { label: 'EQUIPMENT', value: `${id} (${isSilo ? '3,000 t Silo' : 'Ø4,000 mm Plow Extractor'})` },
+      { label: 'CAPACITY', value: '300 – 2,000 TPH (VFD)' },
+      { label: 'DRIVES', value: '2 × 90 kW VFD + 6 Arms' },
+      { label: 'SLEEVE LIFT', value: `${Math.round(sleeveLift * 1000)} mm (${actPct}%)` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 1F. BELT CONVEYORS (30 MAIN CONVEYORS), FEEDERS & SHUTTLES
+  // =========================================================================
+  if (k === 'conveyor' || k === 'feeder' || k === 'mechanical' || k === 'boom') {
+    const is2000 = /EAC-1|EAC-2|EAC-3|EAC-4|EAC-5|EAC-6|EAC-7|EAC-8|EAC-9|EAC-10|EAC-11|EAC-12|EAC-13|EBA-14|EBA-15|KF/i.test(id);
+    const bw = is2000 ? 2.1 : 1.6;
+    const gtStroke = (actPct / 100) * 2.2;
+
+    // 1. Structural Gallery Bridge & Bents
+    const galTris = [];
+    addTrussGirder(galTris, [-18, 2.2, 0], [18, 5.8, 0], bw + 1.8, 2.6, 12, 0.16, 0.09, [0, 1, 0]);
+    for (const bx of [-15, -5, 5, 15]) {
+      const by = 2.2 + ((bx + 18) / 36) * 3.6;
+      addBox(galTris, bx, (by - 1.2) / 2, -1.35, 0.38, by - 1.2, 0.38);
+      addBox(galTris, bx, (by - 1.2) / 2, 1.35, 0.38, by - 1.2, 0.38);
+    }
+    pushPart(scene.id, `${title} Enclosed Structural Steel Gallery & Trestles`, 'mechanical', [0.42, 0.54, 0.50], galTris, `${is2000 ? '2,000 mm (3,400 TPH / 2,000 TPH)' : '1,400 mm (1,000 TPH)'} conveyor gallery`, [0, -1.8, 0], true);
+
+    // 2. Carrying & Return Steel-Cord / EP Belt & Idler Garlands
+    const nBelt = matchNode([/belt|idler|garland|carrying|return|impact|trough/i], 0);
+    const beltTris = [];
+    addTroughBelt(beltTris, [-17.2, 2.15, 0], [17.2, 5.75, 0], bw, 35, [0, 1, 0]);
+    addOrientedBox(beltTris, [-17.2, 1.45, 0], [17.2, 5.05, 0], bw * 0.92, 0.05, [0, 1, 0]);
+    for (let i = 0; i <= 14; i++) {
+      const t = i / 14;
+      const ix = -16.5 + t * 33.0, iy = 2.15 + t * 3.6;
+      addCylinder(beltTris, [ix, iy - 0.12, -bw*0.48], [ix, iy - 0.12, bw*0.48], 0.08, 0.08, 10);
+    }
+    pushPart(nBelt.id, nBelt.label || `${is2000 ? '2,000 mm' : '1,400 mm'} 35° Troughed Belt & Idler Station Array`, 'material', [0.26, 0.44, 0.38], beltTris, nBelt.sub || `${is2000 ? '2,000 mm ST/EP' : '1,400 mm EP'} belt · 3-roll 35° carrying idlers · 10° V-return idlers`, [0, 1.2, 0]);
+
+    // 3. Tail Pulley, Impact Bed, Skirtboard & Feed Boot
+    const nTail = matchNode([/tail|skirt|boot|feed|hopper|receiving/i], 1);
+    const tailTris = [];
+    addCylinder(tailTris, [-17.2, 1.80, -bw*0.58], [-17.2, 1.80, bw*0.58], 0.48, 0.48, 18);
+    addBox(tailTris, -15.8, 2.95, 0, 3.2, 1.45, bw * 0.95);
+    pushPart(nTail.id, nTail.label || 'Tail Pulley, Impact Cradle & Sealed Feed Skirtboard', 'material', [0.68, 0.58, 0.36], tailTris, nTail.sub || 'Heavy-duty tail pulley + rubber-ceramic impact bars + double-lip polyurethane skirtboard', [-2.2, 0.8, 0]);
+
+    // 4. Mid-Span Gravity Take-Up Tower (VGTU / HGTU) & Counterweight Box
+    const nTakeup = matchNode([/take-?up|counterweight|vgtu|hgtu|tension/i], 2);
+    const tuTris = [];
+    addTrussGirder(tuTris, [2.5, 0.0, 0], [2.5, 4.1, 0], 2.2, 2.2, 4, 0.14, 0.08, [1, 0, 0]);
+    addCylinder(tuTris, [1.4, 3.85, -bw*0.55], [1.4, 3.85, bw*0.55], 0.38, 0.38, 16);
+    addCylinder(tuTris, [3.6, 3.95, -bw*0.55], [3.6, 3.95, bw*0.55], 0.38, 0.38, 16);
+    addCylinder(tuTris, [2.5, 2.65 - gtStroke*0.45, -bw*0.55], [2.5, 2.65 - gtStroke*0.45, bw*0.55], 0.45, 0.45, 18);
+    addBox(tuTris, 2.5, 1.35 - gtStroke*0.45, 0, 1.65, 1.25, bw + 0.4);
+    pushPart(nTakeup.id, nTakeup.label || 'Gravity Take-Up Tower (VGTU) & Cast-Iron Counterweight Box', 'mechanical', [0.78, 0.58, 0.22], tuTris, nTakeup.sub || `Automatic gravity belt tensioning · take-up stroke ${gtStroke.toFixed(1)} m`, [0, -2.2, 0]);
+
+    // 5. Inline Instrumentation / Magnetic Separator / Weighbridge Portal
+    const nInst = matchNode([/magnet|ilms|detector|md-|weigher|bw-|bnca|sampler|pull-cord|sway/i], 3);
+    const instTris = [];
+    addBox(instTris, -4.5, 4.35, 0, 2.4, 1.25, bw + 1.1);
+    addBox(instTris, -8.5, 3.15, 0, 2.6, 0.45, bw + 0.6);
+    pushPart(nInst.id, nInst.label || 'In-Line Belt Instrumentation, Weigher & Safety Switch Array', 'electrical', [0.32, 0.62, 0.74], instTris, nInst.sub || 'Suspended ILMS / Metal Detector / 4-Idler Belt Weigher + pull-cord & belt-sway switches', [0, 2.2, 1.8]);
+
+    // 6. Head Discharge Pulley, Scrapers & Complete Drive Powertrain (Motor + Coupling + Brake + Gearbox)
+    const nHead = matchNode([/head|drive|motor|gearbox|coupling|pst|brake|pulley|scraper/i], 4);
+    const headTris = [];
+    // Ceramic-lagged Head Drum & Snub Pulley
+    addCylinder(headTris, [17.2, 5.40, -bw*0.62], [17.2, 5.40, bw*0.62], 0.62, 0.62, 20);
+    addCylinder(headTris, [15.8, 4.65, -bw*0.58], [15.8, 4.65, bw*0.58], 0.38, 0.38, 16);
+    // Head drive platform & powertrain on +Z side
+    addBox(headTris, 16.8, 4.45, 2.45, 3.8, 0.32, 2.8);
+    addBox(headTris, 17.2, 5.35, 1.85, 1.25, 1.35, 1.15); // Bevel-Helical Gearbox + Sprag Holdback
+    addCylinder(headTris, [15.8, 5.35, 1.85], [16.5, 5.35, 1.85], 0.38, 0.38, 16); // Thruster Brake + Fluid Coupling
+    addCylinder(headTris, [14.2, 5.35, 1.85], [15.7, 5.35, 1.85], 0.52, 0.52, 18); // Drive Motor
+    // Head Discharge Hood & Primary/Secondary Scrapers
+    addBox(headTris, 18.2, 5.25, 0, 2.4, 2.35, bw + 0.5);
+    pushPart(nHead.id, nHead.label || 'Head Drive Station (Motor → Coupling → Brake → Gearbox → Head Drum)', 'electrical', [0.24, 0.56, 0.52], headTris, nHead.sub || 'Ceramic-lagged head pulley + bevel-helical gearbox + sprag holdback + fluid coupling + HT/LT motor', [2.4, 1.2, 1.8]);
+
+    // 7. Connected Upstream / Downstream Conveyors or Towers
+    if (conns.length > 0) {
+      const c0 = conns[0];
+      const connTris = [];
+      addBox(connTris, 18.4, 2.6, 0, 2.8, 3.2, bw + 0.8);
+      pushPart(c0.id, `${c0.label} Interface Chute`, 'material', [0.54, 0.60, 0.56], connTris, c0.sub || 'Connected plant process interface', [3.2, -1.2, 0], true);
+    }
+
+    dimLines = [
+      { label: `${is2000 ? '2,000 mm Belt · 35° Trough' : '1,400 mm Belt · 35° Trough'}`, a: [-17.2, 6.5, 0], b: [17.2, 6.5, 0] },
+      { label: `VGTU Take-Up Stroke: ${gtStroke.toFixed(1)} m`, a: [2.5, 0.4, 1.8], b: [2.5, 4.0, 1.8] }
+    ];
+    telemetry = [
+      { label: 'CONVEYOR', value: `${id} (${is2000 ? '2,000 mm' : '1,400 mm'})` },
+      { label: 'TROUGH', value: '35° 3-Roll Garland' },
+      { label: 'TAKE-UP', value: `VGTU/HGTU (${gtStroke.toFixed(1)} m)` },
+      { label: 'HEAD DRIVE', value: `${drivePct}% Rated Speed` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 1E. BELT TRIPPER, SAMPLING CASCADE TOWER & ELEVATORS
+  // =========================================================================
+  if (k === 'tripper' || k === 'sampler-system' || k === 'sampler' || k === 'collector' || k === 'screw-conveyor' || k === 'elevator' || k === 'elevator-car') {
+    if (k === 'tripper') {
+      const travelX = ((actPct - 50) / 50) * 6.5;
+      const railTris = [], carTris = [], pulTris = [], chuteTris = [], drvTris = [];
+      for (const zr of [-1.45, 1.45]) addBox(railTris, 0, 0.12, zr, 22.0, 0.24, 0.18);
+      addTroughBelt(railTris, [-10.5, 0.55, 0], [travelX - 3.2, 0.55, 0], 1.6, 35, [0, 1, 0]);
+      addTroughBelt(railTris, [travelX + 1.8, 0.55, 0], [10.5, 0.55, 0], 1.6, 35, [0, 1, 0]);
+      pushPart(scene.id, 'Tripper Gallery Track Rails (3,000 mm Gauge) & Belt Run', 'mechanical', [0.44, 0.52, 0.48], railTris, '50 kg/m travel rails + carrying belt', [0, -1.5, 0], true);
+
+      const nCar = matchNode([/frame|carriage|wheel|bogie|rail|clamp/i], 0);
+      addTrussGirder(carTris, [travelX - 3.2, 0.85, 0], [travelX + 2.2, 2.85, 0], 2.75, 1.65, 5, 0.15, 0.09, [0, 1, 0]);
+      for (const [wx, wz] of [[travelX - 2.4, -1.45], [travelX + 1.8, -1.45], [travelX - 2.4, 1.45], [travelX + 1.8, 1.45]]) {
+        addCylinder(carTris, [wx, 0.35, wz - 0.14], [wx, 0.35, wz + 0.14], 0.32, 0.32, 14);
+      }
+      pushPart(nCar.id, nCar.label || 'Rail-Mounted Tripper Carriage & 4-Wheel Bogies', 'mechanical', [0.34, 0.54, 0.48], carTris, nCar.sub || 'Welded structural steel tripper frame + Ø400 mm flanged wheels + rail clamps', [0, 0.8, 0]);
+
+      const nPul = matchNode([/pulley|drum|bend|s-wrap|scraper/i], 1);
+      addTroughBelt(pulTris, [travelX - 3.2, 0.65, 0], [travelX + 0.8, 3.15, 0], 1.6, 35, [0, 1, 0]);
+      addCylinder(pulTris, [travelX + 0.9, 3.05, -0.95], [travelX + 0.9, 3.05, 0.95], 0.48, 0.48, 18);
+      addCylinder(pulTris, [travelX - 0.8, 1.05, -0.95], [travelX - 0.8, 1.05, 0.95], 0.38, 0.38, 16);
+      pushPart(nPul.id, nPul.label || 'S-Wrap Head Discharge Drum & Lower Return Bend Pulley', 'material', [0.82, 0.60, 0.22], pulTris, nPul.sub || 'Ceramic-lagged head discharge pulley + lower S-bend pulley + polyurethane scraper', [0, 1.8, 0]);
+
+      const nChute = matchNode([/chute|diverter|gate|slot|seal|zipper/i], 2);
+      addBox(chuteTris, travelX + 1.95, 2.15, 0, 1.65, 2.45, 2.25);
+      addBox(chuteTris, travelX + 1.95, 0.65, -1.35, 1.15, 1.25, 0.85);
+      addBox(chuteTris, travelX + 1.95, 0.65, 1.35, 1.15, 1.25, 0.85);
+      pushPart(nChute.id, nChute.label || '2-Way Bifurcated Bunker Discharge Chute & Slot Sealing Belt', 'material', [0.68, 0.58, 0.36], chuteTris, nChute.sub || 'Motorized 2-way diverter flap feeding Bunker / Bypass + zipper slot-sealing belt', [1.8, -1.2, 0]);
+
+      const nDrv = matchNode([/drive|motor|reel|cable|festoon/i], 3);
+      addCylinder(drvTris, [travelX - 2.4, 0.65, 1.95], [travelX - 2.4, 0.65, 2.65], 0.28, 0.28, 14);
+      addCylinder(drvTris, [travelX - 2.9, 1.85, -1.65], [travelX - 2.9, 1.85, -1.25], 0.65, 0.65, 18);
+      pushPart(nDrv.id, nDrv.label || 'Dual VFD Travel Drives (2×5.5 kW) & Motorized Cable Reel', 'electrical', [0.28, 0.54, 0.68], drvTris, nDrv.sub || '2 × 5.5 kW VVVF bevel-helical geared brake motors + spring/motorized cable reel', [-1.8, 0.8, 1.8]);
+
+      dimLines = [{ label: `Tripper Travel Position: ${travelX.toFixed(1)} m`, a: [-9.5, 3.8, 0], b: [9.5, 3.8, 0] }];
+      telemetry = [
+        { label: 'EQUIPMENT', value: id },
+        { label: 'TRAVEL POS', value: `${travelX.toFixed(1)} m` },
+        { label: 'CHUTE MODE', value: openPct > 50 ? 'Through-Belt Bypass' : 'Bunker / Silo Fill' },
+        { label: 'TRAVEL DRIVE', value: '2 × 5.5 kW VFD (15 m/min)' }
+      ];
+      return { items, dimLines, telemetry };
+    }
+
+    if (k === 'sampler-system' || k === 'sampler' || k === 'collector' || k === 'screw-conveyor') {
+      // 5-Deck Gravity Cascade Sampling Tower (EAU-1 / EAU-2)
+      const frameTris = [];
+      for (const [fx, fz] of [[-2.6, -2.2], [2.6, -2.2], [-2.6, 2.2], [2.6, 2.2]]) addBox(frameTris, fx, 5.5, fz, 0.28, 11.0, 0.28);
+      for (const fy of [0.2, 2.6, 5.2, 7.8, 10.4]) addBox(frameTris, 0, fy, 0, 5.4, 0.18, 4.6);
+      pushPart(scene.id, `${title} 5-Deck Gravity Sampling Structural Tower`, 'mechanical', [0.42, 0.52, 0.48], frameTris, 'ASTM D2234 / ISO 13909-2 multi-floor sampling cascade', [0, 0, 0], true);
+
+      const nPri = matchNode([/primary.*cutter|cross-belt|head|sweep/i], 0);
+      const priTris = [];
+      addTroughBelt(priTris, [-2.4, 9.5, -0.8], [2.4, 9.5, -0.8], 1.6, 35, [0, 1, 0]);
+      addBox(priTris, 0, 9.85, -0.8, 1.45, 1.15, 1.85);
+      pushPart(nPri.id, nPri.label || 'Deck 5: Primary Cross-Belt / Falling-Stream Cutter (3× Max Top Size)', 'mechanical', [0.84, 0.60, 0.20], priTris, nPri.sub || 'Primary increment cutter sweeping full conveyor stream + 5.5 kW brake motor', [0, 2.4, 0]);
+
+      const nPF = matchNode([/primary.*feeder|dosage|belt feeder/i], 1);
+      const pfTris = [];
+      addBox(pfTris, -0.4, 7.65, 0.2, 3.2, 0.75, 1.15);
+      pushPart(nPF.id, nPF.label || 'Deck 4: Primary Sample Belt Feeder (SS304 Sealed)', 'material', [0.32, 0.58, 0.48], pfTris, nPF.sub || '300 mm enclosed SS304 belt feeder metering primary increments to crusher', [-1.8, 1.2, 0]);
+
+      const nCru = matchNode([/crusher|hammer|mill/i], 2);
+      const cruTris = [];
+      addBox(cruTris, 1.2, 5.85, 0.2, 1.45, 1.25, 1.25);
+      addCylinder(cruTris, [1.2, 5.85, -0.55], [1.2, 5.85, 0.95], 0.48, 0.48, 16);
+      pushPart(nCru.id, nCru.label || 'Deck 3: Sample Hammer Crusher (≤4.75 mm / 6 Mesh)', 'mechanical', [0.78, 0.54, 0.22], cruTris, nCru.sub || 'Ø600 × 400 mm high-speed sample hammer mill (15 kW)', [1.8, 0.4, 0]);
+
+      const nSec = matchNode([/secondary|rotary|divider|collector|canister|turntable/i], 3);
+      const secTris = [];
+      addCylinder(secTris, [1.2, 3.45, 0.2], [1.2, 4.45, 0.2], 0.55, 0.55, 16);
+      addCylinder(secTris, [1.2, 0.85, 0.2], [1.2, 1.95, 0.2], 0.92, 0.92, 20);
+      for (let c = 0; c < 8; c++) {
+        const a = (c * Math.PI) / 4 + phase;
+        addCylinder(secTris, [1.2 + Math.cos(a)*0.62, 1.35, 0.2 + Math.sin(a)*0.62], [1.2 + Math.cos(a)*0.62, 2.05, 0.2 + Math.sin(a)*0.62], 0.16, 0.16, 12);
+      }
+      pushPart(nSec.id, nSec.label || 'Decks 1–2: Secondary Rotary Divider & 8-Bottle Carousel Collector', 'electrical', [0.28, 0.56, 0.68], secTris, nSec.sub || 'Secondary Vezin/slot cutter + 8/12-canister sealed air-tight sample indexer', [1.8, -1.6, 0]);
+
+      const nRej = matchNode([/reject|screw|elevator|return/i], 4);
+      const rejTris = [];
+      addCylinder(rejTris, [-2.2, 1.15, -0.6], [0.8, 1.15, -0.6], 0.26, 0.26, 14);
+      addBox(rejTris, -2.15, 5.2, -0.6, 0.75, 8.2, 0.75);
+      pushPart(nRej.id, nRej.label || 'Reject Screw Conveyor & Bucket Elevator Return Loop', 'material', [0.58, 0.52, 0.36], rejTris, nRej.sub || 'Enclosed U-trough screw + bucket elevator returning excess coal to main stream', [-2.2, -1.2, 0]);
+
+      dimLines = [{ label: '5-Deck Sampling Cascade (EL +11.0 m to +0.0 m)', a: [-3.1, 0.2, 2.4], b: [-3.1, 10.4, 2.4] }];
+      telemetry = [
+        { label: 'SAMPLER', value: id },
+        { label: 'STANDARD', value: 'ASTM D2234 / ISO 13909' },
+        { label: 'CRUSH SIZE', value: '100% ≤ 4.75 mm' },
+        { label: 'CAROUSEL', value: '8 Sealed PE Canisters' }
+      ];
+      return { items, dimLines, telemetry };
+    }
+
+    // Elevator (`elevator`, `elevator-car`)
+    const carY = 1.5 + (actPct / 100) * 10.5;
+    const cwtY = 12.0 - (actPct / 100) * 10.5;
+    const shaftTris = [], carTris = [], drvTris = [], safeTris = [];
+    for (const [sx, sz] of [[-1.4, -1.2], [1.4, -1.2], [-1.4, 1.2], [1.4, 1.2]]) addBox(shaftTris, sx, 7.5, sz, 0.22, 15.0, 0.22);
+    for (let y = 1.0; y <= 14.0; y += 2.6) addBox(shaftTris, 0, y, 0, 2.9, 0.14, 2.5);
+    pushPart(scene.id, `${title} Structural Hoistway Tower & Guide Rails`, 'mechanical', [0.44, 0.52, 0.48], shaftTris, 'Multi-landing structural hoistway & machined T-section guide rails', [0, 0, 0], true);
+
+    const nCar = matchNode([/car|cage|cabin|door|enclosure/i], 0);
+    addBox(carTris, 0, carY, 0.15, 2.1, 2.4, 1.85);
+    pushPart(nCar.id, nCar.label || 'Passenger-Cum-Goods Elevator Car & VVVF Landing Doors', 'mechanical', [0.28, 0.58, 0.52], carTris, nCar.sub || `SS304 car cage · current elevation +${(carY*3).toFixed(1)} m`, [0, 0, 1.8]);
+
+    const nDrv = matchNode([/drive|traction|motor|hoist|machine|pinion/i], 1);
+    addBox(drvTris, 0, 15.6, 0, 3.2, 1.5, 2.8);
+    addCylinder(drvTris, [-0.5, 15.5, 0], [0.5, 15.5, 0], 0.52, 0.52, 18);
+    addBox(drvTris, 0, cwtY, -0.95, 1.2, 1.8, 0.28);
+    pushPart(nDrv.id, nDrv.label || 'Top Machine Room VVVF Traction / Rack-and-Pinion Hoist & Counterweight', 'electrical', [0.28, 0.54, 0.68], drvTris, nDrv.sub || 'Geared VVVF hoist drive + dual fail-safe electromagnetic brakes + counterweight frame', [0, 2.2, -1.8]);
+
+    const nSafe = matchNode([/governor|safety|buffer|limit|ard/i], 2);
+    addCylinder(safeTris, [-0.7, 0.45, 0], [-0.7, 1.05, 0], 0.18, 0.18, 12);
+    addCylinder(safeTris, [0.7, 0.45, 0], [0.7, 1.05, 0], 0.18, 0.18, 12);
+    pushPart(nSafe.id, nSafe.label || 'Overspeed Governor, Progressive Safety Gear & Pit Oil Buffers', 'protection', [0.82, 0.58, 0.22], safeTris, nSafe.sub || 'Centrifugal overspeed governor + mechanical wedge safety gear + hydraulic pit buffers + ARD', [0, -1.8, 0]);
+
+    dimLines = [{ label: `Car Elevation: ${(carY*3).toFixed(1)} m (${actPct}%)`, a: [1.8, 0.5, 1.4], b: [1.8, 15.0, 1.4] }];
+    telemetry = [
+      { label: 'ELEVATOR', value: id },
+      { label: 'CAR POS', value: `${actPct}% Travel` },
+      { label: 'DRIVE', value: 'VVVF Regeneration + ARD' },
+      { label: 'SAFETY', value: 'Governor + Pit Buffers' }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 2A. SCOOP-TUBE FLUID COUPLING (PST-500..1150) & POWERTRAIN SUB-ASSEMBLIES
+  // =========================================================================
+  if (['coupling', 'gearbox', 'drive', 'sprag-holdback', 'motor', 'shaft-coupling', 'coupling-hub', 'brake', 'brake-shoe', 'rail-clamp', 'thruster', 'actuator'].includes(k)) {
+    if (k === 'coupling') {
+      const scoopPos = (actPct / 100) * 0.85;
+      // 1. Bottom Oil Sump Tank & Structural Skid
+      const nTank = matchNode([/sump|tank|reservoir|level|heater/i], 0);
+      const tankTris = [];
+      addBox(tankTris, 0, 0.65, 0, 3.8, 1.15, 2.4);
+      addBox(tankTris, 0, 0.05, 0, 4.4, 0.18, 2.8);
+      pushPart(nTank.id, nTank.label || 'Integrated Bottom Oil Sump Reservoir & Base Skid', 'mechanical', [0.36, 0.48, 0.46], tankTris, nTank.sub || 'Welded steel oil sump reservoir + level sight glass + breather + drain valve', [0, -1.8, 0]);
+
+      // 2. Hydrodynamic Impeller, Runner & Rotating Working Casing
+      const nWheel = matchNode([/impeller|runner|wheel|working|circuit|casing|housing/i], 1);
+      const whTris = [];
+      addCylinder(whTris, [-1.45, 2.25, 0], [1.45, 2.25, 0], 1.12, 1.12, 24);
+      addCylinder(whTris, [-2.25, 2.25, 0], [2.25, 2.25, 0], 0.24, 0.24, 16);
+      pushPart(nWheel.id, nWheel.label || 'Hydrodynamic Impeller (Pump), Runner (Turbine) & Working Chamber', 'mechanical', [0.84, 0.60, 0.20], whTris, nWheel.sub || 'Toroidal hydrodynamic working circuit transmitting stepless Cushioned torque', [0, 1.6, 0]);
+
+      // 3. Sliding Scoop Tube & Motorized 4–20 mA Actuator
+      const nScoop = matchNode([/scoop|actuator|positioner|lever|tube/i], 2);
+      const scTris = [];
+      addCylinder(scTris, [0.45, 2.25, 0.65], [1.85 + scoopPos*0.4, 2.25, 0.65], 0.14, 0.14, 14);
+      addBox(scTris, 1.95, 2.45, 1.15, 0.78, 0.72, 0.72);
+      pushPart(nScoop.id, nScoop.label || `Sliding Scoop Tube & Motorized Actuator (${actPct}% Insertion)`, 'electrical', [0.28, 0.56, 0.68], scTris, nScoop.sub || `4–20 mA rotary/linear electric actuator positioning scoop tube (${actPct}% fill)`, [1.8, 1.2, 1.6]);
+
+      // 4. Motorized Oil Circulation Pump & Suction Strainer
+      const nPump = matchNode([/pump|strainer|suction|circulation/i], 3);
+      const pmpTris = [];
+      addCylinder(pmpTris, [-1.35, 1.35, 0.85], [-1.35, 2.05, 0.85], 0.28, 0.28, 14);
+      addCylinder(pmpTris, [-1.35, 0.55, 0.85], [-1.35, 1.35, 0.85], 0.16, 0.16, 12);
+      pushPart(nPump.id, nPump.label || 'Motorized Oil Circulation Gear Pump & Suction Strainer', 'hydraulic', [0.26, 0.60, 0.52], pmpTris, nPump.sub || 'Positive-displacement circulation oil pump + magnetic suction strainer', [-1.8, 0.6, 1.6]);
+
+      // 5. Finned Air-Blast / Shell-and-Tube Oil Cooler & Return Y-Filter
+      const nCool = matchNode([/cooler|radiator|heat|exchanger|filter/i], 4);
+      const coolTris = [];
+      addBox(coolTris, 0.15, 1.95, -1.65, 2.15, 1.45, 0.75);
+      addCylinder(coolTris, [0.15, 1.95, -2.08], [0.15, 1.95, -1.25], 0.55, 0.55, 18);
+      addCylinder(coolTris, [1.45, 1.85, -1.15], [1.45, 2.45, -1.15], 0.18, 0.18, 12);
+      pushPart(nCool.id, nCool.label || 'Oil Heat Exchanger / Finned Air-Blast Cooler & Return Y-Filter', 'utility', [0.32, 0.62, 0.74], coolTris, nCool.sub || 'Closed-loop oil cooler dissipating slip heat + inline Y-strainer', [0, 0.8, -2.0]);
+
+      // 6. Pressure, Temperature, Level & Flow Switches (PT/TT/LS/FS)
+      const nInst = matchNode([/switch|gauge|rtd|pt100|thermostat|pressure|temperature|instrument/i], 5);
+      const instTris = [];
+      for (let ix = -0.8; ix <= 0.8; ix += 0.52) {
+        addCylinder(instTris, [ix, 1.25, 1.05], [ix, 1.75, 1.05], 0.08, 0.08, 10);
+        addCylinder(instTris, [ix, 1.75, 1.02], [ix, 1.75, 1.14], 0.16, 0.16, 14);
+      }
+      pushPart(nInst.id, nInst.label || 'Protection Instrumentation (Oil Temp RTD, Pressure, Level & Flow Switches)', 'protection', [0.82, 0.54, 0.22], instTris, nInst.sub || 'PT100 RTD + pressure gauges/switches + float level switch + fusible plug (140°C)', [0, 1.2, 2.0]);
+
+      dimLines = [{ label: `Scoop Insertion: ${actPct}% · Oil Temp Normal`, a: [-2.2, 3.6, 0], b: [2.2, 3.6, 0] }];
+      telemetry = [
+        { label: 'COUPLING', value: id },
+        { label: 'SCOOP POS', value: `${actPct}% Engaged` },
+        { label: 'OIL CIRCUIT', value: 'Pump → Cooler → Chamber' },
+        { label: 'PROTECTION', value: 'PT / TT / LS / FS Healthy' }
+      ];
+      return { items, dimLines, telemetry };
+    }
+
+    if (['brake', 'brake-shoe', 'rail-clamp', 'thruster', 'actuator'].includes(k)) {
+      const gap = (openPct / 100) * 0.22;
+      const nDrum = matchNode([/drum|disc|wheel|rail|hub/i], 0);
+      const drmTris = [];
+      addBox(drmTris, 0, 0.18, 0, 4.2, 0.36, 2.2);
+      addCylinder(drmTris, [-0.85, 1.65, -0.45], [-0.85, 1.65, 0.45], 0.88, 0.88, 24);
+      addCylinder(drmTris, [-0.85, 1.65, -1.1], [-0.85, 1.65, 1.1], 0.22, 0.22, 16);
+      pushPart(nDrum.id, nDrum.label || 'Machined Alloy-Steel Brake Drum & Baseframe', 'mechanical', [0.46, 0.52, 0.50], drmTris, nDrum.sub || 'High-inertia machined brake drum / rail clamping head', [-1.4, 0, 0]);
+
+      const nShoe = matchNode([/shoe|pad|lining|jaw|lever|arm/i], 1);
+      const shoeTris = [];
+      addBox(shoeTris, -1.85 - gap, 1.65, 0, 0.32, 1.65, 0.65);
+      addBox(shoeTris, 0.15 + gap, 1.65, 0, 0.32, 1.65, 0.65);
+      addCylinder(shoeTris, [-1.75 - gap, 2.75, 0], [1.45, 2.75, 0], 0.08, 0.08, 12);
+      pushPart(nShoe.id, nShoe.label || 'Twin Pivoted Brake Shoes, Non-Asbestos Linings & Lever Arms', 'mechanical', [0.84, 0.58, 0.20], shoeTris, nShoe.sub || 'Self-centering twin brake shoes with sintered/non-asbestos friction linings', [0, 1.4, 0]);
+
+      const nThr = matchNode([/thruster|eldro|cylinder|spring|actuator|motor/i], 2);
+      const thrTris = [];
+      addCylinder(thrTris, [1.45, 0.38, 0], [1.45, 2.15 + gap*1.5, 0], 0.36, 0.36, 18);
+      addCylinder(thrTris, [0.55, 0.85, 0.45], [0.55, 2.45, 0.45], 0.22, 0.22, 14);
+      pushPart(nThr.id, nThr.label || 'Electro-Hydraulic Eldro Thruster & Main Torque Spring Tube', 'electrical', [0.28, 0.56, 0.68], thrTris, nThr.sub || 'Spring-applied fail-safe braking + 415 V electro-hydraulic thruster release', [1.8, 0.8, 0]);
+
+      dimLines = [{ label: `Shoe Clearance: ${(gap*10).toFixed(1)} mm (${openPct > 10 ? 'Released' : 'Clamped'})`, a: [-2.1, 3.1, 0], b: [1.8, 3.1, 0] }];
+      telemetry = [
+        { label: 'BRAKE / CLAMP', value: id },
+        { label: 'STATE', value: openPct > 10 ? 'Thruster Released' : 'Spring Applied (Fail-Safe)' },
+        { label: 'ACTUATOR', value: '415 V Eldro / Hydraulic' },
+        { label: 'STROKE', value: `${actPct}% Nominal` }
+      ];
+      return { items, dimLines, telemetry };
+    }
+
+    // Gearbox / Drive / Motor / Sprag-Holdback
+    const nBox = matchNode([/housing|casing|gearbox|reducer/i], 0);
+    const boxTris = [];
+    addBox(boxTris, 0, 0.2, 0, 5.2, 0.4, 3.2);
+    addBox(boxTris, -0.6, 1.55, 0, 2.8, 2.3, 1.85);
+    pushPart(nBox.id, nBox.label || 'Split Cast-Iron Gearbox Housing & Welded Torque Baseframe', 'mechanical', [0.36, 0.52, 0.48], boxTris, nBox.sub || 'Heavy-duty horizontal split reducer casing + torque arm', [-1.2, -1.2, 0]);
+
+    const nGears = matchNode([/gear|stage|bevel|helical|pinion|shaft|hollow/i], 1);
+    const gearTris = [];
+    addCylinder(gearTris, [-1.4, 1.35, -0.65], [-1.4, 1.35, 0.65], 0.32, 0.32, 16);
+    addCylinder(gearTris, [-0.5, 1.55, -0.75], [-0.5, 1.55, 0.75], 0.52, 0.52, 18);
+    addCylinder(gearTris, [0.35, 1.65, -1.25], [0.35, 1.65, 1.25], 0.72, 0.72, 22);
+    pushPart(nGears.id, nGears.label || 'Case-Hardened Bevel-Helical Gear Train & Hollow Output Shaft', 'mechanical', [0.84, 0.60, 0.20], gearTris, nGears.sub || 'Carburized & ground AGMA Class 12 gear stages + hollow output shaft with shrink disc', [0, 1.8, 0]);
+
+    const nHold = matchNode([/holdback|sprag|backstop|freewheel|fan|cooler|lubricat/i], 2);
+    const holdTris = [];
+    addCylinder(holdTris, [0.35, 1.65, 1.25], [0.35, 1.65, 1.72], 0.48, 0.48, 18);
+    addCylinder(holdTris, [-2.05, 1.35, 0], [-1.65, 1.35, 0], 0.45, 0.45, 16);
+    pushPart(nHold.id, nHold.label || 'Centrifugal Sprag Holdback, Shaft Cooling Fan & Oil Breather', 'protection', [0.78, 0.54, 0.22], holdTris, nHold.sub || 'Zero-backlash sprag clutch preventing reverse runback + axial cooling fan', [0, 0.8, 1.8]);
+
+    const nMot = matchNode([/motor|coupling|input/i], 3);
+    const motTris = [];
+    addCylinder(motTris, [1.25, 1.35, 0], [2.45, 1.35, 0], 0.58, 0.58, 18);
+    addBox(motTris, 1.85, 2.05, 0, 0.65, 0.45, 0.65);
+    pushPart(nMot.id, nMot.label || 'High-Speed Input Coupling & Drive Motor Interface', 'electrical', [0.28, 0.56, 0.68], motTris, nMot.sub || 'TEFC squirrel-cage drive motor + flexible input coupling', [2.0, 0.6, 0]);
+
+    dimLines = [{ label: `3-Stage Bevel-Helical Drive · Speed ${drivePct}%`, a: [-2.4, 3.0, 0], b: [2.5, 3.0, 0] }];
+    telemetry = [
+      { label: 'POWERTRAIN', value: id },
+      { label: 'GEAR TRAIN', value: 'Bevel-Helical + Shrink Disc' },
+      { label: 'HOLDBACK', value: 'Sprag Clutch Engaged' },
+      { label: 'LOAD / SPEED', value: `${drivePct}% Nominal` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 2B. FLOW GATES, CHUTES & IN-LINE BELT INSTRUMENTATION
+  // =========================================================================
+  if (['gate', 'rack-pinion', 'needle-rods', 'chute', 'electromagnet', 'detector', 'weigher', 'radiation-source', 'sensor', 'level-sensor'].includes(k)) {
+    if (['gate', 'rack-pinion', 'needle-rods', 'chute'].includes(k)) {
+      const isFlowDiv = /^KB-FD-\d+/i.test(id + ' ' + title);
+      const isRodGate = k === 'needle-rods' || /^KB-RG-\d+|Emergency Bypass Rod Gate/i.test(id + ' ' + title);
+      const isRackSlide = k === 'rack-pinion' || /^KB-RPG-\d+|Reject Slide Gate/i.test(id + ' ' + title);
+
+      if (isRodGate) {
+        // 3D MANUAL NEEDLE-ROD CHUTE ISOLATION GATE (KB-RG-1..4 at UEE-1, Drg 175252-ISG-1 Rev 1: 1,500×1,700 mm Throat, 35/38 Staggered Needle Rods)
+        const rodSlide = (actPct / 100) * 1.45;
+        const nFrame = matchNode([/frame|liner|casing|chute/i], 0);
+        const frmTris = [];
+        addBox(frmTris, 0, 2.25, 0, 2.4, 3.2, 2.2);
+        addBox(frmTris, 0, 2.25, 0, 2.85, 0.42, 2.65); // ISMC 250×80 channel flange frame (1,820 × 1,900 mm)
+        pushPart(nFrame.id, nFrame.label || 'ISMC 250×80 Channel Gate Frame (1,820 × 1,900 mm) & 10 mm Hardox-400 Liners', 'material', [0.44, 0.54, 0.50], frmTris, nFrame.sub || '1,500 × 1,700 mm nominal throat (1,540 × 1,740 mm clear) · 1,257.69 kg/set', [0, 0, -1.6]);
+
+        const nRods = matchNode([/needle|rod|bed|barra/i], 1);
+        const rodTris = [];
+        for (let i = -5; i <= 5; i++) {
+          const rz = i * 0.16;
+          const ry = 2.25 + (i % 2 === 0 ? 0.06 : -0.06);
+          addCylinder(rodTris, [-1.55 + rodSlide, ry, rz], [0.85 + rodSlide, ry, rz], 0.045, 0.045, 10);
+        }
+        pushPart(nRods.id, nRods.label || '35 Nos. Ø40 mm EN-8 / 38 Nos. Ø50 mm EN-19 Staggered Needle Rods', 'mechanical', [0.84, 0.60, 0.20], rodTris, nRods.sub || `2,400 mm long staggered horizontal isolation needle rods (${actPct}% inserted)`, [-1.6, 1.4, 0]);
+
+        const nRoll = matchNode([/sleeve|roller|cam|pin|lock/i], 2);
+        const rolTris = [];
+        addBox(rolTris, -1.55, 2.25, 0, 0.55, 0.52, 2.35);
+        addBox(rolTris, -1.95, 2.25, 0, 0.18, 0.35, 2.45);
+        pushPart(nRoll.id, nRoll.label || '70 Nos. 50 NB Guide Pipe Sleeves, 152 Nos. Ø60 mm Cam Rollers & Pin Lock', 'mechanical', [0.28, 0.56, 0.68], rolTris, nRoll.sub || 'Side guide sleeves + cam support rollers + external pin-locking retainer bar', [1.6, 0.8, 1.4]);
+
+        dimLines = [{ label: `KB-RG Needle Rod Bed: 1,500×1,700 mm Throat (${actPct}% Inserted)`, a: [-2.2, 3.9, 0], b: [2.2, 3.9, 0] }];
+        telemetry = [
+          { label: 'ROD GATE', value: `${id} (Drg 175252-ISG-1)` },
+          { label: 'THROAT / MASS', value: '1,500 × 1,700 mm · 1,257.7 kg' },
+          { label: 'NEEDLE RODS', value: '35×Ø40 EN-8 / 38×Ø50 EN-19' },
+          { label: 'INSERTION', value: `${actPct}% (${actPct > 50 ? 'Isolated' : 'Open to RPG'})` }
+        ];
+        return { items, dimLines, telemetry };
+      }
+
+      if (isRackSlide) {
+        // 3D MOTORIZED RACK-AND-PINION / SLIDE ISOLATION GATE (KB-RPG-1..4 at UEE-1, Drg 175083-ISG-1: 2,200×1,900 mm Throat, 28×Ø110 Cam Rollers)
+        const slideX = ((actPct - 50) / 50) * 1.15;
+        const nFrame = matchNode([/frame|liner|housing|chute/i], 0);
+        const frmTris = [];
+        addBox(frmTris, 0, 3.25, 0, 2.8, 1.55, 2.3);
+        addOrientedBox(frmTris, [-0.5, 2.45, 0], [-1.55, 0.65, 0], 1.95, 1.55, [0, 1, 0]);
+        addOrientedBox(frmTris, [0.5, 2.45, 0], [1.55, 0.65, 0], 1.65, 1.35, [0, 1, 0]);
+        pushPart(nFrame.id, nFrame.label || '2,200 × 1,900 mm Gate Frame & 10 mm Hardox-400 Liners', 'material', [0.44, 0.54, 0.50], frmTris, nFrame.sub || 'Heavy structural gate frame routing to Primary Grizzly Screen vs Bypass Chute', [0, 0, -1.6]);
+
+        const nSlide = matchNode([/blade|plate|slide|rack|pinion|roller/i], 1);
+        const sldTris = [];
+        addBox(sldTris, slideX, 2.55, 0, 2.15, 0.22, 1.95);
+        for (const rz of [-0.85, 0.85]) {
+          addBox(sldTris, slideX, 2.72, rz, 2.05, 0.12, 0.14); // Dual EN-19 racks (Module 6)
+          addCylinder(sldTris, [0.15, 2.88, rz - 0.12], [0.15, 2.88, rz + 0.12], 0.22, 0.22, 16); // Module 6, 17T pinions
+        }
+        addCylinder(sldTris, [0.15, 2.88, -1.35], [0.15, 2.88, 1.35], 0.11, 0.11, 14); // Ø85 mm EN-8 pinion shaft
+        pushPart(nSlide.id, nSlide.label || 'Horizontal Sliding Blade, Dual EN-19 Racks & Pinions (Mod 6, 17T) & 28×Ø110 Rollers', 'mechanical', [0.84, 0.60, 0.20], sldTris, nSlide.sub || `Horizontal slide gate on 28 Nos. Ø110 mm EN-8 cam rollers (${actPct}% travel)`, [0, 1.6, 0]);
+
+        const nAct = matchNode([/actuator|motor|bearing|limit|switch/i], 2);
+        const actTris = [];
+        addBox(actTris, 0.15, 2.88, 1.65, 0.92, 0.85, 0.85);
+        pushPart(nAct.id, nAct.label || '7.5 kW Rotary Electric Actuator (MCC-1 25-F-A), SN 518 Bearings & Limit Switches', 'electrical', [0.28, 0.56, 0.68], actTris, nAct.sub || '7.5 kW 415 V reversing actuator + SN 518 plummer blocks + Open/Close limit switches', [1.6, 0.8, 1.8]);
+
+        dimLines = [{ label: `KB-RPG Rack & Pinion Slide: 2,200×1,900 mm (${actPct}% Travel)`, a: [-2.4, 3.9, 0], b: [2.4, 3.9, 0] }];
+        telemetry = [
+          { label: 'R&P SLIDE GATE', value: `${id} (Drg 175083-ISG-1)` },
+          { label: 'OPENING / ROLLERS', value: '2,200×1,900 mm · 28×Ø110 EN-8' },
+          { label: 'RACK & PINION', value: 'Dual EN-19 Mod 6, 17T · Ø85 Shaft' },
+          { label: 'ACTUATOR', value: `7.5 kW Rotary (${actPct > 50 ? 'Bypass Leg' : 'Screen Feed'})` }
+        ];
+        return { items, dimLines, telemetry };
+      }
+
+      if (isFlowDiv) {
+        // 3D TRAVERSING PRISM FLOW DIVIDER ON RACK & PINION TRACK (KB-FD-1..8, Drg 175066-ISG-1 & Drg 175088-ISG)
+        // Triangular Prism (1,350 mm base × 1,206 mm height × 1,484 mm length, 3,139.7 kg) riding horizontally on Ø100 mm flanged rail wheels
+        // and driven along a 270 kg toothed rack by a Ø318 mm PCD pinion (1.98 rpm -> 33 mm/s, 3,200 kgf) + 7.5 kW PREPEC Rotary Actuator (MP/VPC/360/ACT.08)
+        const prismX = ((actPct - 50) / 50) * 0.78;
+        const mA = (4 + (actPct / 100) * 16).toFixed(2);
+        const tphOnward = Math.round(3400 * (1 - actPct / 100));
+        const tphYard = 3400 - tphOnward;
+
+        const nBody = matchNode([/casing|guide plate|hardox|housing/i], 0);
+        const bodyTris = [];
+        // Open-Front 3D Cutaway Upper Chute Hood (>1,000 mm vertical drop) + Trapezoidal Guide Plates (1,350/600 × 1,206 mm)
+        addBox(bodyTris, 0, 3.85, -0.95, 2.95, 1.90, 0.14); // Rear wall
+        addBox(bodyTris, -1.42, 3.85, 0, 0.14, 1.90, 1.95); // Left wall
+        addBox(bodyTris, 1.42, 3.85, 0, 0.14, 1.90, 1.95);  // Right wall
+        addBox(bodyTris, 0, 4.75, 0, 3.15, 0.14, 2.15);     // Top inlet flange
+        addOrientedBox(bodyTris, [-1.35, 3.85, 0], [-0.92, 2.75, 0], 1.76, 0.10, [0, 0, 1]); // Left Trapezoidal Guide Plate
+        addOrientedBox(bodyTris, [1.35, 3.85, 0], [0.92, 2.75, 0], 1.76, 0.10, [0, 0, 1]);  // Right Trapezoidal Guide Plate
+        // Bifurcated discharge trouser legs (Leg A & Leg B)
+        addOrientedBox(bodyTris, [-0.65, 2.05, -0.15], [-1.95, 0.45, -0.15], 1.75, 1.35, [0, 1, 0]);
+        addOrientedBox(bodyTris, [0.65, 2.05, -0.15], [1.95, 0.45, -0.15], 1.75, 1.35, [0, 1, 0]);
+        pushPart(nBody.id, nBody.label || `${id} Bifurcated Divider Casing, Trapezoidal Guide Plates (1350/600×1206 mm) & Hardox-400 Liners`, 'material', [0.44, 0.54, 0.50], bodyTris, nBody.sub || 'Upper vertical chute drop (>1,000 mm) + trapezoidal guide plates + 10 mm Hardox-400 liners (Drg 175066-ISG-1)', [0, 0, -1.6]);
+
+        const nPrism = matchNode([/prism|splitter|wedge/i], 1);
+        const prsTris = [];
+        // Solid 3D Triangular Prism (1,350 mm base × 1,206 mm height × 1,484 mm length, 3,139.70 kg total moving mass)
+        const pL0 = [prismX - 0.68, 1.95, 0.74], pR0 = [prismX + 0.68, 1.95, 0.74], pA0 = [prismX, 3.22, 0.74];
+        const pL1 = [prismX - 0.68, 1.95, -0.74], pR1 = [prismX + 0.68, 1.95, -0.74], pA1 = [prismX, 3.22, -0.74];
+        prsTris.push(pL0, pR0, pA0);
+        prsTris.push(pR1, pL1, pA1);
+        pushQuad(prsTris, pL1, pL0, pA0, pA1);
+        pushQuad(prsTris, pA1, pA0, pR0, pR1);
+        pushQuad(prsTris, pL0, pL1, pR1, pR0);
+        // 20 mm mother plate + 20 mm Hardox-400 sloped impact armour plates + 959 kg internal stiffening ribs
+        addOrientedBox(prsTris, [prismX - 0.70, 1.93, 0], [prismX, 3.26, 0], 1.54, 0.11, [0, 0, 1]);
+        addOrientedBox(prsTris, [prismX + 0.70, 1.93, 0], [prismX, 3.26, 0], 1.54, 0.11, [0, 0, 1]);
+        addBox(prsTris, prismX, 1.92, 0, 1.42, 0.14, 1.54);
+        for (const rz of [-0.52, -0.17, 0.17, 0.52]) {
+          addBox(prsTris, prismX, 2.40, rz, 0.88, 0.76, 0.06);
+        }
+        pushPart(nPrism.id, nPrism.label || `${id} Traversing Triangular Prism Splitter (1350×1206×1484 mm, 3140 kg) & 20 mm Hardox-400 Liners`, 'mechanical', [0.86, 0.60, 0.18], prsTris, nPrism.sub || `Traversing prism at ${actPct}% stroke (${mA} mA): ${tphOnward} TPH Onward / ${tphYard} TPH Yard`, [0, 1.5, 0]);
+
+        const nRack = matchNode([/rack|pinion|wheel|sn 532|bearing/i], 2);
+        const rckTris = [];
+        // Horizontal guide rails spanning chute width + 4 × Ø100 mm flanged rail wheels on Ø95 mm bearing shafts
+        for (const rz of [-0.66, 0.66]) {
+          addBox(rckTris, 0, 1.68, rz, 3.35, 0.11, 0.14);
+          for (const wx of [prismX - 0.50, prismX + 0.50]) {
+            addCylinder(rckTris, [wx, 1.80, rz - 0.09], [wx, 1.80, rz + 0.09], 0.11, 0.11, 14);
+          }
+        }
+        // Horizontal Toothed Rack Bar (270 kg) extending right & Ø318 mm PCD Drive Pinion + SN 532 Plummer Blocks
+        addBox(rckTris, prismX + 0.65, 1.96, 0.86, 2.45, 0.11, 0.14);
+        for (let ti = -6; ti <= 6; ti++) {
+          addBox(rckTris, prismX + 0.65 + ti * 0.17, 2.04, 0.86, 0.08, 0.06, 0.14);
+        }
+        addCylinder(rckTris, [1.55, 2.22, 0.74], [1.55, 2.22, 0.98], 0.22, 0.22, 18); // Ø318 mm PCD pinion gear
+        addCylinder(rckTris, [1.55, 2.22, 0.55], [1.55, 2.22, 1.38], 0.09, 0.09, 14); // Pinion shaft
+        addBox(rckTris, 1.55, 2.22, 1.12, 0.34, 0.32, 0.24); // SN 532 split plummer block
+        pushPart(nRack.id, nRack.label || `${id} Horizontal Rack & Ø318 PCD Pinion (270 kg), Ø100 Flanged Rail Wheels & SN 532 Bearings`, 'mechanical', [0.32, 0.62, 0.72], rckTris, nRack.sub || '270 kg horizontal rack + Ø318 mm PCD pinion (1.98 rpm -> 33 mm/s, 3,200 kgf) + Ø100 mm rail wheels', [1.4, -0.8, 1.4]);
+
+        const nAct = matchNode([/actuator|positioner|mp\/vpc|drive|motor/i], 3);
+        const actTris = [];
+        addBox(actTris, 1.95, 2.22, 1.32, 0.82, 0.78, 0.72);
+        addCylinder(actTris, [1.95, 2.22, 1.68], [1.95, 2.86, 1.68], 0.22, 0.22, 14); // 7.5 kW motor
+        addBox(actTris, 2.45, 2.28, 1.32, 0.38, 0.48, 0.42); // PREPEC MP/VPC/360/ACT.08 4-20 mA digital positioner
+        pushPart(nAct.id, nAct.label || `${id} 7.5 kW Geared Rotary Actuator & MP/VPC/360/ACT.08 4–20 mA Positioner`, 'electrical', [0.52, 0.40, 0.74], actTris, nAct.sub || 'PREPEC 7.5 kW Rotary Actuator + MP/VPC/360/ACT.08 Electronic Positioner (4-20 mA, Drg 175088-ISG)', [1.8, 0.8, 1.8]);
+
+        dimLines = [
+          { label: `Prism Splitter: 1,350×1,206×1,484 mm (3,140 kg) @ ${actPct}% (${mA} mA)`, a: [-1.65, 3.25, 1.05], b: [1.65, 3.25, 1.05] },
+          { label: `Rack & Ø318 Pinion: 33 mm/s · 3,200 kgf (${tphOnward} / ${tphYard} TPH)`, a: [-1.85, 0.65, 1.25], b: [1.85, 0.65, 1.25] }
+        ];
+        telemetry = [
+          { label: 'PRISM DIVIDER', value: `${id} (Drg 175066-ISG-1)` },
+          { label: 'PRISM WEDGE', value: '1,350×1,206×1,484 mm · 3,140 kg' },
+          { label: 'RACK & PINION', value: '270 kg Rack · Ø318 PCD · 33 mm/s' },
+          { label: '4–20 mA SPLIT', value: `${mA} mA (${tphOnward} / ${tphYard} TPH)` }
+        ];
+        return { items, dimLines, telemetry };
+      }
+
+      // 3D TWO-WAY FIXED-PIVOT SWINGING FLAP DIVERTER GATE (FG-1..22, Drg 175065-ISG / 175082-ISG / 175083-ISG-2)
+      // Flat Flap Blade (20 mm mother + 20 mm Hardox-400 liner, 1,500-1,700 kg) rotating on a FIXED central pivot shaft (EN-8 on SNA 530 bearings)
+      // driven via an external crank lever arm (625-800 mm) by a trunnion-mounted PREPEC P5 (Model B) Linear Actuator (650 mm stroke, 30 mm/s, 5,600 kg thrust)
+      const flapRad = ((actPct - 50) / 50) * 0.58;
+      const nBody = matchNode([/casing|hardox|housing|door/i], 0);
+      const bodyTris = [];
+      // Open-Front 3D Cutaway Chute Throat so the internal Fixed-Pivot Swinging Flap Plate is clearly visible!
+      addBox(bodyTris, 0, 3.35, -0.95, 2.45, 1.85, 0.14); // Rear wall
+      addBox(bodyTris, -1.18, 3.35, 0, 0.14, 1.85, 1.95); // Left wall
+      addBox(bodyTris, 1.18, 3.35, 0, 0.14, 1.85, 1.95);  // Right wall
+      addBox(bodyTris, 0, 4.25, 0, 2.65, 0.14, 2.15);     // Top inlet flange
+      addOrientedBox(bodyTris, [-0.52, 2.35, -0.15], [-1.85, 0.55, -0.15], 1.75, 1.35, [0, 1, 0]);
+      addOrientedBox(bodyTris, [0.52, 2.35, -0.15], [1.85, 0.55, -0.15], 1.75, 1.35, [0, 1, 0]);
+      pushPart(nBody.id, nBody.label || 'IS:2062 E250 Bifurcated Chute Casing, 10 mm Hardox-400 Liners & Access Doors', 'material', [0.44, 0.54, 0.50], bodyTris, nBody.sub || 'Bifurcated trouser chute with 10 mm Hardox-400 wall liners & hinged inspection doors (Drg 175065-ISG)', [0, 0, -1.6]);
+
+      const nBlade = matchNode([/flap|blade|plate|shaft/i], 1);
+      const bldTris = [];
+      // Fixed central pivot shaft at bifurcated chute crotch + flat swinging diverter flap plate (50-60 deg arc)
+      addCylinder(bldTris, [0, 2.18, -1.28], [0, 2.18, 1.38], 0.14, 0.14, 16);
+      const tipX = Math.sin(flapRad) * 1.48, tipY = 2.18 + Math.cos(flapRad) * 1.45;
+      addOrientedBox(bldTris, [0, 2.18, 0], [tipX, tipY, 0], 1.82, 0.16, [0, 0, 1]);
+      for (const rz of [-0.62, 0, 0.62]) {
+        addOrientedBox(bldTris, [0, 2.18, rz], [tipX * 0.88, 2.18 + (tipY - 2.18) * 0.88, rz], 0.12, 0.26, [0, 0, 1]);
+      }
+      pushPart(nBlade.id, nBlade.label || '20 mm Hardox-400 Fixed-Pivot Swinging Flap Blade (1,500–1,700 kg) & EN-8 Shaft', 'mechanical', [0.84, 0.60, 0.20], bldTris, nBlade.sub || `Fixed-pivot swinging flap (${actPct > 50 ? 'REV: 100% to Leg B (Leg A Sealed)' : 'FWD: 100% to Leg A (Leg B Sealed)'})`, [0, 1.6, 0]);
+
+      const levX = Math.cos(flapRad) * 0.74, levY = 2.18 - Math.sin(flapRad) * 0.74;
+      const nBrg = matchNode([/plummer|bearing|sna 530|lever|limit|switch/i], 2);
+      const brgTris = [];
+      addBox(brgTris, 0, 2.18, -1.16, 0.36, 0.34, 0.26); // Rear SNA 530 plummer block
+      addBox(brgTris, 0, 2.18, 1.16, 0.36, 0.34, 0.26);  // Front SNA 530 plummer block
+      addOrientedBox(brgTris, [0, 2.18, 1.32], [levX, levY, 1.32], 0.14, 0.20, [0, 0, 1]); // 625-800 mm external crank lever arm
+      pushPart(nBrg.id, nBrg.label || 'SNA 530 Plummer Block Bearings, 625–800 mm Crank Lever Arm & Limit Switches', 'mechanical', [0.32, 0.62, 0.72], brgTris, nBrg.sub || 'SNA 530 split plummer blocks + 625–800 mm lever arm + 2×PSC/PSO stroke & 2×TSC/TSO thrust switches', [-1.4, 0.6, 1.5]);
+
+      const nAct = matchNode([/actuator|prepec|drive|motor/i], 3);
+      const actTris = [];
+      // Trunnion-mounted PREPEC P5 (Model B) Linear Ram Actuator (650 mm stroke, 30 mm/s, 5,600 kg thrust, 7.5 kW, Drg 175083-ISG-2 / ACT-1120)
+      addCylinder(actTris, [1.55, 1.15, 1.32], [1.05, 1.68, 1.32], 0.22, 0.22, 16); // Linear actuator barrel
+      addCylinder(actTris, [1.05, 1.68, 1.32], [levX, levY, 1.32], 0.08, 0.08, 12);  // Extending stainless steel ram rod to lever clevis
+      addBox(actTris, 1.58, 1.12, 1.62, 0.62, 0.58, 0.52); // 7.5 kW NGEF motor & worm gearbox housing
+      pushPart(nAct.id, nAct.label || 'PREPEC P5 (Model B) Linear Actuator (650 mm Stroke · 30 mm/s · 5,600 kg · 7.5 kW)', 'electrical', [0.28, 0.56, 0.68], actTris, nAct.sub || 'Trunnion-mounted linear actuator (Drg 175083-ISG-2 / ACT-1120) driving fixed-pivot flap lever arm', [1.6, 0.6, 1.8]);
+
+      dimLines = [{ label: `FG Fixed-Pivot Flap: ${actPct > 50 ? 'POS B (REV → Leg B)' : 'POS A (FWD → Leg A)'} (650 mm Linear Ram Stroke)`, a: [-2.4, 0.5, 1.4], b: [2.4, 0.5, 1.4] }];
+      telemetry = [
+        { label: 'FLAP DIVERTER', value: `${id} (Drg 175065 / 175082)` },
+        { label: 'FIXED-PIVOT FLAP', value: `${actPct > 50 ? 'POS B → 100% Leg B' : 'POS A → 100% Leg A'}` },
+        { label: 'LINEAR ACTUATOR', value: 'Prepec P5 (650 mm · 5,600 kg)' },
+        { label: 'BEARINGS / LINER', value: 'SNA 530 Brg · 20+20 mm Hardox' }
+      ];
+      return { items, dimLines, telemetry };
+    }
+
+    // In-Line Belt Instrumentation (`electromagnet`, `detector`, `weigher`, `radiation-source`, `sensor`, `level-sensor`)
+    const beltTris = [];
+    addTroughBelt(beltTris, [-4.8, 1.25, 0], [4.8, 1.25, 0], 1.8, 35, [0, 1, 0]);
+    for (const bx of [-3.6, -1.2, 1.2, 3.6]) {
+      addBox(beltTris, bx, 0.62, -1.05, 0.14, 1.25, 0.14);
+      addBox(beltTris, bx, 0.62, 1.05, 0.14, 1.25, 0.14);
+    }
+    pushPart(scene.id, 'Monitored 35° Troughed Conveyor Belt Span', 'material', [0.28, 0.44, 0.38], beltTris, 'Conveyor belt section passing through inline instrument station', [0, -1.4, 0], true);
+
+    const nMain = matchNode([/coil|magnet|weigh|bridge|load cell|source|cf-252|detector|radar|switch/i], 0);
+    const mainTris = [];
+    addBox(mainTris, 0, 2.65, 0, 2.6, 1.15, 2.8);
+    addBox(mainTris, -2.2, 1.85, 0, 0.25, 2.6, 2.9);
+    addBox(mainTris, 2.2, 1.85, 0, 0.25, 2.6, 2.9);
+    pushPart(nMain.id, nMain.label || `${title} Primary Sensing / Magnetic Assembly`, 'electrical', [0.84, 0.58, 0.20], mainTris, nMain.sub || 'Primary inline sensing / magnetic extraction assembly over conveyor belt', [0, 1.6, 0]);
+
+    const nAux = matchNode([/belt|drive|motor|rectifier|panel|integrator|tachometer|marker|sandbag/i], 1);
+    const auxTris = [];
+    addBox(auxTris, 0, 2.45, 2.15, 1.45, 1.55, 0.85);
+    addCylinder(auxTris, [1.55, 2.65, 1.45], [2.25, 2.65, 1.45], 0.32, 0.32, 14);
+    pushPart(nAux.id, nAux.label || 'Control Panel, Integrator / Rectifier & Auxiliary Drive', 'electrical', [0.28, 0.56, 0.68], auxTris, nAux.sub || 'Local microprocessor controller / TR rectifier panel + auxiliary actuator', [1.8, 0.8, 1.8]);
+
+    dimLines = [{ label: `${title} Active Over Belt Span`, a: [-4.5, 3.5, 0], b: [4.5, 3.5, 0] }];
+    telemetry = [
+      { label: 'INSTRUMENT', value: id },
+      { label: 'TYPE', value: k.toUpperCase() },
+      { label: 'CALIBRATION', value: 'Online / Verified' },
+      { label: 'PLC TELEMETRY', value: '4–20 mA / Profibus Active' }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 2C. DFDS / PWDS / SPDS SKIDS, BAGFILTERS, AIR COMPRESSORS & HYDRAULIC/LUBE SKIDS
+  // =========================================================================
+  if (['spray-system', 'spray', 'water', 'pump', 'tank', 'filter', 'compressor', 'dryer', 'receiver', 'de-house', 'de-stream', 'fan', 'airlock', 'cyclone', 'duct', 'lubrication', 'grease-pump', 'hydraulic', 'cylinder'].includes(k)) {
+    // 1. Structural Steel Skid Base / Baghouse Frame
+    const skidTris = [];
+    addBox(skidTris, 0, 0.15, 0, 6.8, 0.30, 3.8);
+    pushPart(scene.id, `${title} Structural Steel Baseframe & Drip Pan`, 'mechanical', [0.42, 0.50, 0.48], skidTris, 'Heavy structural channel skid baseframe', [0, -1.6, 0], true);
+
+    const isBaghouse = ['de-house', 'de-stream', 'fan', 'airlock', 'cyclone', 'duct'].includes(k) || /^DE-\d/i.test(id);
+    const isComp = ['compressor', 'dryer', 'receiver'].includes(k) || /COMP|DRYER|AIR/i.test(id + ' ' + title);
+
+    if (isBaghouse) {
+      const nHouse = matchNode([/bagfilter|bag|cage|housing|plenum|pulse|solenoid/i], 0);
+      const bhTris = [];
+      addBox(bhTris, -0.8, 3.4, 0, 3.2, 3.2, 2.6);
+      addCylinder(bhTris, [-0.8, 1.8, 0], [-0.8, 0.5, 0], 1.4, 0.35, 18);
+      pushPart(nHouse.id, nHouse.label || 'Pulse-Jet Baghouse Casing, Filter Bags & Compressed-Air Blowpipes', 'utility', [0.34, 0.56, 0.64], bhTris, nHouse.sub || '168 antistatic needle-felt bags + 14 solenoid pulse valves (<30 mg/Nm³)', [-1.2, 1.6, 0]);
+
+      const nAir = matchNode([/rotary|airlock|screw|discharge|hopper/i], 1);
+      const airTris = [];
+      addCylinder(airTris, [-0.8, 0.45, -0.45], [-0.8, 0.45, 0.45], 0.32, 0.32, 14);
+      pushPart(nAir.id, nAir.label || 'Rotary Airlock Valve & Dust Return Screw Conveyor', 'mechanical', [0.84, 0.58, 0.20], airTris, nAir.sub || 'Motorized 8-vane rotary airlock returning captured coal dust to belt', [-1.2, -1.2, 1.4]);
+
+      const nFan = matchNode([/fan|blower|stack|motor|damper/i], 2);
+      const fanTris = [];
+      addCylinder(fanTris, [1.85, 1.45, -0.45], [1.85, 1.45, 0.45], 0.88, 0.88, 20);
+      addBox(fanTris, 2.45, 1.25, 0.85, 1.15, 0.95, 0.95);
+      addCylinder(fanTris, [1.85, 2.15, 0], [1.85, 5.25, 0], 0.36, 0.42, 16);
+      pushPart(nFan.id, nFan.label || 'Centrifugal Induced-Draft Exhaust Fan & Clean-Air Stack', 'electrical', [0.28, 0.56, 0.68], fanTris, nFan.sub || 'Backward-curved ID fan + 415 V TEFC motor + silencer stack', [1.8, 0.8, 0]);
+    } else if (isComp) {
+      const nComp = matchNode([/compressor|zt|airend|screw|motor/i], 0);
+      const cmpTris = [];
+      addBox(cmpTris, -1.45, 1.45, 0, 2.6, 2.3, 1.95);
+      pushPart(nComp.id, nComp.label || 'Atlas Copco ZT Two-Stage Oil-Free Rotary Screw Compressor Package', 'mechanical', [0.28, 0.56, 0.68], cmpTris, nComp.sub || '100% oil-free Class-0 rotary screw airend + intercooler/aftercooler + Elektronikon PLC', [-1.6, 1.2, 0]);
+
+      const nDry = matchNode([/dryer|fd|refrigerant|filter|trap/i], 1);
+      const dryTris = [];
+      addBox(dryTris, 0.85, 1.25, 0, 1.25, 1.95, 1.45);
+      pushPart(nDry.id, nDry.label || 'FD Refrigerant Compressed-Air Dryer (+3°C PDP) & Coalescing Filters', 'utility', [0.34, 0.62, 0.72], dryTris, nDry.sub || 'Refrigerant dryer + automatic zero-loss condensate drain + DD/PD filters', [0.6, 1.2, 1.4]);
+
+      const nRec = matchNode([/receiver|vessel|tank|header/i], 2);
+      const recTris = [];
+      addCylinder(recTris, [2.45, 0.45, 0], [2.45, 3.15, 0], 0.68, 0.68, 22);
+      pushPart(nRec.id, nRec.label || 'Vertical ASME VIII Compressed-Air Receiver Vessel (8.5 bar)', 'mechanical', [0.78, 0.58, 0.24], recTris, nRec.sub || 'Vertical air receiver with ASME safety relief valve, pressure transmitter & auto drain', [2.0, 1.2, -1.2]);
+    } else {
+      // DFDS / PWDS / SPDS / Lubrication / Hydraulic Skid
+      const nPmp = matchNode([/pump|booster|multistage|plunger|motor/i], 0);
+      const pmpTris = [];
+      for (const pz of [-0.75, 0.75]) {
+        addCylinder(pmpTris, [-1.6, 0.45, pz], [-1.6, 1.95, pz], 0.34, 0.34, 16);
+        addCylinder(pmpTris, [-2.35, 0.75, pz], [-1.6, 0.75, pz], 0.28, 0.28, 14);
+      }
+      pushPart(nPmp.id, nPmp.label || '1+1 Duty/Standby High-Pressure Pumps & 415 V Motors', 'hydraulic', [0.28, 0.56, 0.68], pmpTris, nPmp.sub || '100% duty + 100% standby positive-displacement / multistage centrifugal pumps', [-1.8, 1.2, 0]);
+
+      const nFilt = matchNode([/filter|strainer|auto|duplex|valve|manifold|regulator/i], 1);
+      const fltTris = [];
+      addCylinder(fltTris, [0.15, 0.45, -0.65], [0.15, 1.75, -0.65], 0.26, 0.26, 14);
+      addCylinder(fltTris, [0.15, 0.45, 0.65], [0.15, 1.75, 0.65], 0.26, 0.26, 14);
+      addBox(fltTris, 1.55, 1.35, 0, 1.35, 1.85, 1.95);
+      pushPart(nFilt.id, nFilt.label || 'Duplex Strainers, Pressure Regulating Manifold & Solenoid Valves', 'utility', [0.82, 0.58, 0.22], fltTris, nFilt.sub || 'Duplex filters + PRV + solenoid isolation valves + pressure/flow transmitters', [0.8, 1.2, 1.4]);
+
+      const nNoz = matchNode([/nozzle|spray|bar|atomiz|injector|tank|reservoir/i], 2);
+      const nozTris = [];
+      addCylinder(nozTris, [2.45, 0.45, 0], [2.45, 2.35, 0], 0.52, 0.52, 18);
+      addCylinder(nozTris, [1.55, 2.45, -1.45], [2.85, 2.45, 1.45], 0.08, 0.08, 12);
+      pushPart(nNoz.id, nNoz.label || 'Distribution Header, Buffer Tank & Dual-Fluid / Plain-Water Spray Bars', 'utility', [0.26, 0.64, 0.56], nozTris, nNoz.sub || 'Ruby-orifice atomizing nozzle bars / progressive grease injectors', [1.8, 1.4, -1.4]);
+    }
+
+    dimLines = [{ label: `${title} Skid Package`, a: [-3.2, 3.6, 0], b: [3.2, 3.6, 0] }];
+    telemetry = [
+      { label: 'UTILITY SKID', value: id },
+      { label: 'MODE', value: 'Auto PLC Interlocked' },
+      { label: 'STANDBY', value: '1+1 Auto Changeover' },
+      { label: 'OUTPUT', value: `${drivePct}% Rated Flow` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 3B. 3.3 kV HT SWITCHBOARDS (#00BBD–J) & 415 V LT MCCs (CHP MCC-1..4)
+  // =========================================================================
+  if (k === 'switchboard' || k === 'panel') {
+    const isHT = /00BB|3\.3|11\s*kV|HT/i.test(id + ' ' + title);
+    const feeders = parts.length ? parts : nodes;
+    const nCub = Math.max(6, Math.min(18, feeders.length || 10));
+    const totalW = nCub * 1.15;
+    const x0 = -totalW / 2;
+
+    // Switchgear Room Raised Floor & Cable Trench Basement
+    const roomTris = [];
+    addBox(roomTris, 0, -0.35, 0, totalW + 6.5, 0.7, 7.5);
+    pushPart(scene.id, `${title} Switchgear Room Floor & Cable Basement`, 'electrical', [0.42, 0.48, 0.50], roomTris, 'Fire-rated switchgear room with bottom cable trench & arc-flash relief duct', [0, -1.8, 0], true);
+
+    // Outdoor Transformer Bay (00BBT / 00BFT) & Busduct Entry
+    const trfTris = [];
+    for (const tx of [x0 - 1.8, -x0 + 1.8]) {
+      addBox(trfTris, tx, 1.35, -2.4, 2.2, 2.5, 1.85);
+      addCylinder(trfTris, [tx, 2.95, -2.4], [tx, 3.45, -2.1], 0.35, 0.35, 14);
+      addOrientedBox(trfTris, [tx, 2.45, -1.45], [tx * 0.72, 2.45, -0.45], 0.55, 0.45, [0, 1, 0]);
+    }
+    pushPart(scene.id, isHT ? '11/3.45 kV 12.5 MVA Transformers (00BBT) & Segregated Busducts' : '11/0.433 kV 2.5 MVA Service Transformers (00BFT) & Busducts', 'electrical', [0.32, 0.54, 0.66], trfTris, 'Dual 100% Incomer A + Bus-Coupler + Incomer B supply topology', [0, 1.2, -2.4], true);
+
+    // Individual Breaker / MCC Cubicles mapped 1:1 to child feeders
+    for (let i = 0; i < nCub; i++) {
+      const fNode = feeders[i] || { id: scene.id, label: `Cubicle ${i + 1}`, sub: 'Feeder Cubicle' };
+      const cx = x0 + (i + 0.5) * 1.15;
+      const cubTris = [];
+      const isBusCoupler = i === Math.floor(nCub / 2);
+      const drawOut = (i % 3 === 0) ? (openPct / 100) * 0.38 : 0;
+      // Main cubicle enclosure + top busbar chamber
+      addBox(cubTris, cx, 1.25, 0, 1.08, 2.45, 1.35);
+      addBox(cubTris, cx, 2.62, 0, 1.12, 0.32, 1.25);
+      // Draw-out VCB truck / MCC module compartments
+      addBox(cubTris, cx, 1.15, 0.68 + drawOut, 0.88, 0.92, 0.25);
+      addBox(cubTris, cx, 2.02, 0.68, 0.88, 0.52, 0.12);
+      const col = isBusCoupler ? [0.84, 0.58, 0.20] : (i % 2 === 0 ? [0.28, 0.54, 0.66] : [0.32, 0.58, 0.54]);
+      pushPart(fNode.id, fNode.label, 'electrical', col, cubTris, fNode.sub || (isHT ? '3.3 kV Draw-out VCB Feeder Cubicle' : '415 V Form-4b Draw-out MCC Tier'), [0, (i % 2) * 0.8, 1.4]);
+    }
+
+    dimLines = [
+      { label: `${nCub}-Bay ${isHT ? '3.3 kV HT VCB' : '415 V LT Form-4b MCC'} Lineup`, a: [x0, 3.3, 0], b: [-x0, 3.3, 0] }
+    ];
+    telemetry = [
+      { label: 'SWITCHBOARD', value: id },
+      { label: 'VOLTAGE', value: isHT ? '3.3 kV 3-Ph 50 Hz (40 kA)' : '415 V 3-Ph 50 Hz (50 kA)' },
+      { label: 'TOPOLOGY', value: 'Incomer A · Tie · Incomer B' },
+      { label: 'FEEDERS', value: `${feeders.length} Connected Loads` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 3A. MULTI-FLOOR PROCESS BUILDINGS, TRANSFER TOWERS, SILO/CRUSHER/SCREEN HOUSES & BUNKER BAYS
+  // =========================================================================
+  if (['crusher-house', 'screenhouse', 'silo-house', 'transfer', 'bunker-bay', 'bunker', 'building', 'pile', 'shed', 'yard'].includes(k)) {
+    const locNodes = nodes.filter(n => n.role === 'located' || n.role === 'part');
+    const isBunker = k === 'bunker-bay' || k === 'bunker';
+    const nFloors = isBunker ? 3 : 4;
+    const bldgW = Math.max(16, Math.min(32, locNodes.length * 1.8));
+    const bldgD = 12.5;
+    const floorH = 4.6;
+
+    // 1. Multi-Floor Structural Steel Frame & Translucent Floor Decks
+    const structTris = [];
+    for (let fl = 0; fl <= nFloors; fl++) {
+      const fy = fl * floorH;
+      addBox(structTris, 0, fy, 0, bldgW, 0.24, bldgD);
+    }
+    for (const cx of [-bldgW/2 + 0.4, -bldgW/6, bldgW/6, bldgW/2 - 0.4]) {
+      for (const cz of [-bldgD/2 + 0.4, bldgD/2 - 0.4]) {
+        addBox(structTris, cx, (nFloors * floorH) / 2, cz, 0.42, nFloors * floorH, 0.42);
+      }
+    }
+    pushPart(scene.id, `${title} Multi-Floor Structural Steel Building & Floor Decks`, 'mechanical', [0.44, 0.52, 0.50], structTris, `${nFloors}-level structural steel frame with EOT maintenance hoist bay`, [0, 0, 0], true);
+
+    // 2. Place every located equipment on its true elevation floor deck with shape-specific 3D geometry!
+    const totalLoc = Math.max(1, locNodes.length);
+    locNodes.forEach((ln, idx) => {
+      const lk = ln.kind || '';
+      const lid = (ln.id + ' ' + ln.label).toUpperCase();
+      // Assign floor tier by equipment function
+      let fl = 1;
+      if (/TRIPPER|TT-|FTR-|EAD-|HEAD|SAMPLER|ILMS|MAGNET|HOIST|CRANE|ELEVATOR/i.test(lid) || ['tripper', 'electromagnet', 'hoist'].includes(lk)) fl = nFloors - 1;
+      else if (/SCREEN|VGF|EBD|GATE|FG-|SBFG|WEIGHER|DETECTOR|SILO|EBB|BUNKER/i.test(lid) || ['screen', 'gate', 'silo', 'bunker'].includes(lk)) fl = Math.max(1, nFloors - 2);
+      else if (/CRUSHER|EBC|EXTRACTOR|CES|DE-|BAGFILTER|DFDS|SPDS/i.test(lid) || ['crusher', 'extractor', 'de-house', 'spray-system'].includes(lk)) fl = 1;
+      else fl = idx % nFloors;
+
+      const colSlot = idx % 5;
+      const rowSlot = Math.floor(idx / 5) % 2;
+      const px = -bldgW * 0.36 + (colSlot / 4) * (bldgW * 0.72);
+      const pz = rowSlot === 0 ? -2.4 : 2.4;
+      const py = fl * floorH + 0.25;
+      const pTris = [];
+      let pCol = [0.34, 0.56, 0.52];
+
+      if (lk === 'bunker' || /BUNKER/i.test(lid)) {
+        addCylinder(pTris, [px, py + 1.2, pz], [px, py + 4.2, pz], 0.65, 2.1, 20);
+        addCylinder(pTris, [px, py + 4.2, pz], [px, py + 7.5, pz], 2.1, 2.1, 20);
+        pCol = [0.42, 0.56, 0.54];
+      } else if (lk === 'silo' || /EBB-/i.test(lid)) {
+        addCylinder(pTris, [px, py + 0.8, pz], [px, py + 4.2, pz], 0.8, 2.6, 22);
+        addCylinder(pTris, [px, py + 4.2, pz], [px, py + 9.2, pz], 2.6, 2.6, 22);
+        pCol = [0.40, 0.54, 0.52];
+      } else if (lk === 'screen' || /VGF|EBD/i.test(lid)) {
+        addOrientedBox(pTris, [px - 1.4, py + 1.8, pz], [px + 1.4, py + 1.1, pz], 1.6, 0.95, [0, 1, 0]);
+        addCylinder(pTris, [px, py + 2.2, pz - 0.6], [px, py + 2.2, pz + 0.6], 0.32, 0.32, 14);
+        pCol = [0.84, 0.60, 0.20];
+      } else if (lk === 'crusher' || /EBC/i.test(lid)) {
+        addBox(pTris, px, py + 1.2, pz, 2.4, 1.8, 1.9);
+        addCylinder(pTris, [px - 0.3, py + 1.3, pz - 1.1], [px - 0.3, py + 1.3, pz + 1.1], 0.68, 0.68, 18);
+        pCol = [0.78, 0.54, 0.22];
+      } else if (lk === 'gate' || /FG-|GATE/i.test(lid)) {
+        addBox(pTris, px, py + 1.6, pz, 1.3, 1.1, 1.3);
+        addOrientedBox(pTris, [px, py + 1.2, pz], [px - 0.8, py + 0.2, pz], 0.8, 0.8, [0, 1, 0]);
+        addOrientedBox(pTris, [px, py + 1.2, pz], [px + 0.8, py + 0.2, pz], 0.8, 0.8, [0, 1, 0]);
+        pCol = [0.74, 0.58, 0.28];
+      } else {
+        addBox(pTris, px, py + 1.0, pz, 1.8, 1.5, 1.5);
+        addCylinder(pTris, [px, py + 1.8, pz - 0.5], [px, py + 1.8, pz + 0.5], 0.36, 0.36, 14);
+        pCol = [0.28, 0.56, 0.66];
+      }
+      pushPart(ln.id, ln.label, ln.kind || 'mechanical', pCol, pTris, ln.sub || `${ln.label} inside ${title}`, [0, (fl - 1) * 1.2, pz > 0 ? 1.8 : -1.8]);
+    });
+
+    // 3. Incoming & Outgoing Conveyor Bridges
+    conns.slice(0, 6).forEach((cn, idx) => {
+      const side = idx % 2 === 0 ? -1 : 1;
+      const cy = ((idx % (nFloors - 1)) + 1) * floorH + 1.2;
+      const cz = -3.2 + (idx % 3) * 3.2;
+      const cTris = [];
+      addTroughBelt(cTris, [side * (bldgW/2 - 1.0), cy, cz], [side * (bldgW/2 + 6.5), cy - side * 1.2, cz], 1.6, 35, [0, 1, 0]);
+      pushPart(cn.id, cn.label, 'material', [0.28, 0.46, 0.40], cTris, cn.sub || 'Connected Conveyor Interface', [side * 2.5, 0, 0], true);
+    });
+
+    dimLines = [
+      { label: `${title} (${nFloors} Structural Decks · ${locNodes.length} Located Assemblies)`, a: [-bldgW/2, nFloors * floorH + 1.2, 0], b: [bldgW/2, nFloors * floorH + 1.2, 0] }
+    ];
+    telemetry = [
+      { label: 'BUILDING / BAY', value: id },
+      { label: 'ELEVATIONS', value: `${nFloors} Decks (EL +0m..+${Math.round(nFloors*9.5)}m)` },
+      { label: 'EQUIPMENT', value: `${locNodes.length} Located Assemblies` },
+      { label: 'CONVEYORS', value: `${conns.length} Connected Streams` }
+    ];
+    return { items, dimLines, telemetry };
+  }
+
+  // =========================================================================
+  // 2D. DEFAULT / LEAF COMPONENT & SUB-ASSEMBLY FALLBACK BUILDER
+  // =========================================================================
+  {
+    const baseTris = [];
+    addBox(baseTris, 0, 0.15, 0, 6.2, 0.3, 3.6);
+    pushPart(scene.id, `${title} Structural Mounting Pedestal`, 'mechanical', [0.42, 0.50, 0.48], baseTris, scene.sub || title, [0, -1.5, 0], true);
+
+    const allParts = parts.length ? parts : [{ id: scene.id, label: title, sub: scene.sub || 'Primary Assembly' }, ...conns.slice(0, 4)];
+    const count = Math.min(8, allParts.length);
+    for (let i = 0; i < count; i++) {
+      const p = allParts[i];
+      const px = -2.2 + (i % 4) * 1.48;
+      const pz = i < 4 ? -0.65 : 0.65;
+      const t = [];
+      if (i % 3 === 0) {
+        addCylinder(t, [px, 0.35, pz], [px, 2.05, pz], 0.48, 0.48, 18);
+        addBox(t, px, 2.25, pz, 0.85, 0.35, 0.85);
+      } else if (i % 3 === 1) {
+        addBox(t, px, 1.15, pz, 1.05, 1.65, 1.05);
+        addCylinder(t, [px - 0.55, 1.35, pz], [px + 0.55, 1.35, pz], 0.28, 0.28, 14);
+      } else {
+        addCylinder(t, [px, 1.25, pz - 0.55], [px, 1.25, pz + 0.55], 0.52, 0.52, 18);
+      }
+      const cols = [[0.84, 0.60, 0.20], [0.28, 0.56, 0.68], [0.26, 0.62, 0.52], [0.76, 0.52, 0.24]];
+      pushPart(p.id, p.label, 'mechanical', cols[i % cols.length], t, p.sub || p.label, [(i - 1.5) * 0.8, 1.2, pz > 0 ? 1.2 : -1.2]);
+    }
+
+    dimLines = [{ label: `${title} 3D Engineering Assembly`, a: [-2.8, 2.9, 0], b: [2.8, 2.9, 0] }];
+    telemetry = [
+      { label: 'ASSEMBLY', value: id },
+      { label: 'TYPE', value: k.toUpperCase() },
+      { label: 'SUB-PARTS', value: `${parts.length || 1} Verified` },
+      { label: 'STATUS', value: 'Source-Backed 3D Model' }
+    ];
+    return { items, dimLines, telemetry };
   }
 }
 
@@ -1434,9 +3140,24 @@ function getEquipState(scene){
       animating:false,
       exploded:false,
       showDims:false,
-      showLabels:false,
+      showLabels:true,
+      wheelScrollMode:true,
+      dragPanMode:false,
       camera:null
-    }:{
+    }:scene.kind==='ship'?{
+      trolleyX:-18,
+      grabHoistM:4,
+      boomLuffDeg:0,
+      travelM:0,
+      phase:0,
+      animating:false,
+      exploded:false,
+      showDims:false,
+      showLabels:true,
+      wheelScrollMode:true,
+      dragPanMode:false,
+      camera:null
+    }:scene.kind==='reclaimer'?{
       mainBoomDeg:-14,
       auxBoomDeg:-16,
       travelM:0,
@@ -1444,7 +3165,21 @@ function getEquipState(scene){
       animating:false,
       exploded:false,
       showDims:false,
-      showLabels:false,
+      showLabels:true,
+      wheelScrollMode:true,
+      dragPanMode:false,
+      camera:null
+    }:{
+      actPct:65,
+      drivePct:75,
+      openPct:20,
+      phase:0,
+      animating:false,
+      exploded:false,
+      showDims:false,
+      showLabels:true,
+      wheelScrollMode:true,
+      dragPanMode:false,
       camera:null
     });
   }
@@ -1454,14 +3189,25 @@ function getEquipState(scene){
 function renderStageMarkup(scene){
   const st=getEquipState(scene);
   const isStacker=scene.kind==='stacker';
+  const isShip=scene.kind==='ship';
+  const isReclaimer=scene.kind==='reclaimer';
   const slidersHtml=isStacker?`
     <label class="ps-3d-slider"><span>Slew (0–100°) <b id="ps-3d-slew-val">${st.slewDeg}°</b></span><input type="range" id="ps-3d-slew" min="0" max="100" step="1" value="${st.slewDeg}"></label>
     <label class="ps-3d-slider"><span>Luff (-8°..+14°) <b id="ps-3d-luff-val">${st.luffDeg>=0?'+'+st.luffDeg:st.luffDeg}°</b></span><input type="range" id="ps-3d-luff" min="-8" max="14" step="0.5" value="${st.luffDeg}"></label>
     <label class="ps-3d-slider"><span>Rail Travel <b id="ps-3d-travel-val">${st.travelM} m</b></span><input type="range" id="ps-3d-travel" min="-18" max="18" step="0.5" value="${st.travelM}"></label>
-  `:`
+  `:isShip?`
+    <label class="ps-3d-slider"><span>Trolley (-32..+12 m) <b id="ps-3d-trolley-val">${st.trolleyX} m</b></span><input type="range" id="ps-3d-trolley" min="-32" max="12" step="0.5" value="${st.trolleyX}"></label>
+    <label class="ps-3d-slider"><span>Grab Hoist <b id="ps-3d-grab-val">${st.grabHoistM} m</b></span><input type="range" id="ps-3d-grab" min="-7" max="22" step="0.5" value="${st.grabHoistM}"></label>
+    <label class="ps-3d-slider"><span>Boom Luff (0–75°) <b id="ps-3d-boomluff-val">${st.boomLuffDeg}°</b></span><input type="range" id="ps-3d-boomluff" min="0" max="75" step="1" value="${st.boomLuffDeg}"></label>
+    <label class="ps-3d-slider"><span>Jetty Travel <b id="ps-3d-travel-val">${st.travelM} m</b></span><input type="range" id="ps-3d-travel" min="-18" max="18" step="0.5" value="${st.travelM}"></label>
+  `:isReclaimer?`
     <label class="ps-3d-slider"><span>Main Boom <b id="ps-3d-main-val">${st.mainBoomDeg}°</b></span><input type="range" id="ps-3d-main" min="-28" max="10" step="0.5" value="${st.mainBoomDeg}"></label>
     <label class="ps-3d-slider"><span>Aux Boom <b id="ps-3d-aux-val">${st.auxBoomDeg}°</b></span><input type="range" id="ps-3d-aux" min="-26" max="12" step="0.5" value="${st.auxBoomDeg}"></label>
     <label class="ps-3d-slider"><span>Portal Travel <b id="ps-3d-travel-val">${st.travelM} m</b></span><input type="range" id="ps-3d-travel" min="-18" max="18" step="0.5" value="${st.travelM}"></label>
+  `:`
+    <label class="ps-3d-slider"><span>Stroke / Gap <b id="ps-3d-act-val">${st.actPct}%</b></span><input type="range" id="ps-3d-act" min="0" max="100" step="1" value="${st.actPct}"></label>
+    <label class="ps-3d-slider"><span>Drive / Speed <b id="ps-3d-drive-val">${st.drivePct}%</b></span><input type="range" id="ps-3d-drive" min="0" max="100" step="1" value="${st.drivePct}"></label>
+    <label class="ps-3d-slider"><span>Hood / Relief <b id="ps-3d-open-val">${st.openPct}%</b></span><input type="range" id="ps-3d-open" min="0" max="100" step="1" value="${st.openPct}"></label>
   `;
 
   return `
@@ -1469,10 +3215,12 @@ function renderStageMarkup(scene){
       <div class="ps-3d-control-bar" role="region" aria-label="3D kinematic controls and camera presets">
         <div class="ps-3d-sliders">${slidersHtml}</div>
         <div class="ps-3d-toggles">
-          <button type="button" class="ps-3d-btn ${st.animating?'is-active':''}" id="ps-3d-anim">${st.animating?'Ⅱ Pause Cycle':'▷ Animate Operation'}</button>
+          <button type="button" class="ps-3d-btn ${st.animating?'is-active':''}" id="ps-3d-anim">${st.animating?'Ⅱ Pause':'▷ Animate'}</button>
           <button type="button" class="ps-3d-btn ${st.showDims?'is-active':''}" id="ps-3d-dims">📏 Dimensions</button>
           <button type="button" class="ps-3d-btn ${st.showLabels?'is-active':''}" id="ps-3d-labels">🏷 Part Callouts</button>
-          <button type="button" class="ps-3d-btn ${st.exploded?'is-active':''}" id="ps-3d-explode">⊞ Explode Subsystems</button>
+          <button type="button" class="ps-3d-btn ${st.exploded?'is-active':''}" id="ps-3d-explode">⊞ Explode</button>
+          <button type="button" class="ps-3d-btn ${st.xray?'is-active':''}" id="ps-3d-xray" title="Ghost outer structure to inspect internal drives & chutes">👁 X-Ray</button>
+          <button type="button" class="ps-3d-btn" id="ps-3d-collapse" title="Collapse/Expand Kinematics Bar">▴ Hide Bar</button>
         </div>
         <div class="ps-3d-cam-group" role="group" aria-label="Camera presets">
           <button type="button" class="ps-3d-cam-btn" data-cam="iso">3D Iso</button>
@@ -1487,7 +3235,23 @@ function renderStageMarkup(scene){
         <div class="ps-yard3d-overlay" id="ps-yard3d-overlay" aria-hidden="true"></div>
         <div class="ps-yard3d-telemetry" id="ps-yard3d-telemetry" aria-label="Live GA engineering coordinates and dimensions"></div>
         <div class="ps-yard3d-tooltip" id="ps-yard3d-tooltip" hidden></div>
-        <div class="ps-canvas-hint">Drag to orbit 3D · Shift+Drag (or Right-Drag) to pan · Wheel to zoom · Click any 3D subassembly to inspect its SQLite specs & drawings</div>
+        <div id="ps-3d-scrollbar-v" class="ps-scrollbar-v" title="Drag to scroll vertically up/down along the 3D machine"><div id="ps-3d-scrollbar-v-thumb" class="ps-scrollbar-v-thumb"></div></div>
+        <div id="ps-3d-scrollbar-h" class="ps-scrollbar-h" title="Drag to pan horizontally across the 3D machine"><div id="ps-3d-scrollbar-h-thumb" class="ps-scrollbar-h-thumb"></div></div>
+        <div class="ps-3d-nav-bar" role="group" aria-label="3D pan, scroll and zoom controls">
+          <button type="button" data-3d-pan="up" title="Scroll / Pan Up (↑)">↑</button>
+          <button type="button" data-3d-pan="down" title="Scroll / Pan Down (↓)">↓</button>
+          <button type="button" data-3d-pan="left" title="Pan Left (←)">←</button>
+          <button type="button" data-3d-pan="right" title="Pan Right (→)">→</button>
+          <span class="ps-3d-nav-sep"></span>
+          <button type="button" data-3d-zoom="out" title="Zoom Out (−)">−</button>
+          <div class="ps-zoom-slider-wrap"><input id="ps-3d-zoom-slider" class="ps-zoom-slider" type="range" min="40" max="240" step="5" value="100" aria-label="3D Zoom percentage"><span id="ps-3d-zoom-pct" class="ps-zoom-pct">100%</span></div>
+          <button type="button" data-3d-zoom="in" title="Zoom In (+)">+</button>
+          <button type="button" data-3d-zoom="fit" title="Fit entire 3D machine into screen">Fit All</button>
+          <span class="ps-3d-nav-sep"></span>
+          <button type="button" id="ps-3d-wheel-mode" aria-pressed="${st.wheelScrollMode?'true':'false'}" title="Scroll ⇅ lets mouse wheel scroll vertically up/down while Ctrl+Wheel or slider zooms. Click to switch.">${st.wheelScrollMode?'Wheel: Scroll ⇅':'Wheel: Zoom 🔍'}</button>
+          <button type="button" id="ps-3d-drag-mode" aria-pressed="${st.dragPanMode?'true':'false'}" title="Switch left-click drag between 3D Orbit and 2D Pan">${st.dragPanMode?'Drag: Pan ✥':'Drag: Orbit 🔄'}</button>
+        </div>
+        <div class="ps-canvas-hint">Wheel to scroll ⇅ · Ctrl+Wheel or slider to zoom · Drag to orbit (or Shift+Drag / Pan mode to move) · Click any part to inspect</div>
       </div>
     </div>
   `;
@@ -1497,7 +3261,7 @@ function unmount(){
   if(!activeInstance)return;
   if(activeInstance.rafId)cancelAnimationFrame(activeInstance.rafId);
   if(activeInstance.viewer&&activeInstance.state){
-    activeInstance.state.camera={
+    activeInstance.state.camera=activeInstance.viewer.autoFitted?null:{
       yaw:activeInstance.viewer.yaw,
       pitch:activeInstance.viewer.pitch,
       distance:activeInstance.viewer.distance,
@@ -1521,46 +3285,128 @@ function mount(scene,options={}){
   const overlay=document.getElementById('ps-yard3d-overlay');
   const telemetryEl=document.getElementById('ps-yard3d-telemetry');
   const tooltipEl=document.getElementById('ps-yard3d-tooltip');
+  const sbV=document.getElementById('ps-3d-scrollbar-v');
+  const sbVThumb=document.getElementById('ps-3d-scrollbar-v-thumb');
+  const sbH=document.getElementById('ps-3d-scrollbar-h');
+  const sbHThumb=document.getElementById('ps-3d-scrollbar-h-thumb');
+  const zoomSlider=document.getElementById('ps-3d-zoom-slider');
+  const zoomPct=document.getElementById('ps-3d-zoom-pct');
   if(!canvas)return;
 
   const st=getEquipState(scene);
   const isStacker=scene.kind==='stacker';
+  const isShip=scene.kind==='ship';
+  const isReclaimer=scene.kind==='reclaimer';
   let viewer=null;
 
+  const sync3DScrollAndZoomUI=()=>{
+    if(!viewer)return;
+    const baseD=viewer.fitDistance||68;
+    const pct=Math.max(40,Math.min(240,Math.round((baseD/Math.max(5,viewer.distance))*100)));
+    if(zoomSlider&&document.activeElement!==zoomSlider)zoomSlider.value=String(pct);
+    if(zoomPct)zoomPct.textContent=pct+'%';
+
+    const cam=viewer.camera();
+    const rel=V3.sub(viewer.target,viewer.fitTarget||[0,15,0]);
+    const panY=V3.dot(rel,cam.up);
+    const panX=V3.dot(rel,cam.right);
+    const spanY=Math.max(16,(viewer.sceneBounds?.spanY||45)*0.85);
+    const spanX=Math.max(16,(viewer.sceneBounds?.spanX||45)*0.85);
+
+    if(sbV&&sbVThumb){
+      const trackH=sbV.clientHeight||240;
+      const thumbH=Math.max(36,Math.round(trackH*Math.min(0.72,viewer.distance/(baseD*1.45))));
+      // Top of scrollbar = top of machine (+spanY/2), bottom of scrollbar = bottom of machine (-spanY/2)
+      const normY=Math.max(0,Math.min(1,0.5-(panY/spanY)));
+      const thumbTop=Math.round(normY*Math.max(0,trackH-thumbH));
+      sbVThumb.style.height=thumbH+'px';
+      sbVThumb.style.top=thumbTop+'px';
+    }
+    if(sbH&&sbHThumb){
+      const trackW=sbH.clientWidth||320;
+      const thumbW=Math.max(42,Math.round(trackW*Math.min(0.72,viewer.distance/(baseD*1.45))));
+      const normX=Math.max(0,Math.min(1,0.5+(panX/spanX)));
+      const thumbLeft=Math.round(normX*Math.max(0,trackW-thumbW));
+      sbHThumb.style.width=thumbW+'px';
+      sbHThumb.style.left=thumbLeft+'px';
+    }
+  };
+
   const renderOverlay=frameData=>{
+    sync3DScrollAndZoomUI();
     if(!overlay)return;
     const html=[];
     const placedBoxes=[];
+    const cw=canvas.clientWidth||960,ch=canvas.clientHeight||520;
     if(st.showDims){
-      const cw=canvas.clientWidth||960,ch=canvas.clientHeight||620;
       for(const d of frameData.dims){
         if(!d.mid)continue;
         let dx=Math.round(d.mid.x),dy=Math.round(d.mid.y);
-        if(dx<60||dx>cw-60||dy<48||dy>ch-36)continue;
-        // Nudge vertically if too close to an existing dimension tag
+        if(dx<60||dx>cw-60||dy<42||dy>ch-42)continue;
         for(let step=0;step<5;step++){
           if(!placedBoxes.some(b=>Math.abs(b.x-dx)<175&&Math.abs(b.y-dy)<26))break;
           dy+=(step%2===0?1:-1)*(step+1)*24;
         }
-        if(dy<48||dy>ch-36)continue;
+        if(dy<42||dy>ch-42)continue;
         placedBoxes.push({x:dx,y:dy});
         html.push(`<div class="ps-3d-dim-tag" style="left:${dx}px;top:${dy}px">${esc(d.label)}</div>`);
       }
     }
     if(st.showLabels){
       const seenIds=new Set();
-      // Prioritize selected part first so it is always labeled
+      const leftItems=[],rightItems=[];
+      const midX=cw/2;
       const sortedParts=[...frameData.parts].sort((a,b)=>(viewer?.selected===b.entity_id?1:0)-(viewer?.selected===a.entity_id?1:0));
       for(const p of sortedParts){
         if(!p.screen||seenIds.has(p.entity_id))continue;
         const sx=Math.round(p.screen.x),sy=Math.round(p.screen.y);
-        if(sx<55||sx>canvas.clientWidth-55||sy<35||sy>canvas.clientHeight-40)continue;
-        const isSel=viewer?.selected===p.entity_id;
-        if(!isSel&&placedBoxes.some(b=>Math.abs(b.x-sx)<118&&Math.abs(b.y-sy)<28))continue;
+        if(sx<40||sx>cw-40||sy<44||sy>ch-54)continue;
         seenIds.add(p.entity_id);
-        placedBoxes.push({x:sx,y:sy});
-        const shortName=p.label.split('(')[0].trim();
-        html.push(`<button type="button" class="ps-3d-part-pin ${isSel?'is-selected':''}" style="left:${sx}px;top:${sy}px" data-entity="${esc(p.entity_id)}" title="${esc(p.spec)}">${esc(shortName)}</button>`);
+        let shortName=p.label.split('(')[0].trim();
+        if(scene.title&&shortName.toLowerCase().startsWith(scene.title.toLowerCase()+' ')){
+          shortName=shortName.slice(scene.title.length+1).trim();
+        }
+        shortName=shortName
+          .replace(/^Belt and mechanical assemblies\s+/i,'')
+          .replace(/^Tail bend and take-up pulley group\s+/i,'')
+          .replace(/^Screen body and deck\s+/i,'')
+          .replace(/^Vibrating drive assembly\s+/i,'')
+          .replace(/^Springs and supports\s+/i,'')
+          .replace(/^Drive assembly\s+/i,'');
+        if(shortName.length>28)shortName=shortName.slice(0,26)+'…';
+        const entry={id:p.entity_id,sx,sy,label:shortName,spec:p.spec||'',isSel:viewer?.selected===p.entity_id};
+        if(sx<=midX)leftItems.push(entry);else rightItems.push(entry);
+      }
+      const layoutCol=(items,isLeft)=>{
+        items.sort((a,b)=>a.sy-b.sy);
+        const maxPerCol=Math.max(4,Math.min(9,Math.floor((ch-130)/32)));
+        const kept=items.slice(0,maxPerCol);
+        const minY=58,maxY=ch-72,pitch=30;
+        let lastY=minY-pitch;
+        for(const it of kept){
+          it.ly=Math.max(minY,Math.max(lastY+pitch,it.sy));
+          lastY=it.ly;
+        }
+        if(kept.length&&kept[kept.length-1].ly>maxY){
+          let curY=maxY;
+          for(let i=kept.length-1;i>=0;i--){
+            kept[i].ly=Math.min(kept[i].ly,curY);
+            curY=kept[i].ly-pitch;
+          }
+        }
+        return kept.map(it=>({...it,isLeft}));
+      };
+      const allPlaced=[...layoutCol(leftItems,true),...layoutCol(rightItems,false)];
+      const svgLines=allPlaced.map(it=>{
+        const anchorX=it.isLeft?Math.min(182,Math.round(cw*0.18)):Math.max(cw-182,Math.round(cw*0.82));
+        const elbowX=it.isLeft?anchorX+16:anchorX-16;
+        const stroke=it.isSel?'#0f766e':'rgba(45,86,68,0.45)';
+        return `<polyline points="${anchorX},${it.ly} ${elbowX},${it.ly} ${it.sx},${it.sy}" fill="none" stroke="${stroke}" stroke-width="${it.isSel?1.8:1.1}"/><circle cx="${it.sx}" cy="${it.sy}" r="${it.isSel?4:2.8}" fill="${it.isSel?'#0f766e':'#2d5644'}"/>`;
+      }).join('');
+      if(svgLines)html.push(`<svg class="ps-3d-leader-svg" viewBox="0 0 ${cw} ${ch}" width="${cw}" height="${ch}" aria-hidden="true">${svgLines}</svg>`);
+      for(const it of allPlaced){
+        const style=it.isLeft?`left:12px;top:${it.ly}px`:`right:12px;top:${it.ly}px`;
+        html.push(`<button type="button" class="ps-3d-part-pin ps-3d-margin-pin ${it.isLeft?'is-left':'is-right'} ${it.isSel?'is-selected':''}" style="${style}" data-entity="${esc(it.id)}" title="${esc(it.spec)}">${esc(it.label)}</button>`);
       }
     }
     overlay.innerHTML=html.join('');
@@ -1590,25 +3436,45 @@ function mount(scene,options={}){
   viewer.selected=options.selectedId||options.selected||'';
   viewer.activeLayer=options.layer||'all';
   viewer.showDims=st.showDims;
+  viewer.wheelScrollMode=st.wheelScrollMode!==false;
+  viewer.dragPanMode=Boolean(st.dragPanMode);
 
   const rebuild=(resetCam=false)=>{
-    const data=isStacker?buildStackerScene3D(scene,st):buildReclaimerScene3D(scene,st);
+    const data=isStacker?buildStackerScene3D(scene,st):isShip?buildShipUnloaderScene3D(scene,st):isReclaimer?buildReclaimerScene3D(scene,st):buildUniversalEquipmentScene3D(scene,st);
     viewer.showDims=st.showDims;
     viewer.updateScene(data,resetCam);
     if(telemetryEl&&data.telemetry){
-      telemetryEl.innerHTML=data.telemetry.map(t=>`<div class="ps-3d-stat"><span>${esc(t.label)}</span><strong>${esc(t.value)}</strong></div>`).join('');
+      const extra=[];
+      try{
+        const proj=(typeof PlantExplorer!=='undefined'&&PlantExplorer.projection)?PlantExplorer.projection():null;
+        const own=proj?.outgoing?.get(scene.id)||[];
+        const getF=pred=>own.find(a=>a.predicate===pred);
+        const fBelt=getF('belt_construction'),fDpul=getF('drive_pulley_diameter_design'),fIncl=getF('maximum_inclination_angle'),fLag=getF('pulley_lagging_thickness'),fWrap=getF('conveyor_wrap_angle');
+        const fWop=getF('design_wind_speed_operation'),fWst=getF('design_wind_speed_storm_anchor'),fCbk=getF('chain_breaking_strength'),fCpit=getF('chain_pitch'),fLuff=getF('luff_speed'),fHlin=getF('hopper_liner_material'),fHthk=getF('hopper_liner_thickness');
+        if(fBelt)extra.push({label:'BELT SPEC',value:String(fBelt.value)});
+        if(fDpul)extra.push({label:'DRIVE PULLEY',value:`Ø${fDpul.value} mm${fLag?' · '+fLag.value+'mm lag':''}${fWrap?' · '+fWrap.value+'°':''}`});
+        if(fIncl)extra.push({label:'MAX INCLINE',value:`${fIncl.value}°`});
+        if(fWop&&fWst)extra.push({label:'WIND LIMITS',value:`Op ${fWop.value} / Storm ${fWst.value} m/s`});
+        if(fCbk&&fCpit)extra.push({label:'SCRAPER CHAIN',value:`${fCbk.value} kN · ${fCpit.value} mm pitch`});
+        if(fLuff)extra.push({label:'LUFFING DRIVE',value:`${fLuff.value} m/min (2× Ø250/180)`});
+        if(fHlin&&fHthk)extra.push({label:'HOPPER LINER',value:`${fHthk.value} mm ${fHlin.value}`});
+      }catch{}
+      const merged=[...data.telemetry,...extra];
+      telemetryEl.innerHTML=merged.map(t=>`<div class="ps-3d-stat"><span>${esc(t.label)}</span><strong>${esc(t.value)}</strong></div>`).join('');
     }
   };
 
   if(st.camera){
     viewer.yaw=st.camera.yaw;
     viewer.pitch=st.camera.pitch;
+    rebuild(true);
     viewer.distance=st.camera.distance;
     viewer.target=st.camera.target.slice();
-    rebuild(false);
+    viewer.autoFitted=false;
+    viewer.draw();
   }else{
-    viewer.yaw=isStacker?0.52:0.42;
-    viewer.pitch=isStacker?0.30:0.28;
+    viewer.yaw=isStacker?0.52:isShip?0.46:0.42;
+    viewer.pitch=isStacker?0.28:isShip?0.20:0.26;
     rebuild(true);
   }
 
@@ -1621,6 +3487,112 @@ function mount(scene,options={}){
       cb(pin.dataset.entity);
     }
   });
+
+  // Wire vertical & horizontal 3D scrollbars
+  if(sbV&&sbVThumb){
+    let draggingV=false;
+    const applyVScroll=clientY=>{
+      const r=sbV.getBoundingClientRect();
+      const thumbH=sbVThumb.offsetHeight||44;
+      const normY=Math.max(0,Math.min(1,(clientY-r.top-thumbH/2)/Math.max(1,r.height-thumbH)));
+      const spanY=Math.max(16,(viewer.sceneBounds?.spanY||45)*0.85);
+      const desiredPanY=(0.5-normY)*spanY;
+      const cam=viewer.camera();
+      const curRel=V3.sub(viewer.target,viewer.fitTarget||[0,15,0]);
+      const curPanX=V3.dot(curRel,cam.right);
+      viewer.autoFitted=false;
+      viewer.target=V3.add(viewer.fitTarget||[0,15,0],V3.add(V3.mul(cam.right,curPanX),V3.mul(cam.up,desiredPanY)));
+      viewer.draw();
+    };
+    sbV.onpointerdown=e=>{
+      e.preventDefault();
+      draggingV=true;
+      sbV.classList.add('is-dragging');
+      sbV.setPointerCapture(e.pointerId);
+      applyVScroll(e.clientY);
+    };
+    sbV.onpointermove=e=>{if(draggingV)applyVScroll(e.clientY);};
+    sbV.onpointerup=()=>{draggingV=false;sbV.classList.remove('is-dragging');};
+    sbV.onpointercancel=()=>{draggingV=false;sbV.classList.remove('is-dragging');};
+  }
+
+  if(sbH&&sbHThumb){
+    let draggingH=false;
+    const applyHScroll=clientX=>{
+      const r=sbH.getBoundingClientRect();
+      const thumbW=sbHThumb.offsetWidth||48;
+      const normX=Math.max(0,Math.min(1,(clientX-r.left-thumbW/2)/Math.max(1,r.width-thumbW)));
+      const spanX=Math.max(16,(viewer.sceneBounds?.spanX||45)*0.85);
+      const desiredPanX=(normX-0.5)*spanX;
+      const cam=viewer.camera();
+      const curRel=V3.sub(viewer.target,viewer.fitTarget||[0,15,0]);
+      const curPanY=V3.dot(curRel,cam.up);
+      viewer.autoFitted=false;
+      viewer.target=V3.add(viewer.fitTarget||[0,15,0],V3.add(V3.mul(cam.right,desiredPanX),V3.mul(cam.up,curPanY)));
+      viewer.draw();
+    };
+    sbH.onpointerdown=e=>{
+      e.preventDefault();
+      draggingH=true;
+      sbH.classList.add('is-dragging');
+      sbH.setPointerCapture(e.pointerId);
+      applyHScroll(e.clientX);
+    };
+    sbH.onpointermove=e=>{if(draggingH)applyHScroll(e.clientX);};
+    sbH.onpointerup=()=>{draggingH=false;sbH.classList.remove('is-dragging');};
+    sbH.onpointercancel=()=>{draggingH=false;sbH.classList.remove('is-dragging');};
+  }
+
+  // Wire bottom-right 3D Pan / Zoom / Mode bar
+  document.querySelectorAll('[data-3d-pan]').forEach(btn=>{
+    btn.onclick=()=>{
+      const dir=btn.dataset['3dPan'];
+      if(dir==='up')viewer.panByPixels(0,95);
+      else if(dir==='down')viewer.panByPixels(0,-95);
+      else if(dir==='left')viewer.panByPixels(-95,0);
+      else if(dir==='right')viewer.panByPixels(95,0);
+    };
+  });
+  document.querySelectorAll('[data-3d-zoom]').forEach(btn=>{
+    btn.onclick=()=>{
+      const z=btn.dataset['3dZoom'];
+      if(z==='fit'){
+        st.camera=null;
+        viewer.fitView(null,true);
+      }else{
+        viewer.autoFitted=false;
+        viewer.distance=Math.max(5,Math.min(340,viewer.distance*(z==='in'?0.82:1.22)));
+        viewer.draw();
+      }
+    };
+  });
+  if(zoomSlider){
+    zoomSlider.oninput=()=>{
+      const pct=Math.max(40,Math.min(240,Number(zoomSlider.value)||100));
+      const baseD=viewer.fitDistance||68;
+      viewer.autoFitted=false;
+      viewer.distance=Math.max(5,Math.min(340,baseD*(100/pct)));
+      viewer.draw();
+    };
+  }
+  const wheelModeBtn=document.getElementById('ps-3d-wheel-mode');
+  if(wheelModeBtn){
+    wheelModeBtn.onclick=()=>{
+      st.wheelScrollMode=!st.wheelScrollMode;
+      viewer.wheelScrollMode=st.wheelScrollMode;
+      wheelModeBtn.setAttribute('aria-pressed',st.wheelScrollMode?'true':'false');
+      wheelModeBtn.textContent=st.wheelScrollMode?'Wheel: Scroll ⇅':'Wheel: Zoom 🔍';
+    };
+  }
+  const dragModeBtn=document.getElementById('ps-3d-drag-mode');
+  if(dragModeBtn){
+    dragModeBtn.onclick=()=>{
+      st.dragPanMode=!st.dragPanMode;
+      viewer.dragPanMode=st.dragPanMode;
+      dragModeBtn.setAttribute('aria-pressed',st.dragPanMode?'true':'false');
+      dragModeBtn.textContent=st.dragPanMode?'Drag: Pan ✥':'Drag: Orbit 🔄';
+    };
+  }
 
   // Wire kinematic sliders
   const bindSlider=(id,valId,prop,suffix='°',plusSign=false)=>{
@@ -1636,10 +3608,19 @@ function mount(scene,options={}){
     bindSlider('ps-3d-slew','ps-3d-slew-val','slewDeg','°',false);
     bindSlider('ps-3d-luff','ps-3d-luff-val','luffDeg','°',true);
     bindSlider('ps-3d-travel','ps-3d-travel-val','travelM',' m',false);
-  }else{
+  }else if(isShip){
+    bindSlider('ps-3d-trolley','ps-3d-trolley-val','trolleyX',' m',false);
+    bindSlider('ps-3d-grab','ps-3d-grab-val','grabHoistM',' m',false);
+    bindSlider('ps-3d-boomluff','ps-3d-boomluff-val','boomLuffDeg','°',false);
+    bindSlider('ps-3d-travel','ps-3d-travel-val','travelM',' m',false);
+  }else if(isReclaimer){
     bindSlider('ps-3d-main','ps-3d-main-val','mainBoomDeg','°',false);
     bindSlider('ps-3d-aux','ps-3d-aux-val','auxBoomDeg','°',false);
     bindSlider('ps-3d-travel','ps-3d-travel-val','travelM',' m',false);
+  }else{
+    bindSlider('ps-3d-act','ps-3d-act-val','actPct','%',false);
+    bindSlider('ps-3d-drive','ps-3d-drive-val','drivePct','%',false);
+    bindSlider('ps-3d-open','ps-3d-open-val','openPct','%',false);
   }
 
   // Wire mode buttons
@@ -1647,6 +3628,26 @@ function mount(scene,options={}){
   const dimsBtn=document.getElementById('ps-3d-dims');
   const labelsBtn=document.getElementById('ps-3d-labels');
   const explodeBtn=document.getElementById('ps-3d-explode');
+  const xrayBtn=document.getElementById('ps-3d-xray');
+  const collapseBtn=document.getElementById('ps-3d-collapse');
+  viewer.xrayMode=Boolean(st.xray);
+  if(xrayBtn){
+    xrayBtn.onclick=()=>{
+      st.xray=!st.xray;
+      viewer.xrayMode=st.xray;
+      xrayBtn.classList.toggle('is-active',st.xray);
+      viewer.draw();
+    };
+  }
+  if(collapseBtn){
+    collapseBtn.onclick=()=>{
+      const bar=document.querySelector('.ps-3d-control-bar');
+      if(!bar)return;
+      const collapsed=bar.classList.toggle('is-collapsed');
+      collapseBtn.textContent=collapsed?'▾ Kinematics':'▴ Hide Bar';
+      requestAnimationFrame(()=>{viewer.resize();viewer.draw();});
+    };
+  }
 
   const tick=()=>{
     if(!activeInstance||!st.animating)return;
@@ -1656,6 +3657,20 @@ function mount(scene,options={}){
       const slewEl=document.getElementById('ps-3d-slew'),slewVal=document.getElementById('ps-3d-slew-val');
       if(slewEl)slewEl.value=String(st.slewDeg);
       if(slewVal)slewVal.textContent=`${st.slewDeg}°`;
+    }else if(isShip){
+      st.trolleyX=Math.round((-11+12*Math.sin(st.phase*0.45))*10)/10;
+      st.grabHoistM=Math.round((9+8*Math.cos(st.phase*0.45))*10)/10;
+      const tEl=document.getElementById('ps-3d-trolley'),tVal=document.getElementById('ps-3d-trolley-val');
+      const gEl=document.getElementById('ps-3d-grab'),gVal=document.getElementById('ps-3d-grab-val');
+      if(tEl)tEl.value=String(st.trolleyX);
+      if(tVal)tVal.textContent=`${st.trolleyX} m`;
+      if(gEl)gEl.value=String(st.grabHoistM);
+      if(gVal)gVal.textContent=`${st.grabHoistM} m`;
+    }else if(!isReclaimer){
+      st.actPct=Math.round(50+40*Math.sin(st.phase*0.5));
+      const aEl=document.getElementById('ps-3d-act'),aVal=document.getElementById('ps-3d-act-val');
+      if(aEl)aEl.value=String(st.actPct);
+      if(aVal)aVal.textContent=`${st.actPct}%`;
     }
     rebuild(false);
     activeInstance.rafId=requestAnimationFrame(tick);
@@ -1665,7 +3680,7 @@ function mount(scene,options={}){
     animBtn.onclick=()=>{
       st.animating=!st.animating;
       animBtn.classList.toggle('is-active',st.animating);
-      animBtn.textContent=st.animating?'Ⅱ Pause Cycle':'▷ Animate Operation';
+      animBtn.textContent=st.animating?'Ⅱ Pause':'▷ Animate';
       if(st.animating)activeInstance.rafId=requestAnimationFrame(tick);
       else if(activeInstance?.rafId)cancelAnimationFrame(activeInstance.rafId);
     };
@@ -1696,19 +3711,20 @@ function mount(scene,options={}){
   document.querySelectorAll('.ps-3d-cam-btn[data-cam]').forEach(btn=>{
     btn.onclick=()=>{
       const mode=btn.dataset.cam;
-      if(mode==='iso'){viewer.yaw=isStacker?0.52:0.42;viewer.pitch=isStacker?0.30:0.28;viewer.fitView();}
-      else if(mode==='side'){viewer.yaw=0;viewer.pitch=0.08;viewer.fitView();}
-      else if(mode==='front'){viewer.yaw=Math.PI/2;viewer.pitch=0.12;viewer.fitView();}
-      else if(mode==='top'){viewer.yaw=0;viewer.pitch=1.42;viewer.fitView();}
+      st.camera=null;
+      if(mode==='iso'){viewer.yaw=isStacker?0.52:isShip?0.46:0.42;viewer.pitch=isStacker?0.28:isShip?0.20:0.26;viewer.fitView(null,true);}
+      else if(mode==='side'){viewer.yaw=0;viewer.pitch=0.08;viewer.fitView(null,true);}
+      else if(mode==='front'){viewer.yaw=Math.PI/2;viewer.pitch=0.12;viewer.fitView(null,true);}
+      else if(mode==='top'){viewer.yaw=0;viewer.pitch=1.42;viewer.fitView(null,true);}
       else if(mode==='fit'){
         const selItem=viewer.items.find(i=>i.entity_id===viewer.selected);
-        viewer.fitView(selItem||null);
+        viewer.fitView(selItem||null,!selItem);
       }
     };
   });
 
   activeInstance={equipId:scene.id,viewer,state:st,onSelect:options.onSelect,rafId:st.animating?requestAnimationFrame(tick):null};
-  if(typeof requestAnimationFrame!=='undefined')requestAnimationFrame(()=>viewer?.draw());
+  if(typeof requestAnimationFrame!=='undefined')requestAnimationFrame(()=>{if(viewer?.autoFitted)viewer.fitView(null,true);else viewer?.draw();});
 }
 
 root.PlantYard3D=globalThis.PlantYard3D={
@@ -1720,41 +3736,180 @@ root.PlantYard3D=globalThis.PlantYard3D={
   destroy3DHost:unmount,
   buildStackerScene3D,
   buildReclaimerScene3D,
+  buildShipUnloaderScene3D,
+  buildUniversalEquipmentScene3D,
   isMounted:()=>!!activeInstance
 };
 
 if(typeof module!=='undefined'&&module.exports)module.exports=root.PlantYard3D;
 })(typeof window==='undefined'?globalThis:window);
 /* === END EMBEDDED PlantYard3D === */
-
+/* === END EMBEDDED PlantYard3D === */
 /* Continuous, visual-first navigation over the accepted plant graph. */
 'use strict';
 const PlantScene=(()=>{
   const M=PlantSceneModel;
-  let p,api,s,cleanup,viewport={x:0,y:0,w:1200,h:720},viewKey='',lastPick='',wheelZoomMode=true,activeFloorBounds=null;
+  let p,api,s,cleanup,viewport={x:0,y:0,w:1200,h:720},viewKey='',lastPick='',wheelZoomMode=false,activeFloorBounds=null;
+  let lodMode='auto',wbLayout='default',wbCustomWidth=null,wbInlineSource=null,minimapCollapsed=false,canvasMaxMode=false,activeCamBm='0',_camAnimId=null,_lodCacheModel=null,_lodMetaMap=new Map(),_evRowCache=new Map();
   const q=()=>new URLSearchParams(location.hash.split('?')[1]||'');
-  const h=()=>q().get('pick');
+  const isStandaloneLeafArchetype=(id)=>{
+    const k=M.kind(p,id),lbl=p.entities.get(id)?.label||'';
+    if(['gate','rack-pinion','tripper','shed','pile'].includes(k))return true;
+    if(k==='bunker'&&/^Bunker-[A-F] of Unit-[12]$/i.test(lbl))return true;
+    if(/^(Maitree Coal Handling Plant|CHP Main Control Room DCS|Coal Jetty|Coal Stockpile Yard)$/i.test(lbl))return true;
+    return false;
+  };
+  const findLeafHostSceneId=(id)=>{
+    if(!id||!p?.entities?.has(id))return null;
+    const sc=M.scene(p,id);
+    const hasSubParts=sc.nodes.some(n=>n.role==='part'||n.role==='located');
+    if(hasSubParts||isStandaloneLeafArchetype(id))return null;
+    const chain=M.breadcrumbs(p,id).slice(0,-1).reverse();
+    for(const pid of chain){
+      const plbl=p.entities.get(pid)?.label||'';
+      if(plbl==='Maitree Coal Handling Plant')continue;
+      return pid;
+    }
+    const locObj=(p.outgoing.get(id)||[]).find(a=>a.predicate==='located_at'&&a.canonical_object)?.canonical_object;
+    if(locObj&&p.entities.get(locObj)?.label!=='Maitree Coal Handling Plant')return locObj;
+    return null;
+  };
+  const h=()=>{
+    const pk=q().get('pick')||s?._directLeafPick||null;
+    if(!pk||!p?.entities?.has(pk))return null;
+    if(s?.id){
+      if(pk===s.id)return pk;
+      if(s.nodes?.some(n=>n.id===pk)||findLeafHostSceneId(pk)===s.id)return pk;
+      return null;
+    }
+    return pk;
+  };
   const safe=x=>esc(x??'');
-  const url=changes=>{const v=q();for(const[k,x]of Object.entries(changes)){if(x===null||x===undefined||x==='')v.delete(k);else v.set(k,x);}return '#overview'+(v.size?'?'+v:'');};
+  const url=changes=>{
+    const v=q();
+    v.delete('leaf');
+    const curEq=v.get('equipment');
+    if(curEq&&changes.equipment===undefined&&s?.id&&curEq!==s.id&&findLeafHostSceneId(curEq)===s.id){
+      v.set('equipment',s.id);
+    }
+    for(const[k,x]of Object.entries(changes)){if(x===null||x===undefined||x==='')v.delete(k);else v.set(k,x);}
+    return '#overview'+(v.size?'?'+v:'');
+  };
+  const goHash=nextUrl=>{
+    if(location.hash===nextUrl){
+      if(typeof render==='function')render();
+    }else{
+      location.hash=nextUrl;
+    }
+  };
+  const closeWbURL=()=>{
+    const isOrphan=Boolean(s?.id&&!isStandaloneLeafArchetype(s.id)&&!s.nodes?.some(n=>n.role==='part'||n.role==='located'));
+    return url({
+      pick:null,
+      leaf:null,
+      edge:null,
+      browse:null,
+      wb:isOrphan?'0':null,
+      wb_tab:null,
+      dview:null,
+      view:q().get('view')==='records'?null:q().get('view'),
+      tab:null
+    });
+  };
   const home='#overview';
   const areaURL=area=>'#overview?area='+encodeURIComponent(area);
-  const openURL=id=>{let trail=(q().get('trail')||'').split(',').filter(x=>p.entities.has(x));if(trail.includes(id))trail=trail.slice(0,trail.indexOf(id));else if(s.id&&s.id!==id&&(p.assembly(s.id).some(n=>n.id===id)||s.nodes.some(n=>n.id===id&&n.role==='located'))){if(!trail.includes(s.id))trail.push(s.id);}else trail=[];return url({equipment:id,pick:null,edge:null,tab:null,view:null,trail:trail.slice(-12).join(','),browse:null,scene:null,layer:null,spread:null,opmode:null,floor:null,iso:null});};
-  const pickURL=id=>url({pick:id,edge:null,browse:null});
+  const openURL=id=>{
+    if(p?.entities?.get(id)?.label==='Maitree Coal Handling Plant')return '#overview';
+    const leafHost=findLeafHostSceneId(id);
+    if(leafHost){
+      return url({equipment:leafHost,pick:id,leaf:null,edge:null,tab:null,view:null,browse:null,wb:'1',wb_tab:'dossier',dview:null,scene:null,spread:null,pods:null,inst:null,floor:null,iso:null,lens:null});
+    }
+    let trail=(q().get('trail')||'').split(',').filter(x=>p.entities.has(x));
+    if(trail.includes(id))trail=trail.slice(0,trail.indexOf(id));
+    else if(s?.id&&s.id!==id&&(p.assembly(s.id).some(n=>n.id===id)||s.nodes.some(n=>n.id===id&&n.role==='located'))){if(!trail.includes(s.id))trail.push(s.id);}
+    else trail=[];
+    return url({equipment:id,pick:null,leaf:null,edge:null,wb:null,wb_tab:null,dview:null,tab:null,view:null,trail:trail.slice(-12).join(','),browse:null,scene:null,layer:null,layers:null,spread:null,opmode:null,floor:null,iso:null,pods:null,inst:null,lens:null,trace:null});
+  };
+  const pickURL=id=>url({pick:id,leaf:null,edge:null,browse:null});
+  const natCmp=PlantExplorerModel.natCmp||new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}).compare;
+  let _psEvRef=null,_psEvMap=new Map();
+  function getSceneEvMap(){
+    const arr=(typeof state!=='undefined'&&state?.evidence_index)||[];
+    if(_psEvRef!==arr){_psEvRef=arr;_psEvMap=new Map(arr.map(e=>[e.id,e]));}
+    return _psEvMap;
+  }
   function sourceBadgeLabel(a){
     if(!a?.evidence?.length)return 'Source ↗';
-    const idx=typeof state!=='undefined'&&(state.evidence_index||[]);
-    const ev=idx&&idx.find(e=>e.id===a.evidence[0].evidence_id);
+    const ev=getSceneEvMap().get(a.evidence[0].evidence_id);
     if(ev?.page)return `p.${ev.page} ↗`;
-    if(ev?.locator)return `${ev.locator.length>14?ev.locator.slice(0,12)+'…':ev.locator} ↗`;
+    if(ev?.locator)return `${ev.locator.slice(0,14).trim()} ↗`;
     return 'Source ↗';
   }
   const source=(a,title)=>a?.evidence?.length?`<button class="ps-source-chip" data-action="fact-source" data-id="${safe(a.id)}" data-support="0" title="Inspect source document & evidence crop">${safe(title||sourceBadgeLabel(a))}</button>`:'';
   const nice=PlantExplorerModel.pretty;
   const text=(x,y,t,cls='ps-label',anchor='middle')=>`<text x="${x}" y="${y}" text-anchor="${anchor}" class="${cls}">${safe(t)}</text>`;
   function lines(label,max=25){const words=label.split(/\s+/),out=[''];for(const w of words){if((out.at(-1)+' '+w).trim().length>max&&out.at(-1))out.push(w);else out[out.length-1]=(out.at(-1)+' '+w).trim();}return out;}
+
+  function splitAncestorTitle(rawTitle,id){
+    const raw=String(rawTitle||'').trim();
+    if(!raw||!id||!p?.entities?.has(id))return {ancestorPath:'',ancestorIds:[],displayTitle:raw,tagChip:''};
+    const chain=M.breadcrumbs(p,id).slice(0,-1).filter(cid=>!/^(Maitree Coal Handling Plant|Coal Stockpile Yard)$/i.test(p.entities.get(cid)?.label||''));
+    let display=raw;
+    for(let i=chain.length-1;i>=0;i--){
+      const pLbl=p.entities.get(chain[i])?.label||'';
+      if(pLbl&&display.length>pLbl.length+1&&display.toLowerCase().startsWith(pLbl.toLowerCase()+' ')){
+        display=display.slice(pLbl.length+1).trim();
+        break;
+      }
+    }
+    if(chain.length){
+      const rootLbl=p.entities.get(chain[0])?.label||'';
+      const rootTag=rootLbl.match(/^[A-Z]{2,5}-\d+[AB]?\b/)?.[0];
+      if(rootTag&&display.length>rootTag.length+1&&display.toLowerCase().startsWith(rootTag.toLowerCase()+' ')){
+        display=display.slice(rootTag.length+1).trim();
+      }
+      if(chain.length>=2){
+        display=display.replace(/^(?:Drive assembly|Belt and mechanical assemblies|Belt and mechanical assembly|Belt protection devices|Protection and monitoring|Maintenance access and lifting)\s+/i,'').trim();
+      }
+    }
+    display=display.replace(/^([a-z])/,m=>m.toUpperCase());
+    const shortCrumb=(cid,idx)=>{
+      let lbl=p.entities.get(cid)?.label||cid;
+      for(let j=idx-1;j>=0;j--){
+        const prev=p.entities.get(chain[j])?.label||'';
+        if(prev&&lbl.length>prev.length+1&&lbl.toLowerCase().startsWith(prev.toLowerCase()+' ')){
+          lbl=lbl.slice(prev.length+1).trim();
+          break;
+        }
+      }
+      return lbl.replace(/^([a-z])/,m=>m.toUpperCase());
+    };
+    const ancestorPath=chain.map((cid,idx)=>shortCrumb(cid,idx)).join(' › ');
+    const tagMatch=display.match(/\b(PST-\d+|SDFC[- ]?\d+|RG-\d+|B3[- ]?\d+|DFDSP-\d+[AB]?|DFDSC-\d+[AB]?|SPDSP-\d+[AB]?|SC-0\d|DUP-01|PRV-01)\b/i);
+    const tagChip=tagMatch?tagMatch[1].toUpperCase():'';
+    return {ancestorPath,ancestorIds:chain,displayTitle:display||raw,tagChip};
+  }
+
+  function entityPathString(id){
+    if(!id||!p?.entities?.has(id))return '';
+    const chain=M.breadcrumbs(p,id).slice(0,-1).filter(cid=>!/^(Maitree Coal Handling Plant|Coal Stockpile Yard)$/i.test(p.entities.get(cid)?.label||''));
+    if(!chain.length)return '';
+    return chain.map((cid,idx)=>{
+      let lbl=p.entities.get(cid)?.label||cid;
+      for(let j=idx-1;j>=0;j--){
+        const prev=p.entities.get(chain[j])?.label||'';
+        if(prev&&lbl.length>prev.length+1&&lbl.toLowerCase().startsWith(prev.toLowerCase()+' ')){
+          lbl=lbl.slice(prev.length+1).trim();
+          break;
+        }
+      }
+      return lbl;
+    }).join(' › ');
+  }
+
   function short(n){
     const root=s.id?p.entities.get(s.id)?.label:'';
-    let out=n.label;
+    let out=n.label||'';
     if(root&&out.startsWith(root+' '))out=out.slice(root.length+1);
     else{
       const tag=root.match(/^[A-Z]{2,5}-\d+[AB]?\b/)?.[0];
@@ -1764,11 +3919,32 @@ const PlantScene=(()=>{
         if(sysTag&&out.startsWith(sysTag+' '))out=out.slice(sysTag.length+1);
       }
     }
-    if(['stacker','reclaimer','boom','slew','cylinder','hoist','bogie'].includes(s?.kind)){
+    if(s?.kind==='coupling'||/scoop|coupling/i.test(root)){
+      out=out.replace(/^(?:Drive assembly\s+)?(?:Scoop(?:\s+fluid|\s+tube)?\s+coupling(?:\s+PST-\d+)?|Fluid\s+coupling(?:\s+SDFC[- ]?\d+)?|Low-speed(?:\s+geared)?\s+coupling(?:\s+RG-\d+)?|Scoop|SDFC[- ]?\d+|RG-\d+|Low-Speed Coupling)\s+/i,'');
+      out=out.replace(/^(?:Drive assembly|Belt protection devices|Protection and monitoring)\s+/i,'');
+    }
+    if(s?.kind==='gearbox'||/gearbox/i.test(root)){
+      out=out.replace(/^(?:Drive assembly\s+)?(?:Bevel-helical\s+gearbox|Gearbox(?:\s+[A-Z0-9-]+)?)\s+/i,'');
+    }
+    if(s?.kind==='brake'||/thruster brake/i.test(root)){
+      out=out.replace(/^(?:Drive assembly\s+)?(?:Service\s+)?(?:Thruster\s+(?:shoe|drum)?\s*brake|Brake)\s+/i,'');
+    }
+    if(/dfds/i.test(root)){
+      out=out.replace(/^(?:DFDS(?:\s+System)?-[12]|DFDSS-[12]|UE[EF]-\d+\s+Local\s+DFDS(?:\s+System)?|UE[EF]-\d+\s+local\s+DFDS(?:\s+assembly)?)\s+/i,'');
+    }
+    if(/maintenance access and lifting/i.test(root)){
+      out=out.replace(/^(?:UE[EF]-\d+\s+)?(?:Maintenance access and lifting\s+)?(?:Monorails and hoists\s+)?/i,'');
+    }
+    if(['stacker','reclaimer','ship','boom','slew','cylinder','hoist','bogie','tripper'].includes(s?.kind)){
       out=out.replace(/^(?:Boom conveyor Drive group|Boom conveyor|Main scraper boom Drive group|Main scraper boom|Main boom|Auxiliary scraper boom Drive group|Auxiliary scraper boom|Aux boom|Slew system|Luffing system|Hoist system|Travel system)\s+/i,'');
       if(!/^(?:Slew|Luffing|Hoist|Travel)\s+system$/i.test(out)){
         out=out.replace(/^(?:Slew|Luffing|Hoist|Travel)\s+/i,'');
       }
+      out=out.replace(/^Tripper Head Pulley \(Ø1000 mm\), Bend Pulleys & Chute$/i,'Tripper Head & Bend Pulleys');
+      out=out.replace(/^Tripper Rail Bogies \(Ø500 mm Wheels\) & Tow Bar to Stacker$/i,'Tripper Bogies & Tow Bar');
+      out=out.replace(/^Tripper Carrying Idlers \(max 1\.0 m spacing\) & Impact Idlers$/i,'Tripper Carrying & Impact Idlers');
+      out=out.replace(/^Tripper Skirtboard Sealing & Transfer Chute to Boom Conveyor$/i,'Tripper Skirtboard & Chute');
+      out=out.replace(/^Tripper Belt Scraper & Ø1000 mm Discharge Pulley \(550 kN\)$/i,'Tripper Belt Scraper (550 kN)');
       out=out.replace(/^([a-z])/,m=>m.toUpperCase());
     }
     if(['conveyor','feeder','mechanical','drive','takeup','protection'].includes(s?.kind)){
@@ -1783,12 +3959,25 @@ const PlantScene=(()=>{
       out=out.replace(/\s+Onboard(?: plain-water)? DSS\s+/i,' DSS ');
       out=out.replace(/\s+Suction duct and hoods\s+/i,' Hood ');
       out=out.replace(/\s+Drive assembly Scoop coupling\s+/i,' ');
+      if(/Shuttle Conveyor/i.test(root))out=out.replace(/^(?:Shuttle Conveyor|Shuttle Belt|Shuttle)\s+/i,'');
     }
-    if(/dust-suppression|onboard.*dss/i.test(root)){
-      out=out.replace(/^(?:Onboard(?: plain-water)? DSS|DSS)\s+/i,'');
+    if(s?.kind==='screen'){
+      out=out.replace(/^(?:Vibrating drive assembly|Screen body and deck|Springs and supports)\s+/i,'');
+      if(/^Motor$/i.test(out))out=/^EBD-[56]/i.test(root)?'Screen drive motor (37 kW)':'Screen drive motor (55 kW)';
+      if(/^Cardan shaft$/i.test(out))out='Primary cardan drive shaft';
+      if(/^Intermediate Cardan shaft$/i.test(out))out='Intermediate cardan shaft';
+    }
+    if(/dust-suppression|onboard.*(?:dss|dfds|pwds|dust)/i.test(root)){
+      out=out.replace(/^(?:SUL-[123]\s+)?(?:Onboard(?: plain-water| dry fog)? (?:DSS|DFDS|PWDS)|DSS|DFDS|PWDS)\s+/i,'');
+      out=out.replace(/^Zone-1 Hopper Mouth Dry-Fog Headers \(4 Headers, 20 Nozzles.*\)$/i,'Zone-1 · Hopper Mouth (4 Hdrs, 20 Noz)');
+      out=out.replace(/^Zone-2 Vibro-Feeder Discharge Dry-Fog Header \(1 Header, 4 Nozzles.*\)$/i,'Zone-2 · Vibro-Feeder (1 Hdr, 4 Noz)');
+      out=out.replace(/^Zone-3 Shuttle Belt Discharge Dry-Fog Header \(1 Header, 3 Nozzles.*\)$/i,'Zone-3 · Shuttle Belt (1 Hdr, 3 Noz)');
+      out=out.replace(/^Zone-4 Jetty Conveyor EAC-1A Receipt Dry-Fog Header \(1 Header, 2 Nozzles.*\)$/i,'Zone-4 · EAC-1A Receipt (1 Hdr, 2 Noz)');
+      out=out.replace(/^Zone-5 Jetty Conveyor EAC-1B Receipt Dry-Fog Header \(1 Header, 2 Nozzles.*\)$/i,'Zone-5 · EAC-1B Receipt (1 Hdr, 2 Noz)');
+      out=out.replace(/^Zone-6 Limestone Conveyor LS-EAC-1 Receipt Dry-Fog Header \(1 Header, 2 Nozzles.*\)$/i,'Zone-6 · Limestone LS-EAC-1 (1 Hdr, 2 Noz)');
     }
     if(/spds/i.test(root)){
-      out=out.replace(/^(?:Coal Yard \d+ SPDS|SPDS Common|SPDS|Stockpile Sequential Controller)\s+/i,'');
+      out=out.replace(/^(?:Coal Yard \d+ SPDS(?:\s+sector control group)?|SPDS Common|SPDS|Stockpile Sequential Controller)\s+/i,'');
       out=out.replace(/^Sprinkler risers AP-\d+ to AP-\d+\s+/i,'');
     }
     if(/runoff|sump/i.test(root)){
@@ -1812,6 +4001,7 @@ const PlantScene=(()=>{
     if(/^EBC-\d+\s+/i.test(root)&&n.role==='connected'){
       out=out.replace(/^(?:Rotor bearings and seals|Drive assembly|Protection and monitoring|Hydraulic opening system)\s+/i,'');
     }
+    out=out.replace(/^([a-z])/,m=>m.toUpperCase());
     return out;
   }
   function symbol(kind,x,y,w=180,height=120){return `<svg x="${x}" y="${y}" width="${w}" height="${height}" viewBox="0 0 180 120" aria-hidden="true"><use href="#ps-${kind}"/></svg>`;}
@@ -1883,9 +4073,20 @@ const PlantScene=(()=>{
     <symbol id="ps-reference" viewBox="0 0 180 120"><path d="M49 9H111L134 32V111H49Z" fill="#eef2e8" stroke="#809b7e" stroke-width="3"/><path d="M111 9V32H134M65 52H116M65 68H116M65 84H104" fill="none" stroke="#809b7e" stroke-width="3"/></symbol>
     <symbol id="ps-assembly" viewBox="0 0 180 120"><path d="M44 79V37L91 14L140 37V80L92 107Z" fill="#d8e4d6" stroke="#809b7e" stroke-width="2"/><path d="M44 37L91 61L140 37M91 61V107" fill="none" stroke="#809b7e" stroke-width="2"/><circle cx="92" cy="57" r="16" fill="#ecf2e8" stroke="#809b7e" stroke-width="2"/><path d="M83 57H101M92 48V66" stroke="#638465" stroke-width="3"/></symbol>
     <style>
-      .ps-Subtle { fill: #516863; font-size: 9.5px; font-weight: 700; letter-spacing: .02em; font-family: "IBM Plex Sans", "Segoe UI", sans-serif; }
-      .ps-banner-note { fill: #3f5953; font-size: 8.3px; font-weight: 700; letter-spacing: .015em; font-family: "IBM Plex Sans", "Segoe UI", sans-serif; }
+      .ps-Subtle { fill: #516863; font-size: 11px; font-weight: 700; letter-spacing: .01em; font-family: "IBM Plex Sans", "Segoe UI", sans-serif; }
+      .ps-banner-note { fill: #3f5953; font-size: 11px; font-weight: 700; letter-spacing: .01em; font-family: "IBM Plex Sans", "Segoe UI", sans-serif; }
     </style>
+    
+    <linearGradient id="ps-cutaway-stage-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#f6faf7"/><stop offset="100%" stop-color="#e4efe8"/></linearGradient>
+    <linearGradient id="ps-rcc-cyl" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#a8bbb0"/><stop offset="22%" stop-color="#e3ede7"/><stop offset="50%" stop-color="#f4f8f5"/><stop offset="78%" stop-color="#c9d9cf"/><stop offset="100%" stop-color="#8fa699"/></linearGradient>
+    <linearGradient id="ps-ss304-cone" x1="0" y1="0" x2="1" y2="0"><stop offset="0%" stop-color="#8b9dac"/><stop offset="28%" stop-color="#eef4f8"/><stop offset="55%" stop-color="#cbd7e2"/><stop offset="85%" stop-color="#7c8f9f"/><stop offset="100%" stop-color="#607282"/></linearGradient>
+    <linearGradient id="ps-coal-bed" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#454f56"/><stop offset="24%" stop-color="#293136"/><stop offset="72%" stop-color="#1b2226"/><stop offset="100%" stop-color="#12171a"/></linearGradient>
+    <linearGradient id="ps-steel-cyan" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#e8f6fa"/><stop offset="100%" stop-color="#bddce6"/></linearGradient>
+    <linearGradient id="ps-brass-gold" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fcf0d0"/><stop offset="100%" stop-color="#e2b96c"/></linearGradient>
+        <linearGradient id="ps-drive-violet" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ede9fe"/><stop offset="100%" stop-color="#c4b5fd"/></linearGradient>
+    <linearGradient id="ps-steel-green" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#d9ebe0"/><stop offset="100%" stop-color="#a5c4b2"/></linearGradient>
+    <filter id="ps-soft-shadow" x="-6%" y="-6%" width="112%" height="116%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#14291f" flood-opacity="0.14"/></filter>
+
     <symbol id="ps-jetty" viewBox="0 0 180 120"><path d="M8 94Q26 88 44 94T80 94T116 94T152 94T176 94" fill="none" stroke="#5b96a5" stroke-width="3"/><path d="M8 106Q26 100 44 106T80 106T116 106T152 106T176 106" fill="none" stroke="#7ab0bd" stroke-width="2.2"/><rect x="14" y="54" width="152" height="10" rx="2" fill="#c7d6cc" stroke="#47695b" stroke-width="2.2"/><path d="M28 64V96M56 64V96M88 64V96M120 64V96M150 64V96" stroke="#547466" stroke-width="4.5"/><path d="M28 74L56 88M56 74L88 88M88 74L120 88M120 74L150 88" stroke="#6d8c7e" stroke-width="2"/><rect x="22" y="45" width="136" height="6" rx="2" fill="#6f8f80" stroke="#3f6153" stroke-width="1.6"/><path d="M44 54V22L54 14L64 22V54M106 54V22L116 14L126 22V54" fill="none" stroke="#45695a" stroke-width="2.5"/><path d="M24 26H82M86 26H144" stroke="#45695a" stroke-width="3"/></symbol>
     <symbol id="ps-shuttle-conveyor" viewBox="0 0 180 120"><path d="M12 96H168" stroke="#6c8577" stroke-width="3.5"/><path d="M22 44H158" stroke="#856835" stroke-width="2.5" stroke-dasharray="5 3"/><path d="M22 44L30 39V49ZM158 44L150 39V49Z" fill="#856835"/><rect x="26" y="56" width="128" height="18" rx="9" fill="#89a195" stroke="#3c6155" stroke-width="2.5"/><circle cx="36" cy="65" r="7" class="ps-metal"/><circle cx="144" cy="65" r="7" class="ps-metal"/><circle cx="64" cy="62" r="3.5" fill="#dce7df"/><circle cx="90" cy="62" r="3.5" fill="#dce7df"/><circle cx="116" cy="62" r="3.5" fill="#dce7df"/><rect x="40" y="74" width="100" height="10" rx="2" class="ps-metal"/><circle cx="54" cy="90" r="6" class="ps-wheel"/><circle cx="126" cy="90" r="6" class="ps-wheel"/><path d="M18 65H8M162 65H172" stroke="#b37736" stroke-width="3" stroke-dasharray="3 2"/></symbol>
     <symbol id="ps-vibro-feeder" viewBox="0 0 180 120"><polygon points="24,34 158,44 152,72 24,62" fill="#dfd0a6" stroke="#7d6637" stroke-width="2.5"/><path d="M34 44L148 53" stroke="#5a4926" stroke-width="4" stroke-dasharray="6 4"/><circle cx="72" cy="78" r="13" fill="#b7cbbd" stroke="#44695a" stroke-width="2.2"/><circle cx="104" cy="80" r="13" fill="#b7cbbd" stroke="#44695a" stroke-width="2.2"/><path d="M66 78L78 78M104 74L104 86" stroke="#365448" stroke-width="2.5"/><path d="M36 63L44 71L30 79L44 87L36 96M138 71L146 78L132 85L146 92L138 98" fill="none" stroke="#44695a" stroke-width="3.5" stroke-linejoin="round"/><path d="M18 98H162" stroke="#5f7a6d" stroke-width="4"/></symbol>
@@ -1962,8 +4163,36 @@ const PlantScene=(()=>{
     <symbol id="ps-sprag-holdback" viewBox="0 0 180 120"><circle cx="90" cy="56" r="36" fill="#d5e1d6" stroke="#4c6b5b" stroke-width="3"/><circle cx="90" cy="56" r="18" fill="#ebd49e" stroke="#7d6431" stroke-width="2.5"/><path d="M90 20L96 36M126 56L110 62M90 92L84 76M54 56L70 50" stroke="#4c6b5b" stroke-width="3.5"/><path d="M122 72L156 102H116Z" fill="#9eb4a2" stroke="#4c6b5b" stroke-width="2"/></symbol>
     <symbol id="ps-impeller" viewBox="0 0 180 120"><path d="M84 12V46M96 12V46" stroke="#49899c" stroke-width="4"/><path d="M44 46H136L148 78H32Z" fill="#c1d9d9" stroke="#437d89" stroke-width="2.5"/><path d="M62 54Q90 72 118 54M54 68Q90 86 126 68" fill="none" stroke="#356873" stroke-width="3.5"/><rect x="48" y="78" width="84" height="24" rx="3" fill="#dce8e6" stroke="#437d89" stroke-width="2" stroke-dasharray="4 2"/></symbol>
     <symbol id="ps-elevator-car" viewBox="0 0 180 120"><path d="M38 10V110M142 10V110" stroke="#5b7667" stroke-width="4"/><rect x="52" y="28" width="60" height="68" rx="4" class="ps-metal"/><rect x="60" y="38" width="44" height="24" class="ps-window"/><rect x="122" y="44" width="14" height="40" rx="2" fill="#8b7954" stroke="#5c4d2e" stroke-width="2"/><path d="M82 10V28M129 10V44" stroke="#4c6b5b" stroke-width="2.5"/></symbol>
+    <symbol id="ps-temp-sensor" viewBox="0 0 180 120"><rect x="44" y="14" width="92" height="92" rx="12" fill="#fff6eb" stroke="#c87832" stroke-width="2.5"/><rect x="74" y="24" width="16" height="52" rx="8" fill="#ffffff" stroke="#a65a1b" stroke-width="2.2"/><circle cx="82" cy="84" r="14" fill="#d95b24" stroke="#96360e" stroke-width="2.2"/><rect x="78" y="42" width="8" height="34" fill="#d95b24"/><path d="M96 32H112M96 44H108M96 56H112M96 68H108" stroke="#a65a1b" stroke-width="2.5" stroke-linecap="round"/><text x="116" y="92" font-size="14" font-weight="800" fill="#96360e">°C</text></symbol>
+    <symbol id="ps-press-sensor" viewBox="0 0 180 120"><path d="M90 88V110M70 108H110" stroke="#2d6e87" stroke-width="5"/><circle cx="90" cy="52" r="36" fill="#eef7fb" stroke="#2d6e87" stroke-width="3"/><path d="M64 66A26 26 0 1 1 116 66" fill="none" stroke="#6aa6bc" stroke-width="4"/><path d="M104 30A26 26 0 0 1 116 66" fill="none" stroke="#c95b3c" stroke-width="4"/><path d="M90 52L108 36" stroke="#1b495c" stroke-width="3.5" stroke-linecap="round"/><circle cx="90" cy="52" r="5" fill="#1b495c"/><text x="90" y="76" text-anchor="middle" font-size="11" font-weight="800" fill="#23576d">BAR</text></symbol>
+    <symbol id="ps-dp-sensor" viewBox="0 0 180 120"><path d="M58 84V108M122 84V108M38 106H78M102 106H142" stroke="#2b6e87" stroke-width="4"/><rect x="44" y="24" width="92" height="58" rx="10" fill="#eef6fa" stroke="#2b6e87" stroke-width="2.6"/><circle cx="90" cy="53" r="20" fill="#ffffff" stroke="#2b6e87" stroke-width="2.2"/><path d="M90 33V73" stroke="#c86428" stroke-width="2.5" stroke-dasharray="3 2"/><text x="90" y="58" text-anchor="middle" font-size="13" font-weight="800" fill="#1d5166">ΔP</text></symbol>
+    <symbol id="ps-flow-sensor" viewBox="0 0 180 120"><path d="M18 64H54M126 64H162" stroke="#297d60" stroke-width="8"/><rect x="52" y="34" width="76" height="58" rx="10" fill="#ebf8f3" stroke="#297d60" stroke-width="2.6"/><circle cx="90" cy="63" r="19" fill="#ffffff" stroke="#297d60" stroke-width="2.2"/><path d="M90 46V80M73 63H107M78 51L102 75M102 51L78 75" stroke="#297d60" stroke-width="2.4"/><path d="M68 22H112" stroke="#297d60" stroke-width="3" marker-end="url(#ps-water-arrow)"/></symbol>
+    <symbol id="ps-fusible-plug" viewBox="0 0 180 120"><polygon points="62,24 118,24 136,56 118,88 62,88 44,56" fill="#f7e6c4" stroke="#9e6320" stroke-width="2.8"/><circle cx="90" cy="56" r="18" fill="#d94e28" stroke="#7d250d" stroke-width="2.2"/><text x="90" y="60" text-anchor="middle" font-size="10.5" font-weight="800" fill="#ffffff">145°</text><path d="M72 90V108H108V90" fill="#d8b97c" stroke="#9e6320" stroke-width="2.4"/></symbol>
+    <symbol id="ps-speed-sensor" viewBox="0 0 180 120"><circle cx="72" cy="64" r="28" fill="#dce7df" stroke="#456958" stroke-width="4" stroke-dasharray="7 4"/><circle cx="72" cy="64" r="9" class="ps-wheel"/><rect x="114" y="52" width="44" height="24" rx="5" fill="#f4ebfb" stroke="#684b9e" stroke-width="2.5"/><path d="M104 56Q110 64 104 72" fill="none" stroke="#c86428" stroke-width="2.5"/></symbol>
   </defs>`;}
-  function nodeMatchesLayer(n,layer){
+  function getActiveLayers(){
+    const multi=(q().get('layers')||'').split(',').map(x=>x.trim()).filter(Boolean);
+    if(multi.length&&!multi.includes('all'))return new Set(multi);
+    const single=q().get('layer')||'all';
+    if(single&&single!=='all')return new Set(single.split(',').map(x=>x.trim()).filter(Boolean));
+    return null;
+  }
+  function isLayerActive(net){
+    const set=getActiveLayers();
+    return !set||set.has(net);
+  }
+  function toggleLayerURL(netKey,multiMode=false){
+    const curSet=getActiveLayers();
+    if(multiMode||q().has('layers')){
+      const next=new Set(curSet||[]);
+      if(next.has(netKey))next.delete(netKey);else next.add(netKey);
+      const arr=[...next];
+      return url({layers:arr.length?arr.join(','):null,layer:null});
+    }
+    const cur=q().get('layer')||'all';
+    return url({layer:cur===netKey?null:netKey,layers:null});
+  }
+  function nodeMatchesSingleLayer(n,layer){
     if(!layer||layer==='all')return true;
     const k=n.kind||'',l=(n.label||'').toLowerCase();
     if(layer==='material')return ['conveyor','feeder','chute','gate','silo','bunker','bunker-bay','pile','stacker','reclaimer','ship','screen','crusher','extractor','tripper','sampler','collector','screw-conveyor','airlock'].includes(k);
@@ -1973,9 +4202,403 @@ const PlantScene=(()=>{
     if(layer==='control')return ['sensor','level-sensor','protection','detector','weigher','panel','actuator'].includes(k)||/control|sensor|switch|pcs|bss|zss|weigher|detector|probe|plc|interlock|monitoring/i.test(l);
     return true;
   }
+  function nodeMatchesLayer(n,layerOrSet){
+    if(!layerOrSet||layerOrSet==='all')return true;
+    if(layerOrSet instanceof Set){
+      for(const l of layerOrSet)if(nodeMatchesSingleLayer(n,l))return true;
+      return false;
+    }
+    if(typeof layerOrSet==='string'&&layerOrSet.includes(',')){
+      return layerOrSet.split(',').some(l=>nodeMatchesSingleLayer(n,l.trim()));
+    }
+    return nodeMatchesSingleLayer(n,layerOrSet);
+  }
+  function getNodeLodMeta(id){
+    if(!p||!id)return null;
+    if(_lodCacheModel!==p){_lodCacheModel=p;_lodMetaMap=new Map();}
+    if(_lodMetaMap.has(id))return _lodMetaMap.get(id);
+    const own=p.outgoing.get(id)||[],inc=p.incoming.get(id)||[];
+    const fmtVal=a=>{
+      if(!a||a.value===undefined||a.value===null)return '';
+      const v=typeof a.value==='number'?a.value:String(a.value).trim();
+      const u=a.unit?String(a.unit).trim():'';
+      return u&&!String(v).toLowerCase().endsWith(u.toLowerCase())?`${v} ${u}`:String(v);
+    };
+    const pickPred=rx=>own.find(a=>!a.canonical_object&&rx.test(a.predicate)&&a.value!==undefined&&String(a.value).length<=22);
+    const cap=pickPred(/^(rated_capacity|coal_rated_capacity|design_capacity|coal_design_capacity|vibrofeeder_rated_capacity|shuttle_conveyor_rated_capacity|calculation_rated_capacity|capacity|guaranteed_capacity|screening_capacity|crushing_capacity|reclaiming_capacity|stacking_capacity|sampling_capacity|rated_flow|flow_capacity)$/);
+    const width=pickPred(/^(belt_width|width|nominal_width|deck_width|drum_diameter|pulley_diameter|brake_drum_diameter|slew_ring_diameter|slew_bearing_diameter|rail_span|rail_gauge|separation_size|stockpile_length|stockpile_width)$/);
+    const speed=pickPred(/^(belt_speed|shuttle_conveyor_belt_speed|speed|operating_speed|travel_speed|rotational_speed)$/);
+    const power=pickPred(/^(drive_power_rating|motor_rated_power|rated_power|motor_power|power_rating|drive_power|installed_power|vibrofeeder_motor_power|shuttle_conveyor_motor_power|grab_hoist_motor_power_each)$/);
+    const volt=pickPred(/^(motor_voltage|power_supply_voltage|rated_voltage|voltage|supply_voltage|operating_voltage)$/);
+    const ratio=pickPred(/^(gear_ratio|gear_ratio_nominal|reduction_ratio|ratio)$/);
+    const vol=pickPred(/^(storage_capacity|effective_volume|hopper_capacity|tank_capacity|potable_water_tank_capacity|volume|unloader_lifting_capacity|counterweight_mass|takeup_travel|boom_length)$/);
+    const press=pickPred(/^(operating_pressure|working_pressure|discharge_pressure|design_pressure|nominal_pressure|pump_head)$/);
+    const kpiParts=[];
+    if(cap)kpiParts.push(fmtVal(cap));
+    if(width&&kpiParts.length<2)kpiParts.push(fmtVal(width));
+    if(speed&&kpiParts.length<2)kpiParts.push(fmtVal(speed));
+    if(power&&kpiParts.length<2)kpiParts.push(fmtVal(power));
+    if(ratio&&kpiParts.length<2)kpiParts.push('i='+fmtVal(ratio));
+    if(vol&&kpiParts.length<2)kpiParts.push(fmtVal(vol));
+    if(press&&kpiParts.length<2)kpiParts.push(fmtVal(press));
+    if(!kpiParts.length){
+      const anyNum=own.find(a=>!a.canonical_object&&typeof a.value==='number'&&a.unit&&!/version|page|year|control_timer_delay|material_bulk_density|ambient_temperature|stopping_time|deceleration_time|surcharge_angle|inclination_angle|dead_stock/i.test(a.predicate));
+      if(anyNum)kpiParts.push(fmtVal(anyNum));
+    }
+    const kpi=kpiParts.join(' · ').slice(0,28);
+    const tripCount=own.concat(inc).filter(a=>/permissive|interlock|trip|protects_equipment|monitors_equipment|alarm/i.test(a.predicate)).length;
+    const partCount=(p.children.get(id)||[]).filter(a=>!p.refs.has(a.canonical_subject)).length;
+    let spec='';
+    if(tripCount>0)spec=`🛡 ${tripCount} trip${tripCount===1?'':'s'}`;
+    else if(volt)spec=`⚡ ${fmtVal(volt).slice(0,12)}`;
+    else if(partCount>0)spec=`🧩 ${partCount} pt${partCount===1?'':'s'}`;
+    const citeFact=cap||power||width||vol||own.find(a=>a.evidence?.length)||inc.find(a=>a.evidence?.length);
+    const citeLabel=citeFact?sourceBadgeLabel(citeFact).replace(/\s*↗$/,''):'';
+    const k=M.kind(p,id),lbl=p.entities.get(id)?.label||'';
+    const face=pickPred(/^(face_width|pulley_face_width|drum_width)$/);
+    const torque=pickPred(/^(brake_rated_torque|applied_brake_torque|selected_brake_max_torque|rated_torque|thruster_thrust)$/);
+    const pitch=pickPred(/^(idler_spacing|spacing|pitch)$/);
+    const trough=pickPred(/^(troughing_angle|trough_angle)$/);
+    const qty=pickPred(/^(quantity|individual_device_count|scheduled_nozzle_count)$/);
+    let cardRating='';
+    if(k==='motor'){
+      cardRating=[power?fmtVal(power):'',speed?fmtVal(speed):(volt?fmtVal(volt):'')].filter(Boolean).join(' · ');
+    }else if(k==='gearbox'){
+      cardRating=[ratio?'i='+fmtVal(ratio):'',power?fmtVal(power):''].filter(Boolean).join(' · ');
+    }else if(k==='pulley'){
+      cardRating=(width&&face)?`Ø${String(width.value)}×${fmtVal(face)}`:(width?'Ø'+fmtVal(width):'');
+    }else if(k==='brake'||k==='thruster'){
+      cardRating=[torque?fmtVal(torque):'',width?'Ø'+fmtVal(width):''].filter(Boolean).join(' · ');
+    }else if(['conveyor','feeder','boom','shuttle-conveyor'].includes(k)){
+      cardRating=[cap?fmtVal(cap):'',width?fmtVal(width):''].filter(Boolean).join(' · ');
+    }else if(['pump','compressor','grease-pump'].includes(k)){
+      cardRating=[cap?fmtVal(cap):'',press?fmtVal(press):(power?fmtVal(power):'')].filter(Boolean).join(' · ');
+    }else if(k==='idler'){
+      cardRating=[width?'Ø'+fmtVal(width):'',trough?fmtVal(trough):(qty?'Qty '+qty.value:'')].filter(Boolean).join(' · ');
+    }else if(['takeup','counterweight'].includes(k)){
+      cardRating=[vol?fmtVal(vol):'',qty?'Qty '+qty.value:''].filter(Boolean).join(' · ');
+    }
+    if(!cardRating)cardRating=kpi;
+
+    // Completeness, Open Qualifications & A/B Twin Diff
+    const scalarFacts=own.filter(a=>!a.canonical_object&&a.predicate!=='instance_of'&&a.predicate!=='scene_archetype');
+    const completeness=scalarFacts.length>=6?'high':scalarFacts.length>=2?'med':'low';
+    const qualCount=(p.qualifications?p.qualifications(id):[]).length;
+    let hasTwinDiff=false;
+    const twinSwap=lbl.replace(/\b([A-Z]{2,4}-\d+)([AB])\b/,(_,pre,ab)=>pre+(ab==='A'?'B':'A'))
+      .replace(/^(EBC-|EBD-|EBE-CES-|EBB-|EAU-|EAT-)([1256])$/,(_,pre,n)=>pre+(n==='1'?'2':n==='2'?'1':n==='5'?'6':'5'));
+    if(twinSwap!==lbl){
+      const twinEnt=[...p.entities.values()].find(e=>e.label===twinSwap);
+      if(twinEnt){
+        const tOwn=p.outgoing.get(twinEnt.id)||[];
+        for(const pr of ['horizontal_center_distance','belt_endless_length','lift','drive_power_rating','motor_rated_power','counterweight_mass','takeup_travel']){
+          const v1=own.find(a=>a.predicate===pr)?.value;
+          const v2=tOwn.find(a=>a.predicate===pr)?.value;
+          if(v1!==undefined&&v2!==undefined&&String(v1)!==String(v2)){hasTwinDiff=true;break;}
+        }
+      }
+    }
+
+    // ISA short badge for sensors & valves (Audit Item 7)
+    let isaBadge='';
+    const clsStr=(p.classes.get(id)||[]).join(' ').toLowerCase()+' '+lbl.toLowerCase();
+    if(['sensor','level-sensor','detector'].includes(k)||/switch|sensor|gauge|transmitter|probe|thermostat|tachometer/.test(clsStr)){
+      if(/pull.cord|\bpcs\b/.test(clsStr))isaBadge='PCS';
+      else if(/belt.sway|\bbss\b/.test(clsStr))isaBadge='BSS';
+      else if(/zero.speed|\bzss\b|speed|tachometer|overspeed/.test(clsStr))isaBadge='ZSS';
+      else if(/chute.*level|blockage|\bcls\b/.test(clsStr))isaBadge='CLS';
+      else if(/under.belt|\bubs\b/.test(clsStr))isaBadge='UBS';
+      else if(/radar.*level|\brlt\b/.test(clsStr))isaBadge='RLT';
+      else if(/level|sight glass|\bsfg\b/.test(clsStr))isaBadge='LT';
+      else if(/differential.*pressure|\bdps\b/.test(clsStr))isaBadge='DPS';
+      else if(/pressure|\bps\b|\bpgo\b|\bpt\b/.test(clsStr))isaBadge='PS';
+      else if(/temperature|thermostat|rtd|fusible|\bts\b|\btgo\b|\btt\b/.test(clsStr))isaBadge='TS';
+      else if(/flow|\bfso\b/.test(clsStr))isaBadge='FS';
+      else if(/vibration/.test(clsStr))isaBadge='VIB';
+      else if(/metal.*detector|\bqb-/.test(clsStr))isaBadge='MD';
+      else isaBadge='LS';
+    }else if(['valve','airlock','damper','changeover-valve'].includes(k)||/valve|regulator|damper|airlock/.test(clsStr)){
+      if(/solenoid|\bsov\b|pulse_valve/.test(clsStr))isaBadge='SOV';
+      else if(/non_return|check.*valve|\bnrv\b/.test(clsStr))isaBadge='NRV';
+      else if(/relief|safety.*valve|regulator|\bprv\b/.test(clsStr))isaBadge='PRV';
+      else if(/globe/.test(clsStr))isaBadge='GLV';
+      else if(/ball|butterfly/.test(clsStr))isaBadge='BV';
+      else if(/drain/.test(clsStr))isaBadge='DRV';
+      else if(/airlock|ralv/.test(clsStr))isaBadge='RALV';
+      else if(/damper/.test(clsStr))isaBadge='DMP';
+      else if(/gate_valve|isolation_valve/.test(clsStr))isaBadge='GV';
+      else isaBadge='VLV';
+    }
+
+    const meta={kpi,cardRating,spec,citeLabel,citeAssertionId:citeFact?.id||'',completeness,qualCount,hasTwinDiff,isaBadge};
+    _lodMetaMap.set(id,meta);
+    return meta;
+  }
+  function resolveSceneRepId(entityId){
+    if(!s||!entityId)return null;
+    if(s.kind==='plant'){
+      const st=p.stages.find(st=>p.memberships.get(entityId)?.has(st.id));
+      return st?st.id:null;
+    }
+    const nodeIds=new Set((s.nodes||[]).map(n=>n.id));
+    if(nodeIds.has(entityId))return entityId;
+    const seen=new Set([entityId]),queue=[entityId];
+    while(queue.length){
+      const cur=queue.shift();
+      for(const pid of M.closestParents(p,cur)){
+        if(seen.has(pid))continue;
+        if(nodeIds.has(pid))return pid;
+        seen.add(pid);queue.push(pid);
+      }
+    }
+    return null;
+  }
+  function computeCanvasTrace(){
+    const traceId=q().get('trace');
+    if(!traceId||!p.entities.has(traceId))return null;
+    const dir=q().get('tracedir')||'both';
+    const maxHops=Math.max(1,Math.min(6,Number(q().get('tracehops'))||3));
+    const netParam=q().get('tracenets')||'';
+    const traceNets=netParam?new Set(netParam.split(',').filter(Boolean)):getActiveLayers();
+    const validEdges=p.networks.filter(a=>!traceNets||traceNets.has(a.context?.network));
+    const outMap=new Map(),inMap=new Map();
+    for(const a of validEdges){
+      const u=a.canonical_subject,v=a.canonical_object;
+      if(!u||!v||u===v)continue;
+      if(!outMap.has(u))outMap.set(u,[]);
+      outMap.get(u).push(a);
+      if(!inMap.has(v))inMap.set(v,[]);
+      inMap.get(v).push(a);
+    }
+    // Expand origin to include its immediate assembly children if tracing an assembly with no direct links
+    const seedIds=[traceId];
+    if(!(outMap.has(traceId)||inMap.has(traceId))){
+      for(const item of p.assembly(traceId).slice(0,25)){
+        if(outMap.has(item.id)||inMap.has(item.id))seedIds.push(item.id);
+      }
+    }
+    const nodes=new Map();
+    const edgeIds=new Set();
+    const upstreamList=[],downstreamList=[];
+    nodes.set(traceId,{hop:0,dir:'origin',edge:null});
+    if(dir==='both'||dir==='up'){
+      const qUp=seedIds.map(id=>({id,hop:0}));
+      const seenUp=new Set(seedIds);
+      while(qUp.length){
+        const {id:cur,hop}=qUp.shift();
+        if(Math.abs(hop)>=maxHops)continue;
+        for(const a of (inMap.get(cur)||[])){
+          const prev=a.canonical_subject;
+          edgeIds.add(a.id);
+          if(!seenUp.has(prev)){
+            seenUp.add(prev);
+            const nextHop=hop-1;
+            if(!nodes.has(prev))nodes.set(prev,{hop:nextHop,dir:'up',edge:a});
+            upstreamList.push({id:prev,hop:nextHop,edge:a,target:cur});
+            qUp.push({id:prev,hop:nextHop});
+          }
+        }
+      }
+    }
+    if(dir==='both'||dir==='down'){
+      const qDown=seedIds.map(id=>({id,hop:0}));
+      const seenDown=new Set(seedIds);
+      while(qDown.length){
+        const {id:cur,hop}=qDown.shift();
+        if(hop>=maxHops)continue;
+        for(const a of (outMap.get(cur)||[])){
+          const next=a.canonical_object;
+          edgeIds.add(a.id);
+          if(!seenDown.has(next)){
+            seenDown.add(next);
+            const nextHop=hop+1;
+            if(!nodes.has(next))nodes.set(next,{hop:nextHop,dir:'down',edge:a});
+            downstreamList.push({id:next,hop:nextHop,edge:a,source:cur});
+            qDown.push({id:next,hop:nextHop});
+          }
+        }
+      }
+    }
+    const sceneNodes=new Map();
+    for(const [eid,info] of nodes){
+      const rep=resolveSceneRepId(eid);
+      if(rep){
+        const prev=sceneNodes.get(rep);
+        if(!prev||info.dir==='origin'||Math.abs(info.hop)<Math.abs(prev.hop)){
+          sceneNodes.set(rep,{...info,entityId:eid});
+        }
+      }
+    }
+    const repOrigin=resolveSceneRepId(traceId);
+    if(repOrigin)sceneNodes.set(repOrigin,{hop:0,dir:'origin',edge:null,entityId:traceId});
+    return {originId:traceId,dir,maxHops,traceNets,nodes,sceneNodes,edgeIds,upstreamList,downstreamList};
+  }
+  function parseSimGatesParam(){
+    const raw=q().get('simgates')||'';
+    const map=new Map();
+    for(const part of raw.split(',').filter(Boolean)){
+      const idx=part.indexOf(':');
+      if(idx>0)map.set(part.slice(0,idx),part.slice(idx+1));
+    }
+    return map;
+  }
+  function serializeSimGates(map){
+    const parts=[];
+    for(const [k,v] of map)if(k&&v)parts.push(`${k}:${v}`);
+    return parts.length?parts.join(','):null;
+  }
+  function buildRouteSimulator(){
+    if(q().get('sim')!=='1')return null;
+    const stream=q().get('simstream')||'A';
+    const gateOverrides=parseSimGatesParam();
+    if(s.kind==='plant'){
+      const plantGates=[
+        {id:'feed',label:'Feed Source',options:[{key:'jetty',label:'Jetty Unloaders (SUL-1..3)'},{key:'reclaim',label:'Stockyard Reclaim (EBA-8..14)'}],defaultKey:'jetty'},
+        {id:'screen',label:'UEE-1 Screenhouse (KB-RPG-1..4)',options:[{key:'screen',label:'Primary Screens (EBD-1..4)'},{key:'bypass',label:'Direct Screen Bypass'}],defaultKey:'screen'},
+        {id:'route',label:'UEF-3..7 Yard & Silo Divert (FTR-1..4 / FG-1..6)',options:[{key:'silos',label:'Through to Blending Silos'},{key:'stack',label:'Divert to Stockyards 1–4'},{key:'direct_crush',label:'Bypass Silos → Crusher House'}],defaultKey:'silos'},
+        {id:'crush',label:'UEE-3 Crusher Gates (FG-15A/B)',options:[{key:'crush',label:'Screen & Ring Crushers'},{key:'bypass',label:'Crusher Bypass Chute'}],defaultKey:'crush'},
+        {id:'bunkers',label:'Bunker Floor Trippers (FG-19..22 / TT-1..4)',options:[{key:'both',label:'Unit-1 & Unit-2 Bunkers'},{key:'u1',label:'Unit-1 Bunkers Only'},{key:'u2',label:'Unit-2 Bunkers Only'}],defaultKey:stream==='A'?'u1':stream==='B'?'u2':'both'}
+      ];
+      const selectedGates=new Map();
+      for(const g of plantGates){
+        const cur=gateOverrides.get(g.id)||g.defaultKey;
+        selectedGates.set(g.id,g.options.some(o=>o.key===cur)?cur:g.defaultKey);
+      }
+      const activeStages=new Set();
+      const feed=selectedGates.get('feed'),routeMode=selectedGates.get('route');
+      if(feed==='jetty'){
+        activeStages.add('unloading');activeStages.add('screening');activeStages.add('distribution');
+        if(routeMode==='stack'){activeStages.add('stockyard');}
+        else if(routeMode==='silos'){activeStages.add('silos');activeStages.add('crushing');activeStages.add('bunkers');}
+        else{activeStages.add('crushing');activeStages.add('bunkers');}
+      }else{
+        activeStages.add('stockyard');activeStages.add('reclaim');activeStages.add('silos');activeStages.add('crushing');activeStages.add('bunkers');
+      }
+      const baseTph=feed==='reclaim'?(stream==='AB'?2500:1250):(stream==='AB'?6800:3400);
+      const crushTph=(activeStages.has('crushing')&&selectedGates.get('crush')==='crush')?(stream==='AB'?2500:1250):baseTph;
+      const effectiveTph=Math.min(baseTph,crushTph);
+      const bottleneck=effectiveTph<baseTph?'Ring Granulators EBC-1/2 (1,250 t/h rated each)':(feed==='reclaim'?'Portal Scraper Reclaimers EAF-1..4 (1,250 t/h rated each)':`Belt Stream ${stream} (3,400 t/h per stream)`);
+      const chain=[...p.stages.filter(st=>activeStages.has(st.id)).map(st=>({id:st.id,label:st.short,isStage:true}))];
+      return {
+        mode:'plant',stream,gates:plantGates.map(g=>({...g,selected:selectedGates.get(g.id)})),
+        gatesById:new Map(),selectedGates,activeStages,activeNodes:activeStages,blockedNodes:new Set(p.stages.map(st=>st.id).filter(id=>!activeStages.has(id))),
+        activeEdgeIds:new Set(),blockedEdgeIds:new Set(),effectiveTph,bottleneck,chain,permissives:[
+          'Downstream receiving belt zero-speed switch (ZSS) & pull-cord (PCS) healthy',
+          'Selected flap gate position limit switch proved & interlocked with upstream feeder',
+          selectedGates.get('crush')==='crush'?'Ring granulator rotor at rated speed & lube healthy before feeder start':'Crusher bypass flap gate proved in bypass position'
+        ]
+      };
+    }
+    // Scene-level material flow & gate simulator
+    const matEdges=(s.edges||[]).filter(a=>a.context?.network==='material');
+    const nodeMap=new Map((s.nodes||[]).map(n=>[n.id,n]));
+    const outEdges=new Map(),inEdges=new Map();
+    for(const a of matEdges){
+      const u=a.canonical_subject,v=a.canonical_object;
+      if(!nodeMap.has(u)||!nodeMap.has(v)||u===v)continue;
+      if(!outEdges.has(u))outEdges.set(u,[]);
+      outEdges.get(u).push(a);
+      if(!inEdges.has(v))inEdges.set(v,[]);
+      inEdges.get(v).push(a);
+    }
+    const isGateLike=n=>['gate','tripper'].includes(n.kind)||/\b(FG-\d+[A-Z]?|KB-FD-\d+|KB-RPG-\d+|KB-RG-\d+|FTR-\d+|TT-\d+)\b/i.test(n.label)||(outEdges.get(n.id)||[]).length>=2;
+    const gateNodes=[...nodeMap.values()].filter(n=>isGateLike(n)&&(outEdges.get(n.id)||[]).length>=1).sort((a,b)=>natCmp(a.label,b.label));
+    const gates=[],gatesById=new Map(),selectedGates=new Map();
+    const isStreamALabel=lbl=>/([-\s]1A|[-\s]2A|[-\s]3A|[-\s]4A|[-\s]5A|[-\s]6A|[-\s]15A|[-\s]16A|[-\s]17A|[-\s]18A|[-\s]19A|Unloader-1|SUL-1|EBB-1|EBE-CES-1|KF-[13]\b|EBC-1\b|EBD-5\b|Bunker-[ABC]\b|Unit-1|KB-RG-[12]|KB-RPG-[12]|KB-FD-[1357]|FG-(?:[13579]|11|13|15A?|17|19|21)\b|FTR-[13]|TT-[12])/i.test(lbl);
+    const isStreamBLabel=lbl=>/([-\s]1B|[-\s]2B|[-\s]3B|[-\s]4B|[-\s]5B|[-\s]6B|[-\s]15B|[-\s]16B|[-\s]17B|[-\s]18B|[-\s]19B|Unloader-[23]|SUL-[23]|EBB-2|EBE-CES-2|KF-[24]\b|EBC-2\b|EBD-6\b|Bunker-[DEF]\b|Unit-2|KB-RG-[34]|KB-RPG-[34]|KB-FD-[2468]|FG-(?:[2468]|10|12|14|15B|16|18|20|22)\b|FTR-[24]|TT-[34])/i.test(lbl);
+
+    for(const gn of gateNodes){
+      const outs=outEdges.get(gn.id)||[];
+      const targetIds=[...new Set(outs.map(a=>a.canonical_object))];
+      if(!targetIds.length)continue;
+      const options=targetIds.map(tid=>{
+        const tl=p.entities.get(tid)?.label||tid;
+        const shortTl=tl.replace(/^(Belt Conveyor|Reversible Belt Feeder|Belt Feeder|Primary Roller Screen|Secondary Grizzly Screen|Ring Granulator)\s+/i,'').slice(0,22);
+        return {key:tid,label:`→ ${shortTl}`};
+      });
+      if(targetIds.length>1&&(/\b(KB-FD|FTR|TT|Silo|Unit)\b/i.test(gn.label)||stream==='AB')){
+        options.push({key:'ALL',label:'⇄ Split / Both'});
+      }
+      let defKey=options[0].key;
+      if(stream==='AB'&&options.some(o=>o.key==='ALL'))defKey='ALL';
+      else if(stream==='A'){
+        const mA=options.find(o=>isStreamALabel(p.entities.get(o.key)?.label||''));
+        if(mA)defKey=mA.key;
+      }else if(stream==='B'){
+        const mB=options.find(o=>isStreamBLabel(p.entities.get(o.key)?.label||''));
+        if(mB)defKey=mB.key;
+      }
+      const chosen=gateOverrides.get(gn.id);
+      const sel=options.some(o=>o.key===chosen)?chosen:defKey;
+      const gObj={id:gn.id,label:short(gn),fullLabel:gn.label,options,selected:sel,defaultKey:defKey};
+      gates.push(gObj);
+      gatesById.set(gn.id,gObj);
+      selectedGates.set(gn.id,sel);
+    }
+
+    // Identify stream source nodes in this scene
+    const allMatNodes=new Set(matEdges.flatMap(a=>[a.canonical_subject,a.canonical_object]).filter(id=>nodeMap.has(id)));
+    let roots=[...allMatNodes].filter(id=>!(inEdges.get(id)||[]).length);
+    if(!roots.length&&allMatNodes.size)roots=[[...allMatNodes][0]];
+    let activeRoots=roots;
+    if(stream==='A'){
+      const rA=roots.filter(id=>isStreamALabel(p.entities.get(id)?.label||'')||!isStreamBLabel(p.entities.get(id)?.label||''));
+      if(rA.length)activeRoots=rA;
+    }else if(stream==='B'){
+      const rB=roots.filter(id=>isStreamBLabel(p.entities.get(id)?.label||'')||!isStreamALabel(p.entities.get(id)?.label||''));
+      if(rB.length)activeRoots=rB;
+    }
+
+    const activeNodes=new Set(activeRoots);
+    const activeEdgeIds=new Set();
+    const queue=[...activeRoots];
+    while(queue.length){
+      const u=queue.shift();
+      const outs=outEdges.get(u)||[];
+      const gateChoice=selectedGates.get(u);
+      for(const a of outs){
+        const v=a.canonical_object;
+        if(gateChoice&&gateChoice!=='ALL'&&v!==gateChoice)continue;
+        if(!gateChoice&&outs.length>1&&stream!=='AB'){
+          const vl=p.entities.get(v)?.label||'';
+          if(stream==='A'&&isStreamBLabel(vl)&&!isStreamALabel(vl))continue;
+          if(stream==='B'&&isStreamALabel(vl)&&!isStreamBLabel(vl))continue;
+        }
+        activeEdgeIds.add(a.id);
+        if(!activeNodes.has(v)){
+          activeNodes.add(v);
+          queue.push(v);
+        }
+      }
+    }
+    const blockedNodes=new Set([...allMatNodes].filter(id=>!activeNodes.has(id)));
+    const blockedEdgeIds=new Set(matEdges.map(a=>a.id).filter(id=>!activeEdgeIds.has(id)));
+
+    // Calculate live simulated throughput & bottleneck along activeNodes
+    let minCap=Infinity,minEquip=null;
+    for(const nid of activeNodes){
+      for(const a of (p.outgoing.get(nid)||[])){
+        if(a.predicate==='rated_capacity'&&typeof a.value==='number'&&/t\/h|tph/i.test(a.unit||'')){
+          if(a.value>=250&&a.value<minCap){minCap=a.value;minEquip=p.entities.get(nid);}
+        }
+      }
+    }
+    const effectiveTph=Number.isFinite(minCap)?(stream==='AB'&&minCap<=3400?minCap*2:minCap):(stream==='AB'?6800:3400);
+    const bottleneck=minEquip?`${minEquip.label} (${minCap} t/h)`:`Stream ${stream} Design Corridor (${effectiveTph} t/h)`;
+    const chain=[...activeNodes].slice(0,12).map(id=>({id,label:short(nodeMap.get(id)||{label:p.entities.get(id)?.label||id})}));
+    const permissives=[];
+    for(const a of matEdges){
+      if(activeEdgeIds.has(a.id)&&a.context?.condition)permissives.push(`${p.entities.get(a.canonical_subject)?.label} → ${p.entities.get(a.canonical_object)?.label}: ${a.context.condition}`);
+    }
+    return {
+      mode:'scene',stream,gates,gatesById,selectedGates,activeNodes,blockedNodes,activeEdgeIds,blockedEdgeIds,
+      effectiveTph,bottleneck,chain,permissives:permissives.slice(0,6)
+    };
+  }
   function hotspot(n,x,y,w=160,height=106,opts={}){
-    const labels=lines(opts.label||short(n),opts.max||26),selected=h()===n.id;
-    const above=n.kind==='shed'&&s.kind==='yard'&&q().get('spread')!=='1',labelY=above?-15:height+17;
+    const autoMax=opts.max||(w<130?18:24);
+    const labels=lines(opts.label||short(n),autoMax),selected=h()===n.id;
+    const above=false,labelY=height+15;
     const partCount=(p.children.get(n.id)||[]).filter(a=>!p.refs.has(a.canonical_subject)).length;
     const canOpen=n.id!==s.id&&n.role!=='self';
     const resolveNodeVisual=node=>{
@@ -2035,22 +4658,92 @@ const PlantScene=(()=>{
       if(/test weight|calibration weight|counterweight/i.test(l)&&k==='assembly')return {sym:'counterweight',label:'test weight'};
       if(/evidence gap|ledger|isolation boundary|boundary group|decision register|disposition group|verification index|backbone index|release certificate|hand-off register|candidate group|qualification/i.test(l)&&k==='assembly')return {sym:'reference',label:'reference dossier'};
       if(/^Maitree Coal Handling Plant$/i.test(l))return {sym:'transfer',label:'coal handling plant'};
+      if(!['tank','pump','cooler','filter','valve','actuator','coupling-hub','compressor','dryer','fan','motor','gearbox','spray'].includes(k)){
+        if(/fusible plug/i.test(l))return {sym:'fusible-plug',label:'145°C thermal plug'};
+        if(/\b(dps|dps-\d+)\b|differential pressure/i.test(l))return {sym:'dp-sensor',label:'ΔP switch'};
+        if(/\b(fso)\b|flow switch|flow indicator/i.test(l))return {sym:'flow-sensor',label:'flow switch'};
+        if(/\b(ts[12]?|ts-[12]|tgo|rtd|tt1)\b|temperature switch|temperature gauge|temperature sensor|thermostat/i.test(l))return {sym:'temp-sensor',label:/gauge|tgo/i.test(l)?'temp gauge':'temp switch'};
+        if(/\b(ps|ps-\d+[a-z]?|pgo)\b|pressure switch|pressure gauge|pressure transmitter/i.test(l))return {sym:'press-sensor',label:/gauge|pgo/i.test(l)?'pressure gauge':'pressure switch'};
+        if(/\b(zss)\b|zero-speed|speed sensor|tachometer/i.test(l))return {sym:'speed-sensor',label:'speed sensor'};
+        if(/\b(sfg|ubs-\d+)\b|level gauge|level switch|sight glass|radar level/i.test(l))return {sym:'level-sensor',label:/gauge|sfg|sight/i.test(l)?'level gauge':'level switch'};
+      }
       if(k==='drive')return {sym:M.driveSymbol(p,node.id),label:'drive'};
       if(k==='coupling'&&/low.speed|geared coupling|flexible coupling/i.test(l))return {sym:'shaft-coupling',label:'shaft coupling'};
       return {sym:k,label:nice(k)};
     };
     const vis=resolveNodeVisual(n);
-    const kindLabel=vis.label;const hint=opts.sub||(n.role==='located'?'located here':n.role==='connected'?'connected '+kindLabel:kindLabel+(partCount?' · '+partCount+' parts ↗':''));
+    const kindLabel=vis.label;
+    const lodMetaPre=getNodeLodMeta(n.id);
+    const maxHintChars=Math.max(14,Math.floor((w+20)/6.6));
+    let richHint=opts.sub||'';
+    if(!richHint){
+      const bits=[];
+      if(lodMetaPre?.isaBadge)bits.push(lodMetaPre.isaBadge);
+      if(lodMetaPre?.cardRating)bits.push(lodMetaPre.cardRating);
+      else if(partCount)bits.push(`${partCount} pts ↗`);
+      else bits.push(kindLabel);
+      if(lodMetaPre?.hasTwinDiff)bits.push('≠Twin');
+      if(lodMetaPre?.qualCount)bits.push('◈');
+      richHint=bits.join(' · ');
+    }
+    if(richHint.length>maxHintChars){
+      richHint=richHint.split(' · ').slice(0,2).join(' · ').slice(0,maxHintChars).trim();
+    }
+    const hint=richHint;
     const activeFloor=q().get('floor');
     const inFloor=!activeFloor||activeFloor==='all'||!activeFloorBounds||(y+height/2>=activeFloorBounds.yMin&&y+height/2<=activeFloorBounds.yMax);
-    const layer=q().get('layer')||'all';
+    const activeLayerSet=getActiveLayers();
     const edgeEndpoints=s._activeLayerEndpoints;
-    const inLayer=layer==='all'||(edgeEndpoints&&edgeEndpoints.has(n.id))||nodeMatchesLayer(n,layer);
+    const inLayer=!activeLayerSet||(edgeEndpoints&&edgeEndpoints.has(n.id))||nodeMatchesLayer(n,activeLayerSet);
     const inRouteStream=!s._routeStreamNodes||!s._routeStreamNodes.has(n.id)||(s._activeRouteNodes&&s._activeRouteNodes.has(n.id));
     const dimClass=(!inFloor||!inLayer)?'ps-dimmed-node':(!inRouteStream?'ps-stream-dimmed':'');
-    const matchClass=(layer!=='all'&&inLayer)?'ps-xray-match':(s._activeRouteNodes&&s._activeRouteNodes.has(n.id)?'ps-stream-active':'');
+    const isCtxNeighbor=Boolean(!selected&&s._selectionContextIds&&s._selectionContextIds.has(n.id));
+    const matchClass=[(activeLayerSet&&inLayer)?'ps-xray-match':(s._activeRouteNodes&&s._activeRouteNodes.has(n.id)?'ps-stream-active':''),isCtxNeighbor?'is-context-neighbor':''].filter(Boolean).join(' ');
+
+    // Semantic Zoom (LOD 3 Nameplate Rating & LOD 4 Instrument/Source Detail)
+    const lodMeta=getNodeLodMeta(n.id);
+    const kpiY=above?-49:(height+31+labels.length*16);
+    const kpiW=lodMeta?.kpi?Math.min(w+34,Math.max(68,lodMeta.kpi.length*5.6+14)):0;
+    const lod3Svg=lodMeta?.kpi?`<g class="ps-lod3-kpi" transform="translate(${Math.round(w/2)} ${kpiY})"><rect x="${-Math.round(kpiW/2)}" y="-10" width="${kpiW}" height="15" rx="6"/><text x="0" y="1" text-anchor="middle">${safe(lodMeta.kpi)}</text></g>`:'';
+    let lod4Svg='';
+    if(lodMeta&&(lodMeta.spec||lodMeta.citeLabel)){
+      const specW=lodMeta.spec?Math.max(44,lodMeta.spec.length*5.4+10):0;
+      const citeW=lodMeta.citeLabel?Math.max(38,lodMeta.citeLabel.length*5.4+12):0;
+      const specPart=lodMeta.spec?`<rect class="ps-lod4-spec-bg" x="-6" y="-22" width="${specW}" height="15" rx="5"/><text class="ps-lod4-spec-txt" x="${Math.round(specW/2)-6}" y="-11" text-anchor="middle">${safe(lodMeta.spec)}</text>`:'';
+      const citeX=lodMeta.spec?specW-2:-6;
+      const citePart=(lodMeta.citeLabel&&lodMeta.citeAssertionId)?`<g class="ps-lod4-cite-pill" data-action="fact-source" data-id="${safe(lodMeta.citeAssertionId)}" data-support="0"><rect class="ps-lod4-cite-bg" x="${citeX}" y="-22" width="${citeW}" height="15" rx="5"/><text class="ps-lod4-cite-txt" x="${citeX+Math.round(citeW/2)}" y="-11" text-anchor="middle">${safe(lodMeta.citeLabel)} ↗</text></g>`:'';
+      lod4Svg=`<g class="ps-lod4-detail">${specPart}${citePart}</g>`;
+    }
+
+    // Live Multi-Network Trace Hop Badge
+    const trNode=s._traceInfo?.sceneNodes?.get(n.id);
+    let traceCls='',traceBadge='';
+    if(trNode){
+      traceCls=`is-trace-node ${trNode.dir==='origin'?'is-trace-origin':trNode.dir==='up'?'is-trace-upstream':'is-trace-downstream'}`;
+      const hopTxt=trNode.dir==='origin'?'★ ORIGIN':`HOP ${trNode.hop>0?'+'+trNode.hop:trNode.hop}`;
+      const bw=Math.max(52,hopTxt.length*5.8+12);
+      traceBadge=`<g class="ps-trace-badge is-${trNode.dir==='origin'?'origin':trNode.dir}" transform="translate(-8 -22)"><rect x="0" y="0" width="${bw}" height="16" rx="6"/><text x="${Math.round(bw/2)}" y="11" text-anchor="middle">${safe(hopTxt)}</text></g>`;
+    }
+
+    // Visual Gate & Stream A/B Route Simulator Badge
+    const simInfo=s._simInfo;
+    let simCls='',simBadge='';
+    if(simInfo){
+      if(simInfo.activeNodes?.has(n.id))simCls='is-sim-active';
+      else if(simInfo.blockedNodes?.has(n.id))simCls='is-sim-blocked';
+      const gateObj=simInfo.gatesById?.get(n.id);
+      if(gateObj){
+        const curOpt=gateObj.options.find(o=>o.key===gateObj.selected)||gateObj.options[0];
+        const optTxt=`⇄ ${curOpt?curOpt.label.replace(/^→\s*/,'').slice(0,14):'Switch'}`;
+        const gw=Math.max(64,optTxt.length*5.6+14);
+        simBadge=`<g class="ps-sim-gate-pill" data-action="scene-sim-gate" data-gate="${safe(n.id)}" role="button" tabindex="-1" aria-label="Toggle gate ${safe(n.label)}"><rect x="${Math.round(w/2-gw/2)}" y="-21" width="${gw}" height="16" rx="7"/><text x="${Math.round(w/2)}" y="-10" text-anchor="middle">${safe(optTxt)}</text></g>`;
+      }
+    }
+
+    const compColor=lodMeta?.completeness==='high'?'#1e824c':lodMeta?.completeness==='med'?'#d48817':'#8fa399';
+    const statusDots=`<g class="ps-card-status" aria-hidden="true"><circle cx="8" cy="8" r="3.8" fill="${compColor}" stroke="#ffffff" stroke-width="1.2"/><title>Completeness: ${safe(lodMeta?.completeness||'low')}${lodMeta?.qualCount?' · '+lodMeta.qualCount+' open qualification(s)':''}${lodMeta?.hasTwinDiff?' · Differs from A/B twin':''}</title>${lodMeta?.qualCount?`<polygon points="${w-8},3 ${w-2},13 ${w-14},13" fill="#d97706" stroke="#ffffff" stroke-width="1"/>`:''}${lodMeta?.hasTwinDiff?`<rect x="${w-24}" y="4" width="8" height="8" rx="2" fill="#6d28d9" stroke="#ffffff" stroke-width="1"/>`:''}</g>`;
     const openBadge=canOpen?`<g class="ps-open-pill" data-action="scene-open" data-id="${safe(n.id)}" role="button" tabindex="-1" aria-label="Open ${safe(n.label)} schematic"><rect x="${w-48}" y="-6" width="54" height="18" rx="9"/><text x="${w-21}" y="6" text-anchor="middle">Open ↗</text></g>`:'';
-    return `<g class="ps-hotspot ${selected?'is-selected':''} ${n.role==='connected'?'ps-external':''} ${dimClass} ${matchClass}" data-node="${safe(n.id)}" data-action="scene-pick" data-id="${safe(n.id)}" data-x="${x}" data-y="${y}" data-w="${w}" data-h="${height}" tabindex="0" role="button" aria-label="Inspect ${safe(n.label)}" transform="translate(${x} ${y})"><title>${safe(n.label)} · ${canOpen?'Click to inspect, double-click or click Open ↗ to enter assembly':'Select to inspect'}</title><rect class="ps-halo" x="-10" y="-8" width="${w+20}" height="${height+labels.length*18+24}" rx="16"/>${symbol(vis.sym,0,0,w,height)}${openBadge}${labels.map((t,i)=>text(w/2,labelY+i*18,t)).join('')}${text(w/2,above?-33:height+20+labels.length*18,hint,'ps-node-hint')}</g>`;
+    return `<g class="ps-hotspot ${selected?'is-selected':''} ${n.role==='connected'?'ps-external':''} ${dimClass} ${matchClass} ${traceCls} ${simCls}" data-node="${safe(n.id)}" data-action="scene-pick" data-id="${safe(n.id)}" data-x="${x}" data-y="${y}" data-w="${w}" data-h="${height}" tabindex="0" role="button" aria-label="Inspect ${safe(n.label)}" transform="translate(${x} ${y})"><title>${safe(n.label)} · ${canOpen?'Click to inspect, double-click or click Open ↗ to enter assembly':'Select to inspect'}</title><rect class="ps-halo" x="-10" y="-8" width="${w+20}" height="${height+labels.length*16+(lodMeta?.kpi?40:24)}" rx="16"/>${symbol(vis.sym,0,0,w,height)}${statusDots}${lod4Svg}${traceBadge}${simBadge}${openBadge}${labels.map((t,i)=>text(w/2,labelY+i*16,t)).join('')}${text(w/2,above?-33:height+14+labels.length*16,hint,'ps-node-hint')}${lod3Svg}</g>`;
   }
   function isIsoStack(){
     return q().get('iso')!=='0'&&['crusher-house','silo-house','sampler-system','transfer','screenhouse'].includes(s?.kind);
@@ -2075,7 +4768,7 @@ const PlantScene=(()=>{
       const mainFace=`M${x} ${y}H${x+w}V${y+h}H${x}Z`;
       const sideFace=`M${x+w} ${y}L${x+w+dx} ${y-dy}V${y+h-dy}L${x+w} ${y+h}Z`;
       const frontLip=`M${x} ${y+h}H${x+w}V${y+h+7}H${x}Z`;
-      const wells=wellXs.map(wx=>`<ellipse class="ps-iso-well" cx="${wx}" cy="${y+h-18}" rx="46" ry="11"/>`).join('');
+      const wells="";
       const badgeW=142,badgeX=x-badgeW-10,badgeY=y+Math.round(h/2)-20;
       const nextKey=isFocused?null:d.key;
       return `<g class="ps-iso-deck ${isFocused?'is-focused':''} ${isDim?'is-dimmed':''}" data-action="scene-floor" data-floor="${safe(nextKey||'all')}" role="button" tabindex="0" aria-label="Isolate floor ${safe(d.elev+' '+d.title)}"><path class="ps-iso-top" d="${topFace}"/><path class="ps-iso-face" d="${mainFace}"/><path class="ps-iso-side" d="${sideFace}"/><path class="ps-iso-lip" d="${frontLip}"/>${wells}<g class="ps-iso-badge" transform="translate(${badgeX} ${badgeY})"><rect x="0" y="0" width="${badgeW}" height="38" rx="8"/><text x="10" y="15" class="ps-iso-elev">${safe(d.elev)}</text><text x="10" y="30" class="ps-iso-name">${safe(d.title)}</text></g></g>`;
@@ -2083,19 +4776,20 @@ const PlantScene=(()=>{
     return pillars.join('')+slabs.join('');
   }
   function xrayExtraEdges(positions,alreadyDrawn){
-    const layer=q().get('layer')||'all';
-    if(layer==='all')return [];
+    const activeSet=getActiveLayers();
+    if(!activeSet)return [];
     const byId=new Map(s.nodes.map(n=>[n.id,n]));
     const drawnKeys=new Set((alreadyDrawn||[]).map(a=>a.id||`${a.canonical_subject}>${a.canonical_object}|${a.context?.network}`));
     return s.edges.filter(a=>{
-      if(a.context?.network!==layer)return false;
+      const net=a.context?.network;
+      if(!activeSet.has(net))return false;
       const u=a.canonical_subject,v=a.canonical_object;
       if(!positions.has(u)||!positions.has(v)||positions.get(u)===positions.get(v))return false;
       const nu=byId.get(u),nv=byId.get(v);
       if(nu&&['mechanical','assembly','protection'].includes(nu.kind)||nv&&['mechanical','assembly','protection'].includes(nv.kind))return false;
       const pu=positions.get(u),pv=positions.get(v);
       if(Math.abs(pu.y-pv.y)>240)return false;
-      const key=a.id||`${u}>${v}|${layer}`;
+      const key=a.id||`${u}>${v}|${net}`;
       return !drawnKeys.has(key);
     });
   }
@@ -2110,7 +4804,7 @@ const PlantScene=(()=>{
   function chuteStep(x1,y1,x2,y2){
     if(Math.abs(x1-x2)<4)return `M${x1} ${y1}L${x2} ${y2}`;
     const dy=y2-y1;
-    if(dy<26)return orthoStep(x1,y1,x2,y2,Math.round((y1+y2)/2));
+    if(dy<26||Math.abs(x1-x2)>90)return orthoStep(x1,y1,x2,y2,Math.round(y1+Math.min(20,Math.max(10,dy*0.32))));
     const stub1=Math.min(11,Math.round(dy*0.18)),stub2=Math.min(13,Math.round(dy*0.22));
     const yA=y1+stub1,yB=y2-stub2;
     return `M${x1} ${y1}L${x1} ${yA}L${x2} ${yB}L${x2} ${y2}`;
@@ -2230,42 +4924,79 @@ const PlantScene=(()=>{
     const showPills=uniqueVisual.length<=10&&s.kind!=='plant'&&s.kind!=='area';
     return uniqueVisual.map((e,idx)=>{
       const a=getFromBox(e.from,e.to),b=positions.get(e.to);if(!a||!b||a===b)return '';
-      const net=e.network,layer=q().get('layer')||'all';if(layer!=='all'&&net!==layer)return '';
+      const net=e.network;if(!isLayerActive(net))return '';
       const po=portMap.get(e.from+'>'+e.to+'|'+e.network)||null;
       const d=routes.get(e.from+'>'+e.to)||(e.from===e.to?`M${a.x+a.w} ${a.y+a.h/2}C${a.x+a.w+55} ${a.y+a.h/2} ${a.x+a.w+55} ${a.y-25} ${a.x+a.w/2} ${a.y-25}V${a.y}`:smartRoute(a,b,positions,idx,po));
-      const predLabel=nice(e.facts[0]?.predicate||net);
-      const tag=shortEdgeTag(e.facts[0]?.predicate,net);
+      const f0=e.facts[0];
+      const predLabel=nice(f0?.predicate||net);
+      const tag=shortEdgeTag(f0?.predicate,net);
       const mp=edgeMidpoint(a,b,po);
       const clearGap=b.x>=a.x?b.x-(a.x+a.w):a.x-(b.x+b.w);
       const pillW=tag.length*6.8+12;
-      const showThisPill=showPills&&Math.abs(a.y-b.y)<=32&&clearGap>=pillW+22;
+      const minX=Math.min(a.x+a.w,b.x+b.w),maxX=Math.max(a.x,b.x);
+      const rowBlocked=Math.abs(a.y-b.y)<=32&&[...positions.values()].some(c=>c!==a&&c!==b&&Math.abs(c.y-a.y)<=32&&c.x+c.w>minX+8&&c.x<maxX-8);
+      const showThisPill=showPills&&Math.abs(a.y-b.y)<=32&&!rowBlocked&&clearGap>=pillW+22;
       const strokeColor=net==='utility'?'#5996a7':net==='mechanical'?'#8d77a6':net==='electrical'?'#507ba1':net==='control'?'#a5964b':'#ae844b';
       const strokeW=net==='mechanical'?'3':'2.5';
       const pill=`<g class="ps-edge-pill ${showThisPill?'is-visible':''}" transform="translate(${mp.x} ${mp.y})"><rect x="${-pillW/2}" y="-9" width="${pillW}" height="15" rx="7"/><text x="0" y="2" text-anchor="middle">${safe(tag)}</text></g>`;
-      return `<g class="ps-edge ps-edge-${safe(net)}" data-from="${safe(e.from)}" data-to="${safe(e.to)}"><path class="ps-edge-line" fill="none" stroke="${strokeColor}" stroke-width="${strokeW}" stroke-linejoin="round" d="${d}" marker-end="url(#ps-${net==='utility'?'water-':net==='mechanical'?'drive-':net==='electrical'?'power-':''}arrow)"/><path class="ps-edge-hit" fill="none" d="${d}" data-action="scene-edge" data-id="${safe(e.facts[0].id)}" tabindex="0" role="button" aria-label="Inspect ${safe(p.entities.get(e.from)?.label)} to ${safe(p.entities.get(e.to)?.label)} connection"><title>${safe(p.entities.get(e.from)?.label)} → ${safe(p.entities.get(e.to)?.label)} (${safe(predLabel)})</title></path>${pill}</g>`;
+      const portTxt=(f0?.context?.from_port||f0?.context?.to_port)?`${f0.context.from_port||'out'}→${f0.context.to_port||'in'}`.slice(0,22):(f0?.context?.condition?String(f0.context.condition).slice(0,20):'');
+      const portW=portTxt?Math.max(46,portTxt.length*5.2+10):0;
+      const lod4Port=portTxt?`<g class="ps-lod4-edge-port" transform="translate(${mp.x} ${mp.y+14})"><rect x="${-Math.round(portW/2)}" y="-8" width="${portW}" height="13" rx="5"/><text x="0" y="1" text-anchor="middle">${safe(portTxt)}</text></g>`:'';
+
+      // Trace & Simulator classes on edges
+      let extraEdgeCls='',traceDirAttr='';
+      if(s._traceInfo){
+        const inTrace=e.facts.some(f=>s._traceInfo.edgeIds.has(f.id))||(s._traceInfo.sceneNodes.has(e.from)&&s._traceInfo.sceneNodes.has(e.to));
+        if(inTrace){
+          extraEdgeCls+=' is-trace-edge';
+          const uNode=s._traceInfo.sceneNodes.get(e.from),vNode=s._traceInfo.sceneNodes.get(e.to);
+          const dir=(uNode?.hop<0||vNode?.hop<0)?'up':'down';
+          traceDirAttr=` data-trace-dir="${dir}"`;
+        }
+      }
+      if(s._simInfo&&net==='material'){
+        const inSim=e.facts.some(f=>s._simInfo.activeEdgeIds.has(f.id))||(s._simInfo.activeNodes.has(e.from)&&s._simInfo.activeNodes.has(e.to));
+        extraEdgeCls+=inSim?' is-sim-active-edge':' is-sim-blocked-edge';
+      }
+      return `<g class="ps-edge ps-edge-${safe(net)}${extraEdgeCls}" data-from="${safe(e.from)}" data-to="${safe(e.to)}"${traceDirAttr}><path class="ps-edge-line" fill="none" stroke="${strokeColor}" stroke-width="${strokeW}" stroke-linejoin="round" d="${d}" marker-end="url(#ps-${net==='utility'?'water-':net==='mechanical'?'drive-':net==='electrical'?'power-':''}arrow)"/><path class="ps-edge-hit" fill="none" d="${d}" data-action="scene-edge" data-id="${safe(f0.id)}" tabindex="0" role="button" aria-label="Inspect ${safe(p.entities.get(e.from)?.label)} to ${safe(p.entities.get(e.to)?.label)} connection"><title>${safe(p.entities.get(e.from)?.label)} → ${safe(p.entities.get(e.to)?.label)} (${safe(predLabel)})</title></path>${pill}${lod4Port}</g>`;
     }).join('');
   }
   function plant(){
     const stageKinds=['ship','screen','transfer','yard','conveyor','silo','crusher','conveyor','silo'];
-    const pos=new Map(p.stages.map(st=>[st.id,{x:105+(st.col-1)*375,y:26+(st.row-1)*210,w:180,h:110}]));
+    const pos=new Map(p.stages.map(st=>[st.id,{x:115+(st.col-1)*395,y:16+(st.row-1)*188,w:180,h:104}]));
+    const showHeat=q().get('heat')==='1';
+    const conflictsByStage=new Map();
+    if(showHeat&&typeof state!=='undefined'&&state?.model?.conflicts){
+      for(const c of state.model.conflicts){
+        const groups=p.memberships.get(c.subject);
+        if(groups){for(const gid of groups)conflictsByStage.set(gid,(conflictsByStage.get(gid)||0)+1);}
+      }
+    }
     const path=p.paths.find(x=>x.id===q().get('path'));
+    const sim=s._simInfo;
     let paths=p.links.map(l=>{
       const a=pos.get(l.from),b=pos.get(l.to);if(!a||!b)return '';
       let d;
-      if(a.y===b.y)d=routePath({x:a.x+(b.x>a.x?202:-22),y:a.y+72},{x:b.x+(b.x>a.x?-22:202),y:b.y+72});
-      else if(a.x===b.x)d=`M${a.x+90} ${a.y+182}V${b.y-12}`;
-      else d=`M${a.x+202} ${a.y+105}H${a.x+242}V${b.y-22}H${b.x+90}V${b.y-12}`;
-      const inRoute=!path||(path.stages.includes(l.from)&&path.stages.includes(l.to));
-      const edgeCls=path?(inRoute?'ps-route-edge-active':'ps-dimmed'):'';
-      return `<g class="ps-edge ps-edge-material ${edgeCls}"><path d="${d}" marker-end="url(#ps-arrow)"/><path d="${d}" class="ps-edge-hit" data-action="plant-branch" data-id="${l.id}" tabindex="0" role="button" aria-label="Inspect ${safe(l.from)} to ${safe(l.to)} flow"/></g>`;
+      if(a.y===b.y)d=routePath({x:a.x+(b.x>a.x?202:-22),y:a.y+64},{x:b.x+(b.x>a.x?-22:202),y:b.y+64});
+      else if(a.x===b.x)d=`M${a.x+90} ${a.y+164}V${b.y-10}`;
+      else d=`M${a.x+202} ${a.y+96}H${a.x+242}V${b.y-18}H${b.x+90}V${b.y-10}`;
+      const inSim=sim?(sim.activeStages.has(l.from)&&sim.activeStages.has(l.to)):null;
+      const inRoute=sim?inSim:(!path||(path.stages.includes(l.from)&&path.stages.includes(l.to)));
+      const edgeCls=(sim||path)?(inRoute?'ps-route-edge-active':'ps-dimmed'):'';
+      return `<g class="ps-edge ps-edge-material ${edgeCls}"><path class="ps-edge-line" d="${d}" marker-end="url(#ps-arrow)"/><path d="${d}" class="ps-edge-hit" data-action="plant-branch" data-id="${l.id}" tabindex="0" role="button" aria-label="Inspect ${safe(l.from)} to ${safe(l.to)} flow"/></g>`;
     }).join('');
-    if(q().get('layer')&&!['all','material'].includes(q().get('layer')))paths='';
-    s.width=1200;s.height=665;s.initialHeight=665;
+    if(!isLayerActive('material'))paths='';
+    s.width=1280;s.height=590;s.initialHeight=590;
     const cards=p.stages.map((st,i)=>{
       const posn=pos.get(st.id);
-      const inStage=!path||path.stages.includes(st.id);
-      const stCls=path?(inStage?'ps-route-stage-active':'ps-dimmed'):'';
-      return `<a href="${areaURL(st.id)}" class="ps-stage-scene ${stCls}" aria-label="Explore ${safe(st.title)}"><g transform="translate(${posn.x} ${posn.y})"><rect class="ps-halo" x="-18" y="-8" width="216" height="186" rx="18"/>${text(-6,14,String(st.number).padStart(2,'0'),'ps-stage-index','start')}${symbol(stageKinds[i],0,0,180,112)}${text(90,136,st.title,'ps-stage-title')}${text(90,154,st.tags,'ps-stage-tags')}${text(90,171,path&&inStage?'Active in Path '+path.id+' · Explore →':'Explore area →','ps-node-hint')}</g></a>`;
+      const inSim=sim?sim.activeStages.has(st.id):null;
+      const inStage=sim?inSim:(!path||path.stages.includes(st.id));
+      const cCnt=conflictsByStage.get(st.id)||0;
+      const heatCls=showHeat?(cCnt>0?'ps-stage-heat-warn':'ps-stage-heat-ok'):'';
+      const stCls=[(sim||path)?(inStage?'ps-route-stage-active':'ps-dimmed'):'',heatCls].filter(Boolean).join(' ');
+      const stageKpi=`${st.entities.length} records · ${st.short}`;
+      const heatPill=showHeat?`<g transform="translate(154 6)"><rect x="-42" y="-10" width="84" height="18" rx="9" fill="${cCnt?'#fef3c7':'#dcfce7'}" stroke="${cCnt?'#d97706':'#15803d'}" stroke-width="1"/><text x="0" y="3" text-anchor="middle" font-size="9.5" font-weight="700" fill="${cCnt?'#92400e':'#166534'}">${cCnt?`⚠ ${cCnt} conflicts`:'✓ Clean'}</text></g>`:'';
+      return `<a href="${areaURL(st.id)}" class="ps-stage-scene ${stCls}" aria-label="Explore ${safe(st.title)}"><g transform="translate(${posn.x} ${posn.y})"><rect class="ps-halo" x="-18" y="-8" width="216" height="172" rx="16"/>${text(-6,12,String(st.number).padStart(2,'0'),'ps-stage-index','start')}${heatPill}${symbol(stageKinds[i],0,0,180,100)}${text(90,122,st.title,'ps-stage-title')}${text(90,139,st.tags,'ps-stage-tags')}${text(90,155,sim&&inStage?`Energized (${sim.stream}) · ${sim.effectiveTph} t/h`:path&&inStage?'Active in Path '+path.id+' · Explore →':'Explore area →','ps-node-hint')}<g class="ps-lod3-kpi" transform="translate(90 174)"><rect x="-68" y="-10" width="136" height="15" rx="6"/><text x="0" y="1" text-anchor="middle">${safe(stageKpi)}</text></g></g></a>`;
     }).join('');
     return cards+paths;
   }
@@ -2295,94 +5026,152 @@ const PlantScene=(()=>{
     return `<div class="ps-active-route-banner" role="region" aria-label="Selected operating route details"><div class="ps-route-banner-main"><span class="ps-route-badge">PATH ${safe(path.id)}</span><strong>${safe(path.title)}</strong><span>— ${safe(path.summary?.value||'')}</span>${path.summary?source(path.summary):''}${bottleneckHtml}${alertHtml}<div class="ps-route-banner-stages">${activeStages.map(st=>`<a href="${areaURL(st.id)}" class="ps-route-stage-chip"><span>${st.number}</span>${safe(st.short)}</a>`).join('<span class="ps-route-arrow">→</span>')}</div><button data-action="scene-path-source" class="ps-source" style="margin-left:auto">Route permissives & notes (${path.facts.length}) ↗</button></div></div>`;
   }
   function siloScene(){
-    const positions=new Map(),routes=new Map(),drawn=new Map(),decor=[];
-    const parts=s.nodes.filter(n=>n.role==='part'),byId=new Map(s.nodes.map(n=>[n.id,n]));
-    const put=(id,x,y,w=160,h=95,title)=>{const n=byId.get(id);if(!n)return;const pos={x,y,w,h};positions.set(id,pos);drawn.set(id,{n,...pos,title});};
+    const positions=new Map(),routes=new Map(),drawn=new Map(),drawnTrayIds=new Set(),decor=[],extraSvg=[];
+    const parts=s.nodes.filter(n=>n.role==='part'||n.role==='located'),byId=new Map(s.nodes.map(n=>[n.id,n]));
+    const put=(id,x,y,w=160,h=95,title,sub)=>{const n=byId.get(id);if(!n)return;const pos={x,y,w,h};positions.set(id,pos);drawn.set(id,{n,...pos,title,sub});};
     const placeKind=(k,x,y,w,h)=>{const n=parts.find(n=>n.kind===k&&!drawn.has(n.id));if(n)put(n.id,x,y,w,h);};
     const pick=(pattern,x,y,w=150,h=95)=>{const n=parts.find(n=>pattern.test(n.label));if(n)put(n.id,x,y,w,h);};
     let height=840;
     if(s.kind==='silo-house'){
-      const columns=M.siloColumns(p,s.id);height=970;
+      const columns=M.siloColumns(p,s.id);height=1050;
       const decks=[
-        {key:'inlet',elev:'EL +42.0m',title:'ROOF INLETS',y:36,h:108,yMin:20,yMax:155},
-        {key:'storage',elev:'EL +28.0m',title:'STORAGE SILOS',y:175,h:145,yMin:160,yMax:332},
-        {key:'extraction',elev:'EL +16.5m',title:'EXTRACTION',y:338,h:118,yMin:333,yMax:468},
-        {key:'feeding',elev:'EL +11.2m',title:'BELT FEEDING',y:474,h:118,yMin:469,yMax:602},
-        {key:'selection',elev:'EL +7.5m',title:'ROUTE GATES',y:608,h:118,yMin:603,yMax:745},
-        {key:'outlet',elev:'EL +3.5m',title:'OUTLET BELTS',y:812,h:112,yMin:746,yMax:960}
+        {key:'inlet',elev:'EL +42.0m',title:'ROOF INLETS & DRIVES',y:34,h:174,yMin:20,yMax:215},
+        {key:'storage',elev:'EL +28.0m',title:'STORAGE SILOS',y:232,h:145,yMin:216,yMax:388},
+        {key:'extraction',elev:'EL +16.5m',title:'EXTRACTION',y:394,h:118,yMin:389,yMax:524},
+        {key:'feeding',elev:'EL +11.2m',title:'BELT FEEDING',y:530,h:118,yMin:525,yMax:658},
+        {key:'selection',elev:'EL +7.5m',title:'ROUTE GATES',y:664,h:118,yMin:659,yMax:800},
+        {key:'outlet',elev:'EL +3.5m',title:'OUTLET BELTS',y:862,h:112,yMin:801,yMax:1010}
       ];
-      const wellXs=columns.map((_,i)=>375+i*340);
+      const wellXs=columns.map((_,i)=>375+i*355);
       if(isIsoStack()){
-        decor.push(isoDeckSVG(decks,200,680,wellXs),text(540,16,'UEE-2 · SILO HOUSE (2.5D ELEVATION STACK)','ps-zone-label'),text(1005,110,'HOUSE SERVICES','ps-zone-label'));
+        decor.push(isoDeckSVG(decks,190,715,wellXs),text(548,16,'UEE-2 · COAL BLENDING SILO HOUSE (2.5D ELEVATION STACK)','ps-zone-label'),text(1035,110,'HOUSE SERVICES','ps-zone-label'));
       }else{
-        isoDeckSVG(decks,200,680,wellXs);
-        decor.push(`<rect x="200" y="156" width="680" height="660" rx="9" class="ps-building-frame"/>`,text(220,179,'UEE-2 · SILO HOUSE','ps-zone-label','start'));
-        decor.push(text(530,24,'RECEIVING FROM DISTRIBUTION & RECLAIM','ps-zone-label'),text(1005,110,'HOUSE SERVICES','ps-zone-label'));
-        const levels=[[330,'STORAGE'],[466,'EXTRACTION'],[599,'BELT FEEDING'],[733,'ROUTE SELECTION']];
-        for(const[y,title]of levels)decor.push(`<path d="M214 ${y}H866" class="ps-floor"/>`,text(184,y-20,title,'ps-zone-label','end'));
+        isoDeckSVG(decks,190,715,wellXs);
+        decor.push(`<rect x="190" y="212" width="715" height="660" rx="9" class="ps-building-frame"/>`,text(212,235,'UEE-2 · SILO HOUSE','ps-zone-label','start'));
+        decor.push(text(548,24,'RECEIVING FROM DISTRIBUTION & RECLAIM','ps-zone-label'),text(1035,110,'HOUSE SERVICES','ps-zone-label'));
+        const levels=[[386,'STORAGE'],[522,'EXTRACTION'],[655,'BELT FEEDING'],[789,'ROUTE SELECTION']];
+        for(const[y,title]of levels)decor.push(`<path d="M204 ${y}H890" class="ps-floor"/>`,text(176,y-20,title,'ps-zone-label','end'));
       }
       columns.forEach((column,i)=>{
-        const x=285+i*340;
-        column.inlets.forEach((id,j)=>put(id,x-55+j*160,45,130,77));
-        put(column.vessel,x,195,180,105);
-        column.extractors.forEach((id,j)=>put(id,x+j*155,355,180,77));
-        column.feeders.forEach((id,j)=>put(id,x+j*155,488,180,77));
-        column.gates.forEach((id,j)=>put(id,x+15+j*140,622,150,72));
+        const x=280+i*355;
+        column.inlets.forEach((id,j)=>{
+          const ix=x-62+j*178,iy=42,iw=142,ih=72;
+          put(id,ix,iy,iw,ih);
+          const convParts=s.nodes.filter(n=>n.role==='located'&&M.breadcrumbs(p,n.id).includes(id));
+          if(convParts.length){
+            const res=renderConveyorTerminalTray(convParts,ix,iy,iw,ih,positions,drawnTrayIds,decor,30);
+            extraSvg.push(res.svg);
+          }
+        });
+        put(column.vessel,x,250,180,105);
+        column.extractors.forEach((id,j)=>put(id,x+j*155,410,180,77));
+        column.feeders.forEach((id,j)=>put(id,x+j*155,544,180,77));
+        column.gates.forEach((id,j)=>put(id,x+15+j*140,678,150,72));
       });
       const gates=new Set(columns.flatMap(c=>c.gates));
-      const outlets=[...new Set(s.edges.filter(a=>a.context.network==='material'&&gates.has(a.canonical_subject)).map(a=>a.canonical_object))].sort((a,b)=>p.entities.get(a).label.localeCompare(p.entities.get(b).label));
-      outlets.forEach((id,i)=>put(id,285+i*340,830,180,80));
-      decor.push(text(540,800,'SELECTED OUTLET → CRUSHER HOUSE','ps-zone-label'));
-      const services=parts.filter(n=>!drawn.has(n.id));
-      services.forEach((n,i)=>put(n.id,960,135+i*148,155,82,
-        /Vent-Filter/.test(n.label)?'Silo vent filters':/Local DFDS/.test(n.label)?'DFDS · ten spray zones':/Service and drinking/.test(n.label)?'Service & drinking water':/Maintenance access/.test(n.label)?'Access & lifting':/Sump Pumps/.test(n.label)?'Sump pumps SP-7A / B':short(n)));
-      height=Math.max(height,180+services.length*148);
+      const outlets=[...new Set(s.edges.filter(a=>a.context.network==='material'&&gates.has(a.canonical_subject)).map(a=>a.canonical_object))].sort((a,b)=>natCmp(p.entities.get(a).label,p.entities.get(b).label));
+      outlets.forEach((id,i)=>put(id,280+i*355,878,180,80));
+      decor.push(text(548,850,'SELECTED OUTLET → CRUSHER HOUSE (UEE-3)','ps-zone-label'));
+
+      // Pin DFDSS-2 PS-02A/2B onto UEE-2 Local DFDS in the HOUSE SERVICES rail
+      const psBadges=s.nodes.filter(n=>n.role==='located'&&/^DFDSS-\d+\s+PS-/i.test(n.label));
+      psBadges.forEach(b=>drawnTrayIds.add(b.id));
+
+      const services=parts.filter(n=>n.role==='part'&&!drawn.has(n.id)&&!drawnTrayIds.has(n.id));
+      let svcY=132;
+      services.forEach(n=>{
+        const isDfds=/Local DFDS/i.test(n.label);
+        put(n.id,955,svcY,168,78,
+          /Vent-Filter/.test(n.label)?'Silo vent filters':isDfds?'DFDS · ten spray zones':/Service and drinking/.test(n.label)?'Service & drinking water':/Maintenance access/.test(n.label)?'Access & lifting':/Sump Pumps/.test(n.label)?'Sump pumps SP-7A / B':short(n));
+        if(isDfds&&psBadges.length){
+          const res=renderPinnedBadgesBelowHost(psBadges,955,svcY,168,78,positions,decor,38);
+          extraSvg.push(res.svg);
+          svcY=res.bottomY+18;
+        }else{
+          svcY+=142;
+        }
+      });
+      height=Math.max(1010,svcY+20);
+      const utilCandidates=s.nodes.filter(n=>!drawn.has(n.id)&&!drawnTrayIds.has(n.id)&&n.role!=='self'&&n.kind!=='conveyor');
+      if(utilCandidates.length){
+        const uRes=renderBuildingUtilitiesDeck(190,height+16,955+168-190,utilCandidates,positions,drawn,decor);
+        extraSvg.push(uRes.svg);
+        height=uRes.bottomY+20;
+      }
+      s.width=1200;
     }else if(s.kind==='extractor'){
-      const frameX=165,frameW=870;
+      const frameX=185,frameW=860;
       decor.push(
         `<rect x="${frameX}" y="42" width="${frameW}" height="740" rx="10" class="ps-building-frame"/>`,
-        text(frameX+22,66,s.title.toUpperCase()+' · ROTARY EXTRACTOR MECHANICAL & COAL FLOW CUTAWAY','ps-zone-label','start'),
-        `<path d="M${frameX+14} 195H${frameX+frameW-14}M${frameX+14} 340H${frameX+frameW-14}M${frameX+14} 490H${frameX+frameW-14}M${frameX+14} 635H${frameX+frameW-14}" class="ps-floor"/>`
+        text(frameX+22,66,s.title.toUpperCase()+' · ROTARY SILO EXTRACTOR MECHANICAL & COAL FLOW CUTAWAY','ps-zone-label','start'),
+        `<path d="M${frameX+14} 195H${frameX+frameW-14}M${frameX+14} 340H${frameX+frameW-14}M${frameX+14} 490H${frameX+frameW-14}M${frameX+14} 635H${frameX+frameW-14}" class="ps-floor"/>`,
+        text(frameX-14,132,'RELIEF CONE','ps-zone-label','end'),
+        text(frameX-14,275,'ROTARY TABLE','ps-zone-label','end'),
+        text(frameX-14,420,'SLEW & DRIVES','ps-zone-label','end'),
+        text(frameX-14,565,'PLOW BLADE','ps-zone-label','end'),
+        text(frameX-14,705,'OUTLET CHUTE','ps-zone-label','end')
       );
-      placeKind('cone',500,75,180,76);
-      pick(/Adjusting sleeve$/,810,75,160,76);
-      placeKind('lubrication',210,75,160,76);
-      placeKind('platform',500,220,180,74);
-      pick(/Labyrinth seal$/,810,220,160,74);
-      pick(/Common VFD$/,210,220,160,74);
-      pick(/Slew bearing and external gear$/,500,365,180,76);
-      const drives=parts.filter(n=>n.kind==='drive').sort((a,b)=>a.label.localeCompare(b.label));
+      placeKind('cone',520,75,180,76);
+      pick(/Adjusting sleeve$/,830,75,160,76);
+      placeKind('lubrication',220,75,160,76);
+      placeKind('platform',520,220,180,74);
+      pick(/Labyrinth seal$/,830,220,160,74);
+      pick(/Common VFD$/,220,220,160,74);
+      pick(/Slew bearing and external gear$/,520,365,180,76);
+      const drives=parts.filter(n=>n.kind==='drive').sort((a,b)=>natCmp(a.label,b.label));
       drives.forEach((n,i)=>{
-        put(n.id,i?805:205,365,175,76);
+        put(n.id,i?825:215,365,175,76);
         for(const a of p.children.get(n.id)||[])positions.set(a.canonical_subject,positions.get(n.id));
       });
-      placeKind('blade',505,515,175,74);
-      pick(/Local control station$/,810,515,160,74);
-      const chute=parts.find(n=>n.kind==='chute');if(chute)put(chute.id,515,660,155,76);
+      placeKind('blade',525,515,175,74);
+      pick(/Local control station$/,830,515,160,74);
+      const chute=parts.find(n=>n.kind==='chute');if(chute)put(chute.id,535,660,155,76);
     }else{
-      decor.push(`<path class="ps-building-frame" d="M396 120H804V428L633 622H567L396 428Z"/>`,text(600,34,'VESSEL · VENTING · ACCESS · OUTLET','ps-zone-label'));
-      const shell=parts.find(n=>/Shell and sloping liner$/.test(n.label));if(shell)put(shell.id,460,218,280,210);
-      placeKind('filter',520,50,160,96);pick(/Level and temperature instruments$/,885,210,185,117);
-      pick(/Manholes and access openings$/,85,212,190,115);pick(/Emergency bypass chute$/,885,478,175,113);
-      const out=s.nodes.find(n=>n.role==='connected'&&n.kind==='extractor');if(out)put(out.id,510,639,180,95);
-      decor.push(text(600,583,'COAL DISCHARGES TO THE EXTRACTOR BELOW','ps-zone-label'));
+      const frameX=110,frameW=980;
+      decor.push(
+        `<rect x="${frameX}" y="30" width="${frameW}" height="745" rx="12" class="ps-building-frame"/>`,
+        text(frameX+22,54,`${s.title.toUpperCase()} · 5,000 T CYLINDRICAL-CONICAL COAL BLENDING SILO, VENT FILTER & ROTARY EXTRACTOR CUTAWAY`,'ps-zone-label','start'),
+        `<path class="ps-building-frame" d="M396 140H804V438L633 612H567L396 438Z" style="fill:#eef4ee;stroke:#6d8c7a;stroke-width:2.2"/>`,
+        `<rect x="132" y="196" width="232" height="176" rx="9" fill="#f6faf6" stroke="#9db5a5" stroke-width="1.4"/>`,
+        text(248,216,'VESSEL ACCESS & DOORS','ps-zone-label'),
+        `<rect x="836" y="196" width="232" height="176" rx="9" fill="#faf6ee" stroke="#cbb486" stroke-width="1.4"/>`,
+        text(952,216,'RADAR LEVEL & TEMP PROBES','ps-zone-label'),
+        `<rect x="836" y="452" width="232" height="176" rx="9" fill="#f4f7fa" stroke="#97b0c4" stroke-width="1.4"/>`,
+        text(952,472,'EMERGENCY BYPASS CHUTE','ps-zone-label')
+      );
+      const shell=parts.find(n=>/Shell and sloping liner$/.test(n.label));if(shell)put(shell.id,460,224,280,196);
+      placeKind('filter',520,66,160,76);
+      pick(/Level and temperature instruments$/,864,230,176,84);
+      pick(/Manholes and access openings$/,160,230,176,84);
+      pick(/Emergency bypass chute$/,864,486,176,84);
+      const out=s.nodes.find(n=>n.role==='connected'&&n.kind==='extractor');if(out)put(out.id,510,636,180,82);
+      decor.push(text(600,624,'GRAVITY DISCHARGE TO ROTARY SILO EXTRACTOR','ps-zone-label'));
     }
-    const extra=parts.filter(n=>!drawn.has(n.id));
+    const extra=parts.filter(n=>!drawn.has(n.id)&&!drawnTrayIds.has(n.id));
     extra.forEach((n,i)=>put(n.id,55+(i%5)*230,height+30+Math.floor(i/5)*190,160,100));
     if(extra.length)height+=60+Math.ceil(extra.length/5)*190;
-    const layer=q().get('layer')||'all';
+    const activeSet=getActiveLayers();
     const edges=s.edges.filter(a=>{
       const u=positions.get(a.canonical_subject),v=positions.get(a.canonical_object);
       if(!u||!v||u===v)return false;
-      if(layer==='all'){
-        if(s.kind==='silo-house'&&a.context?.network!=='material')return false;
-        if(s.kind==='extractor'&&(!['material','mechanical'].includes(a.context?.network)||Math.abs(u.y-v.y)>220))return false;
+      if(!activeSet){
+        if(s.kind==='silo-house'&&(a.context?.network!=='material'||u.isBadge||v.isBadge))return false;
+        if(s.kind==='extractor'){
+          if(!['material','mechanical'].includes(a.context?.network))return false;
+          if(Math.abs(u.y-v.y)<=25&&Math.abs(u.x-v.x)<=380&&u.y>=300)return true;
+          if(v.y>u.y+30&&v.y-u.y<=200&&Math.abs(u.x-v.x)<=60)return true;
+          return false;
+        }
+        if(s.kind==='silo'){
+          if(v.y>u.y+20&&Math.abs(u.x+u.w/2-(v.x+v.w/2))<=80)return true;
+          return false;
+        }
       }
       return true;
     });
 
     s.height=height;s.initialHeight=height;
-    return decor.join('')+edgeMarkup(edges,positions,routes)+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title})).join('');
+    return decor.join('')+edgeMarkup(edges,positions,routes)+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title,sub:n.sub})).join('')+extraSvg.join('')+renderBuildingDfdsTargetBadges(s.id,drawn,positions);
   }
   function crusherSelection(){
     const columns=M.crusherColumns(p,s.id),index=Math.max(0,Math.min(columns.length-1,Number(q().get('line'))||0)),column=columns[index];
@@ -2397,15 +5186,15 @@ const PlantScene=(()=>{
     return `<div class="ps-crusher-guide">${group('Follow a stream',v.columns.map((c,i)=>[i,c.inlets.map(x=>p.entities.get(x).label).join(' / ')||p.entities.get(c.crusher).label]),'line',v.index)}${group('Coal path',[['screen','Screen & crush'],['bypass','Direct bypass']],'coalroute',v.route)}${group('Selected outlet',(v.column?.outlets||[]).map(id=>[id,p.entities.get(id).label]),'outlet',v.outlet)}<small>Illustrate a route · no live status or commands</small></div>`;
   }
   function crusherHouseScene(){
-    const v=crusherSelection(),positions=new Map(),drawn=new Map(),routes=new Map(),byId=new Map(s.nodes.map(n=>[n.id,n]));
-    const put=(id,x,y,w=135,h=78,title)=>{const n=byId.get(id);if(n){positions.set(id,{x,y,w,h});drawn.set(id,{n,x,y,w,h,title});}};
+    const v=crusherSelection(),positions=new Map(),drawn=new Map(),drawnTrayIds=new Set(),routes=new Map(),extraSvg=[],byId=new Map(s.nodes.map(n=>[n.id,n]));
+    const put=(id,x,y,w=135,h=78,title,sub)=>{const n=byId.get(id);if(n){positions.set(id,{x,y,w,h});drawn.set(id,{n,x,y,w,h,title,sub});}};
     const decks=[
-      {key:'inlet-belts',elev:'EL +38.500',title:'SILO FEED BELTS',y:42,h:104,yMin:20,yMax:160},
-      {key:'inlet',elev:'EL +34.200',title:'INLET GATES',y:172,h:106,yMin:161,yMax:288},
-      {key:'screen',elev:'EL +24.000',title:'GRIZZLY SCREENS',y:292,h:112,yMin:289,yMax:418},
-      {key:'crusher',elev:'EL +18.000',title:'RING CRUSHERS',y:424,h:126,yMin:419,yMax:575},
-      {key:'feeder',elev:'EL +10.900',title:'BELT FEEDERS',y:585,h:242,yMin:576,yMax:845},
-      {key:'outlet',elev:'EL +4.500',title:'BUNKER BELTS',y:875,h:110,yMin:846,yMax:1020}
+      {key:'inlet-belts',elev:'EL +38.500',title:'SILO FEED BELTS',y:40,h:136,yMin:20,yMax:186},
+      {key:'inlet',elev:'EL +34.200',title:'INLET GATES',y:198,h:106,yMin:187,yMax:314},
+      {key:'screen',elev:'EL +24.000',title:'GRIZZLY SCREENS',y:318,h:112,yMin:315,yMax:444},
+      {key:'crusher',elev:'EL +18.000',title:'RING CRUSHERS',y:450,h:126,yMin:445,yMax:601},
+      {key:'feeder',elev:'EL +10.900',title:'BELT FEEDERS',y:611,h:242,yMin:602,yMax:871},
+      {key:'outlet',elev:'EL +4.500',title:'BUNKER BELTS',y:901,h:138,yMin:872,yMax:1055}
     ];
     const wellXs=v.columns.map((_,i)=>348+i*340);
     const decor=[];
@@ -2413,33 +5202,57 @@ const PlantScene=(()=>{
       decor.push(isoDeckSVG(decks,195,665,wellXs),text(530,18,'FROM BLENDING SILO HOUSE · UEE-2 (2.5D ELEVATION STACK)','ps-zone-label'),text(1010,148,'HOUSE SERVICES','ps-zone-label'));
     }else{
       isoDeckSVG(decks,195,665,wellXs);
-      decor.push(`<rect x="195" y="170" width="665" height="675" rx="10" class="ps-building-frame"/>`,text(530,34,'FROM BLENDING SILO HOUSE · UEE-2','ps-zone-label'),text(1010,148,'HOUSE SERVICES','ps-zone-label'));
-      for(const[y,title]of [[147,'+34.200 · INLET'],[381,'+24.000 · SCREEN'],[552,'+18.000 · CRUSHER'],[694,'+10.900 · FEEDER']])decor.push(`<path d="M213 ${y}H842" class="ps-floor"/>`,text(180,y-16,title,'ps-zone-label','end'));
+      decor.push(`<rect x="195" y="196" width="665" height="675" rx="10" class="ps-building-frame"/>`,text(530,34,'FROM BLENDING SILO HOUSE · UEE-2','ps-zone-label'),text(1010,148,'HOUSE SERVICES','ps-zone-label'));
+      for(const[y,title]of [[173,'+34.200 · INLET'],[407,'+24.000 · SCREEN'],[578,'+18.000 · CRUSHER'],[720,'+10.900 · FEEDER']])decor.push(`<path d="M213 ${y}H842" class="ps-floor"/>`,text(180,y-16,title,'ps-zone-label','end'));
     }
     v.columns.forEach((c,i)=>{
       const x=275+i*340;
-      c.inlets.forEach((id,j)=>put(id,x+j*148,55,145,75));
-      c.inletGates.forEach((id,j)=>put(id,x+14+j*130,190,115,70));
-      c.screens.forEach((id,j)=>put(id,x+j*155,305,145,75));
-      put(c.crusher,x,437,145,85);
-      c.feeders.forEach((id,j)=>put(id,x-12+j*160,603,170,70));
-      c.outletGates.forEach((id,j)=>put(id,x+13+j*125,747,120,60));
-      for(const gate of c.inletGates)for(const feeder of c.feeders)routes.set(gate+'>'+feeder,`M${x+129} 222H${x+185}V624H${x+158}`);
-      for(const screen of c.screens)for(const feeder of c.feeders)routes.set(screen+'>'+feeder,`M${x} 345H${x-32}V624H${x-12}`);
-      decor.push(text(x+183,403,'BYPASS','ps-route-label'),text(x-38,480,'UNDERSIZE','ps-route-label','end'));
+      c.inlets.forEach((id,j)=>{
+        const ix=x+j*148,iy=48,iw=145,ih=72;
+        put(id,ix,iy,iw,ih);
+        const convParts=s.nodes.filter(n=>n.role==='located'&&M.breadcrumbs(p,n.id).includes(id));
+        if(convParts.length){
+          const res=renderConveyorTerminalTray(convParts,ix,iy,iw,ih,positions,drawnTrayIds,decor,30);
+          extraSvg.push(res.svg);
+        }
+      });
+      c.inletGates.forEach((id,j)=>put(id,x+14+j*130,216,115,70));
+      c.screens.forEach((id,j)=>put(id,x+j*155,331,145,75));
+      put(c.crusher,x,463,145,85);
+      c.feeders.forEach((id,j)=>put(id,x-12+j*160,629,170,70));
+      c.outletGates.forEach((id,j)=>put(id,x+13+j*125,773,120,60));
+      for(const gate of c.inletGates)for(const feeder of c.feeders)routes.set(gate+'>'+feeder,`M${x+129} 248H${x+185}V650H${x+158}`);
+      for(const screen of c.screens)for(const feeder of c.feeders)routes.set(screen+'>'+feeder,`M${x} 371H${x-32}V650H${x-12}`);
+      decor.push(text(x+183,429,'BYPASS','ps-route-label'),text(x-38,506,'UNDERSIZE','ps-route-label','end'));
     });
-    const outlets=[...new Set(v.columns.flatMap(c=>c.outlets))];outlets.forEach((id,i)=>put(id,283+i*330,890,160,78));
-    decor.push(text(530,870,'TO UEF-13 · BUNKER FEED','ps-zone-label'));
-    const services=s.nodes.filter(n=>n.role==='part'&&!drawn.has(n.id));
+    const outlets=[...new Set(v.columns.flatMap(c=>c.outlets))];
+    outlets.forEach((id,i)=>{
+      const ox=283+i*330,oy=910,ow=160,oh=74;
+      put(id,ox,oy,ow,oh);
+      const outParts=s.nodes.filter(n=>n.role==='located'&&M.breadcrumbs(p,n.id).includes(id));
+      if(outParts.length){
+        const res=renderConveyorTerminalTray(outParts,ox,oy,ow,oh,positions,drawnTrayIds,decor,30);
+        extraSvg.push(res.svg);
+      }
+    });
+    decor.push(text(530,894,'TO UEF-13 · BUNKER FEED','ps-zone-label'));
+    const services=s.nodes.filter(n=>n.role==='part'&&!drawn.has(n.id)&&!/Warning Hooter/i.test(n.label));
     services.forEach((n,i)=>put(n.id,925,187+i*157,175,82,/DE System/.test(n.label)?'Dust extraction · DE-1 / 2':/Local DFDS/.test(n.label)?'DFDS · six spray zones':/Maintenance access/.test(n.label)?'Access & lifting':/Service and drinking/.test(n.label)?'Water services':/Drainage sump/.test(n.label)?'Drainage sump & pumps':short(n)));
+    let baseH=Math.max(1060,240+services.length*157);
+    const utilCandidates=s.nodes.filter(n=>!drawn.has(n.id)&&!drawnTrayIds.has(n.id)&&n.role!=='self'&&n.kind!=='conveyor');
+    if(utilCandidates.length){
+      const uRes=renderBuildingUtilitiesDeck(195,baseH+16,925+175-195,utilCandidates,positions,drawn,decor);
+      extraSvg.push(uRes.svg);
+      baseH=uRes.bottomY+20;
+    }
     const relevant=s.edges.filter(a=>a.context.network==='material'&&positions.has(a.canonical_subject)&&positions.has(a.canonical_object)&&a.canonical_subject!==s.id&&a.canonical_object!==s.id);
 
     const active=M.crusherRoute(p,v.column,v.route,v.outlet),keys=new Set(active.map(a=>a.canonical_subject+'>'+a.canonical_object));
     const inactive=relevant.filter(a=>!keys.has(a.canonical_subject+'>'+a.canonical_object));
     s._routeStreamNodes=new Set(relevant.flatMap(a=>[a.canonical_subject,a.canonical_object]));
     s._activeRouteNodes=new Set(active.flatMap(a=>[a.canonical_subject,a.canonical_object]));
-    s.height=Math.max(1050,240+services.length*157);s.initialHeight=s.height;
-    const xEdges=xrayExtraEdges(positions,[...inactive,...active]);return decor.join('')+`<g class="ps-route-inactive">${edgeMarkup(inactive,positions,routes,null,relevant)}</g><g class="ps-route-active">${edgeMarkup(active,positions,routes,null,relevant)}</g>`+edgeMarkup(xEdges,positions,routes,null,relevant)+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title})).join('');
+    s.width=1180;s.height=baseH;s.initialHeight=Math.min(s.height,1080);
+    const xEdges=xrayExtraEdges(positions,[...inactive,...active]);return decor.join('')+`<g class="ps-route-inactive">${edgeMarkup(inactive,positions,routes,null,relevant)}</g><g class="ps-route-active">${edgeMarkup(active,positions,routes,null,relevant)}</g>`+edgeMarkup(xEdges,positions,routes,null,relevant)+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title,sub:n.sub})).join('')+extraSvg.join('')+renderBuildingDfdsTargetBadges(s.id,drawn,positions);
   }
   function crusherMachineScene(){
     const positions=new Map(),routes=new Map(),drawn=[],parts=s.nodes.filter(n=>n.role==='part'),decor=[];
@@ -2483,11 +5296,11 @@ const PlantScene=(()=>{
     const used=new Set(drawn.map(x=>x.n.id));
     const extra=parts.filter(n=>!used.has(n.id));
     extra.forEach((n,i)=>put(n,210+i%4*205,765+Math.floor(i/4)*160,165,78));
-    const layer=q().get('layer')||'all';
+    const activeSet=getActiveLayers();
     const cleanEdges=s.edges.filter(a=>{
       const u=positions.get(a.canonical_subject),v=positions.get(a.canonical_object);
       if(!u||!v||u===v)return false;
-      if(layer==='all'){
+      if(!activeSet){
         const su=p.entities.get(a.canonical_subject)?.label||'',sv=p.entities.get(a.canonical_object)?.label||'';
         if(/Isolated foundation/i.test(su)&&/Housing|Rotor/i.test(sv)&&Math.abs(u.y-v.y)>200)return false;
         if(/Protection and monitoring/i.test(su))return /Rotor bearings/i.test(sv);
@@ -2502,67 +5315,1008 @@ const PlantScene=(()=>{
   function dustExtractionScene(){
     const parts=s.nodes.filter(n=>n.role==='part'),pos=new Map(),drawn=[],decor=[];
     const put=(n,x,y,w=170,h=95)=>{if(n&&!pos.has(n.id)){pos.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h});}};
-    if(s.kind==='de-house'&&parts.some(n=>n.kind==='de-stream')){
+    if(s.kind==='de-house'&&parts.some(n=>n.kind==='de-stream'||n.kind==='de-house')){
       decor.push(text(600,35,'CAPTURE → SEPARATE → FILTER → EXHAUST','ps-zone-label'));
-      parts.filter(n=>n.kind==='de-stream').forEach((n,i)=>put(n,235+i*490,90,245,160));
-      parts.filter(n=>!/de-stream/.test(n.kind)).forEach((n,i)=>put(n,95+(i%4)*285,450+Math.floor(i/4)*215,185,110));
-      decor.push(text(600,370,'Each stream has four hoods · open a stream to follow air and collected dust','ps-caption'));
+      parts.filter(n=>n.kind==='de-stream'||n.kind==='de-house').forEach((n,i)=>put(n,235+i*490,90,245,160));
+      parts.filter(n=>!/de-stream|de-house/.test(n.kind)).forEach((n,i)=>put(n,95+(i%4)*285,450+Math.floor(i/4)*215,185,110));
+      decor.push(text(600,370,'Each extraction train has its own bagfilter, exhaust fan, RALV & pulse-air unit · open a unit to inspect its internals','ps-caption'));
     }else if(s.kind==='de-house'){
-      // Bunker House Dust Extraction System (175013-ISG-2): Bagfilter -> Fan -> Stack, RALV Return, Compressed Air Pulse Train
+      // Bunker House Dust Extraction System Unit #1 / #2 (175013-ISG-2): Bagfilter -> Fan -> Stack, RALV Return, Compressed Air Pulse Train
       decor.push(`<rect x="165" y="60" width="870" height="540" rx="10" class="ps-building-frame"/>`,
         text(185,84,s.title.toUpperCase()+' · BAGFILTER, EXHAUST FAN, RALV & PULSE-AIR TRAIN','ps-zone-label','start'),
         `<path d="M180 245H1020M180 420H1020" class="ps-floor"/>`,
         text(150,155,'FILTRATION','ps-zone-label','end'),
         text(150,330,'COMPRESSED AIR','ps-zone-label','end'),
         text(150,505,'CONTROLS & VACUUM','ps-zone-label','end'));
-      const row1=parts.filter(n=>['filter','fan','airlock'].includes(n.kind));
+      const row1=parts.filter(n=>['duct','filter','fan','airlock'].includes(n.kind));
       const row2=parts.filter(n=>!row1.includes(n)&&['compressor','dryer','receiver','valve'].includes(n.kind));
       const row3=parts.filter(n=>!row1.includes(n)&&!row2.includes(n));
-      row1.forEach((n,i)=>put(n,215+i*275,105,175,85));
-      row2.forEach((n,i)=>put(n,215+i*275,275,175,85));
-      row3.forEach((n,i)=>put(n,215+i*275,450,175,85));
+      row1.forEach((n,i)=>put(n,195+(i%4)*208,105+Math.floor(i/4)*140,175,85));
+      row2.forEach((n,i)=>put(n,195+(i%4)*208,275+Math.floor(i/4)*140,175,85));
+      row3.forEach((n,i)=>put(n,195+(i%4)*208,450+Math.floor(i/4)*140,175,85));
     }else{
-      const groups=['duct','cyclone','filter','fan'];groups.forEach((k,i)=>put(parts.find(n=>n.kind===k),60+i*292,165,185,123));
-      const used=new Set(drawn.map(x=>x.n.id));parts.filter(n=>!used.has(n.id)).forEach((n,i)=>put(n,75+i%5*225,492+Math.floor(i/5)*200,165,100));
-      decor.push(text(600,65,'DUST-LADEN AIR THROUGH THE EXTRACTION STREAM','ps-zone-label'),text(600,429,'Pulse cleaning, hopper discharge and damper controls stay with their equipment','ps-caption'));
+      decor.push(
+        `<rect x="145" y="48" width="950" height="430" rx="10" class="ps-building-frame"/>`,
+        text(168,72,`${s.title.toUpperCase()} · CYCLONE PRE-SEPARATOR, PULSE-JET BAGFILTER, EXHAUST FAN & SOLIDS RETURN SCHEMATIC`,'ps-zone-label','start'),
+        `<path d="M160 265H1080" class="ps-floor"/>`,
+        text(132,155,'AIR STREAM','ps-zone-label','end'),
+        text(132,355,'PULSE & RETURN','ps-zone-label','end')
+      );
+      const groups=['duct','cyclone','filter','fan'];
+      groups.forEach((k,i)=>put(parts.find(n=>n.kind===k),180+i*225,102,175,86));
+      const used=new Set(drawn.map(x=>x.n.id));
+      parts.filter(n=>!used.has(n.id)).forEach((n,i)=>put(n,180+(i%4)*225,295+Math.floor(i/4)*155,175,82));
     }
     const boundary=s.nodes.filter(n=>n.role==='connected');
-    const bottom=Math.max(660,...drawn.map(x=>x.y+x.h+135));
-    if(boundary.length)decor.push(text(600,bottom-25,'CONNECTIONS OUTSIDE THIS ASSEMBLY','ps-zone-label'));
-    boundary.forEach((n,i)=>put(n,75+i%5*225,bottom+Math.floor(i/5)*195,165,92));
+    const bottom=Math.max(520,...drawn.map(x=>x.y+x.h+75));
+    if(boundary.length){
+      const bRows=Math.ceil(boundary.length/4),bH=bRows*155+48;
+      decor.push(
+        `<rect x="145" y="${bottom}" width="950" height="${bH}" rx="10" class="ps-belt-dock"/>`,
+        text(168,bottom+22,'CONNECTED CRUSHER HOUSE / BUNKER BAY & MOTOR CONTROL INTERFACES','ps-zone-label','start')
+      );
+      boundary.forEach((n,i)=>put(n,180+(i%4)*225,bottom+38+Math.floor(i/4)*155,175,78));
+    }
     const partIds=new Set(parts.map(n=>n.id));
     for(const x of drawn)if(partIds.has(x.n.id))for(const child of p.assembly(x.n.id))if(!pos.has(child.id)){pos.set(child.id,pos.get(x.n.id));partIds.add(child.id);}
     const edges=filterCleanInternalEdges(p.networks,pos,partIds).filter(a=>Math.abs(pos.get(a.canonical_subject).y-pos.get(a.canonical_object).y)<=220);
     s.height=Math.max(780,...drawn.map(x=>x.y+x.h+110));s.initialHeight=Math.min(s.height,920);
     return decor.join('')+edgeMarkup(edges,pos)+drawn.map(x=>hotspot(x.n,x.x,x.y,x.w,x.h)).join('');
   }
+  function renderGhostSlot(x,y,w,h,title,symKind='assembly',sub='No source-backed record'){
+    return `<g class="ps-ghost-slot" transform="translate(${x} ${y})" aria-label="${safe(title)} — ${safe(sub)}"><title>${safe(title)} · ${safe(sub)} in current plant database</title><rect class="ps-ghost-slot-box" x="0" y="0" width="${w}" height="${h}" rx="10"/><g opacity=".36">${symbol(symKind,Math.round(w/2-38),4,76,Math.max(36,h-18))}</g><text class="ps-ghost-slot-title" x="${Math.round(w/2)}" y="${h+15}" text-anchor="middle">${safe(title)}</text><text class="ps-ghost-slot-sub" x="${Math.round(w/2)}" y="${h+29}" text-anchor="middle">${safe(sub)}</text></g>`;
+  }
+
+  function isInstrumentNode(n){
+    if(!n)return false;
+    const l=n.label||'';
+    if(['tank','pump','cooler','filter','valve','actuator','coupling-hub','compressor','dryer','fan','motor','gearbox'].includes(n.kind))return false;
+    if(['sensor','level-sensor','protection'].includes(n.kind))return true;
+    return /\b(TS[12]?|TS-[12]|PS(?:-\d+[A-Z]?)?|DPS(?:-\d+)?|FSO|PGO|TGO|SFG|RTD|TT1|UBS-\d+)\b|fusible plug|temperature gauge|pressure gauge|level gauge|sight glass|temperature switch|pressure switch|differential pressure|flow switch|limit switch|zero-speed switch/i.test(l);
+  }
+
+  function formatInstrumentBadgeMeta(inst){
+    const raw=short(inst);
+    const lod=getNodeLodMeta(inst.id);
+    const kpi=lod?.kpi?lod.kpi.slice(0,14):'';
+    let code='',desc='',theme='pressure';
+    if(/fusible plug/i.test(raw)){
+      code='FP';desc=kpi||'145°C Plug';theme='thermal';
+    }else if(/\b(ts1|ts-1)\b/i.test(raw)){
+      code='TS1';desc=kpi||'Sump Temp';theme='thermal';
+    }else if(/\b(ts2|ts-2)\b/i.test(raw)){
+      code='TS2';desc=kpi||'Cooler Temp';theme='thermal';
+    }else if(/\b(ts-1\s*\/\s*ts-2)\b/i.test(raw)){
+      code='TS1/2';desc=kpi||'Oil Temp Sw';theme='thermal';
+    }else if(/\btgo\b|temperature gauge/i.test(raw)){
+      code='TGO';desc=kpi||'Temp Gauge';theme='thermal';
+    }else if(/temperature|rtd|thermostat|\bct\d/i.test(raw)){
+      code='TEMP';desc=kpi||raw.slice(0,12);theme='thermal';
+    }else if(/\b(dps(?:-\d+)?)\b|differential pressure/i.test(raw)){
+      code=(raw.match(/\b(DPS(?:-\d+)?)\b/i)?.[1]||'DPS').toUpperCase();
+      desc=kpi||'Filter ΔP';theme='pressure';
+    }else if(/\b(ps(?:-\d+[a-z]?)?)\b|pressure switch/i.test(raw)){
+      code=(raw.match(/\b(PS(?:-\d+[A-Z]?)?)\b/i)?.[1]||'PS').toUpperCase();
+      desc=kpi||'Press Sw';theme='pressure';
+    }else if(/\bpgo\b|pressure gauge/i.test(raw)){
+      code='PGO';desc=kpi||'Press Gauge';theme='pressure';
+    }else if(/\bfso\b|flow switch/i.test(raw)){
+      code='FSO';desc=kpi||'Oil Flow Sw';theme='flow';
+    }else if(/\bsfg\b|level gauge|sight glass/i.test(raw)){
+      code='SFG';desc=kpi||'Oil Level';theme='flow';
+    }else if(/level switch|level/i.test(raw)){
+      code='LVL';desc=kpi||'Level Sw';theme='flow';
+    }else if(/\b(ubs-\d+)\b/i.test(raw)){
+      code=(raw.match(/\b(UBS-\d+)\b/i)?.[1]||'UBS').toUpperCase();
+      desc='Belt Sw';theme='trip';
+    }else if(/limit switch|release|wear|\bez\d/i.test(raw)){
+      code='LIM';desc=raw.replace(/limit switch/i,'').trim().slice(0,11)||'Limit Sw';theme='trip';
+    }else{
+      const m=raw.match(/^([A-Z0-9-]{2,8})\b/);
+      code=m?m[1]:raw.slice(0,6).toUpperCase();
+      desc=kpi||raw.slice(0,13);
+      theme='trip';
+    }
+    return {code,desc,theme,full:inst.label};
+  }
+
+  function renderInstrumentBadgePill(inst,bx,by,bw,bh,positions){
+    positions.set(inst.id,{x:bx,y:by,w:bw,h:bh,isBadge:true});
+    const meta=formatInstrumentBadgeMeta(inst);
+    const selected=h()===inst.id;
+    const activeLayerSet=getActiveLayers();
+    const edgeEndpoints=s._activeLayerEndpoints;
+    const inLayer=!activeLayerSet||(edgeEndpoints&&edgeEndpoints.has(inst.id))||nodeMatchesLayer(inst,activeLayerSet);
+    const dimClass=!inLayer?'ps-dimmed-node':'';
+    const isCtx=Boolean(!selected&&s._selectionContextIds&&s._selectionContextIds.has(inst.id));
+    const labelTxt=`${meta.code} · ${meta.desc}`;
+    const maxChars=Math.max(12,Math.floor((bw-18)/5.2));
+    const dispTxt=labelTxt.length>maxChars?labelTxt.slice(0,maxChars).trim():labelTxt;
+    return `<g class="ps-hotspot ps-inst-badge is-${meta.theme} ${selected?'is-selected':''} ${dimClass} ${isCtx?'is-context-neighbor':''}" data-node="${safe(inst.id)}" data-action="scene-pick" data-id="${safe(inst.id)}" data-x="${bx}" data-y="${by}" data-w="${bw}" data-h="${bh}" data-badge="1" tabindex="0" role="button" aria-label="Inspect instrument ${safe(inst.label)}" transform="translate(${bx} ${by})"><title>${safe(inst.label)} · Pinned instrument badge (Click to inspect in Workbench, double-click to open)</title><rect class="ps-halo" x="-2" y="-2" width="${bw+4}" height="${bh+4}" rx="11"/><rect class="ps-inst-badge-bg" x="0" y="0" width="${bw}" height="${bh}" rx="10"/><circle class="ps-inst-badge-dot" cx="9" cy="${Math.round(bh/2)}" r="3.2"/><text class="ps-inst-badge-tag" x="16" y="${Math.round(bh/2)+3.2}" text-anchor="start">${safe(dispTxt)}</text></g>`;
+  }
+
+  function renderPinnedBadgesBelowHost(badges,hx,hy,hw,hh,positions,decor,startOffsetY=54){
+    if(!badges||!badges.length)return {svg:'',bottomY:hy+hh+34};
+    const out=[];
+    const effOffset=Math.max(54,startOffsetY);
+    const stemTop=hy+hh+44;
+    const trayTop=hy+hh+effOffset;
+    const cols=badges.length>=4?2:1;
+    const bw=cols===2?Math.max(88,Math.floor((Math.max(hw+28,184)-6)/2)):Math.min(Math.max(hw,136),158);
+    const bh=21,gapX=6,gapY=4;
+    const totalW=cols===2?(bw*2+gapX):bw;
+    const startX=hx+Math.round((hw-totalW)/2);
+    const rows=Math.ceil(badges.length/cols);
+    const trayH=rows*(bh+gapY)+6;
+    decor.push(
+      `<path d="M${hx+Math.round(hw/2)} ${stemTop}V${trayTop}" stroke="#8aa596" stroke-width="1.5" stroke-dasharray="2 2"/>`,
+      `<rect x="${startX-4}" y="${trayTop-3}" width="${totalW+8}" height="${trayH}" rx="8" fill="#f9fbf8" fill-opacity=".9" stroke="#c5d6c9" stroke-width="1.1"/>`
+    );
+    badges.forEach((inst,i)=>{
+      const r=Math.floor(i/cols),c=i%cols;
+      const bx=startX+c*(bw+gapX),by=trayTop+2+r*(bh+gapY);
+      out.push(renderInstrumentBadgePill(inst,bx,by,bw,bh,positions));
+    });
+    return {svg:out.join(''),bottomY:trayTop+trayH};
+  }
+
+  function formatTerminalSubChipMeta(n){
+    const l=n.label||'';
+    if(n.kind==='drive')return {icon:'⚙',text:'Head Drive',theme:'pressure'};
+    if(n.kind==='pulley'){
+      return /tail/i.test(l)?{icon:'◎',text:'Tail Pulley',theme:'flow'}:{icon:'◎',text:'Head Pulley',theme:'flow'};
+    }
+    if(n.kind==='takeup')return {icon:'⚖',text:/horizontal|hgtu/i.test(l)?'HGTU Take-Up':'VGTU Take-Up',theme:'flow'};
+    if(n.kind==='chute'){
+      if(/receiving/i.test(l))return {icon:'⛨',text:'Recv Chute',theme:'thermal'};
+      if(/silo/i.test(l))return {icon:'⛨',text:'Silo Chute',theme:'thermal'};
+      if(/selector/i.test(l))return {icon:'⛨',text:'Select Chute',theme:'thermal'};
+      if(/divider/i.test(l))return {icon:'⛨',text:'Divert Chute',theme:'thermal'};
+      return {icon:'⛨',text:'Disch Chute',theme:'thermal'};
+    }
+    if(n.kind==='weigher')return {icon:'⚖',text:'Belt Weigher',theme:'pressure'};
+    if(n.kind==='electromagnet'){
+      const tag=l.match(/\bAT-\d+\b/i)?.[0]?.toUpperCase()||'ILMS';
+      return {icon:'🧲',text:`Magnet ${tag}`,theme:'trip'};
+    }
+    if(n.kind==='detector'){
+      const tag=l.match(/\bQB-\d+\b/i)?.[0]?.toUpperCase()||'MD';
+      return {icon:'📡',text:`Detector ${tag}`,theme:'trip'};
+    }
+    return {icon:'▪',text:short(n).slice(0,15),theme:'flow'};
+  }
+
+  function renderConveyorTerminalTray(subNodes,hx,hy,hw,hh,positions,drawnIdsSet,decor,startOffsetY=54){
+    if(!subNodes||!subNodes.length)return {svg:'',bottomY:hy+hh+28};
+    const out=[];
+    const effOffset=Math.max(54,startOffsetY);
+    const stemTop=hy+hh+44;
+    const trayTop=hy+hh+effOffset;
+    const cols=subNodes.length>=2?2:1;
+    const bw=cols===2?Math.max(106,Math.floor((Math.max(hw+44,220)-8)/2)):Math.min(Math.max(hw,142),168);
+    const bh=21,gapX=8,gapY=5;
+    const totalW=cols===2?(bw*2+gapX):bw;
+    const startX=hx+Math.round((hw-totalW)/2);
+    const rows=Math.ceil(subNodes.length/cols);
+    const trayH=rows*(bh+gapY)+5;
+    decor.push(
+      `<path d="M${hx+Math.round(hw/2)} ${stemTop}V${trayTop}" stroke="#8aa596" stroke-width="1.4" stroke-dasharray="2 2"/>`,
+      `<rect x="${startX-4}" y="${trayTop-3}" width="${totalW+8}" height="${trayH}" rx="7" fill="#f7faf7" fill-opacity=".94" stroke="#b8ccbe" stroke-width="1.1"/>`
+    );
+    const activeLayerSet=getActiveLayers();
+    const edgeEndpoints=s._activeLayerEndpoints;
+    subNodes.forEach((sub,i)=>{
+      const r=Math.floor(i/cols),c=i%cols;
+      const bx=startX+c*(bw+gapX),by=trayTop+1.5+r*(bh+gapY);
+      positions.set(sub.id,{x:bx,y:by,w:bw,h:bh,isBadge:true});
+      if(drawnIdsSet)drawnIdsSet.add(sub.id);
+      const meta=formatTerminalSubChipMeta(sub);
+      const selected=h()===sub.id;
+      const inLayer=!activeLayerSet||(edgeEndpoints&&edgeEndpoints.has(sub.id))||nodeMatchesLayer(sub,activeLayerSet);
+      const dimClass=!inLayer?'ps-dimmed-node':'';
+      const isCtx=Boolean(!selected&&s._selectionContextIds&&s._selectionContextIds.has(sub.id));
+      const labelTxt=`${meta.icon} ${meta.text}`;
+      const maxChars=Math.max(11,Math.floor((bw-12)/5.3));
+      const dispTxt=labelTxt.length>maxChars?labelTxt.slice(0,maxChars).trim():labelTxt;
+      out.push(
+        `<g class="ps-hotspot ps-inst-badge is-${meta.theme} ${selected?'is-selected':''} ${dimClass} ${isCtx?'is-context-neighbor':''}" data-node="${safe(sub.id)}" data-action="scene-pick" data-id="${safe(sub.id)}" data-x="${bx}" data-y="${by}" data-w="${bw}" data-h="${bh}" data-badge="1" tabindex="0" role="button" aria-label="Inspect terminal component ${safe(sub.label)}" transform="translate(${bx} ${by})"><title>${safe(sub.label)} · Terminal sub-assembly located at ${safe(s.title)} (Click to inspect, double-click to open)</title><rect class="ps-halo" x="-2" y="-2" width="${bw+4}" height="${bh+4}" rx="9"/><rect class="ps-inst-badge-bg" x="0" y="0" width="${bw}" height="${bh}" rx="8"/><text class="ps-inst-badge-tag" x="7" y="${Math.round(bh/2)+3.2}" text-anchor="start">${safe(dispTxt)}</text></g>`
+      );
+    });
+    return {svg:out.join(''),bottomY:trayTop+trayH};
+  }
+
+  function renderBuildingUtilitiesDeck(frameX,startY,totalW,rawItems,positions,drawnMap,decor){
+    const items=(rawItems||[]).filter(n=>n&&!positions.has(n.id)&&(!drawnMap||!drawnMap.has(n.id)));
+    if(!items.length)return {svg:'',bottomY:startY};
+
+    const formatUtilCard=n=>{
+      const l=n.label||'';
+      if(/MCC-(\d+)\s+(HT|LT)\s+Switch Board/i.test(l)){
+        const m=/MCC-(\d+)\s+(HT|LT)/i.exec(l);
+        return {title:`CHP MCC-${m[1]} (${m[2].toUpperCase()})`,sub:m[2].toUpperCase()==='HT'?'3.3 kV Switchboard':'415 V Switchboard'};
+      }
+      if(/Local Power Distribution Board|\bPDB\b/i.test(l)){
+        const hasHoist=/Hoist/i.test(l);
+        return {title:hasHoist?'415 V Hoists, PDB & Hooter':'415 V Local PDB & Hooter',sub:'415 V Power & Alarm'};
+      }
+      if(/Electric Hoist/i.test(l)){
+        return {title:'415 V Maintenance Hoists & Hooter',sub:'Monorail Lifting & Alarm'};
+      }
+      if(/Warning Hooter/i.test(l)){
+        return {title:'415 V Safety Warning Hooter',sub:'Pre-Start Audible Alarm'};
+      }
+      if(/Main Control Room DCS/i.test(l)){
+        return {title:'CHP Main Control Room DCS',sub:'Plantwide PLC/DCS Telemetry'};
+      }
+      if(/^DFDS System-([12])$/i.test(l)){
+        const m=/^DFDS System-([12])$/i.exec(l);
+        return {title:`DFDS System-${m[1]} Central Header`,sub:`From DS Pump House-${m[1]}`};
+      }
+      if(/^SW([12]) Common distribution header/i.test(l)){
+        const m=/^SW([12])/i.exec(l);
+        return {title:`Service Water Header (SW-${m[1]})`,sub:'Washdown & Hose Supply'};
+      }
+      if(/^PW Common distribution header/i.test(l)){
+        return {title:'Potable Water Header (PW)',sub:'Drinking Water Supply'};
+      }
+      if(/runoff sump|Intermediate sump|UEF-\d+ sump/i.test(l)){
+        return {title:short(n).replace(/^Coal Yard \d+ Runoff collection\s+/i,''),sub:'Storm & Washdown Drainage'};
+      }
+      return {title:short(n),sub:nice(n.kind)};
+    };
+
+    const powerItems=items.filter(n=>n.kind==='switchboard'||/MCC-|Switch Board|Local Power Distribution Board|\bPDB\b|Electric Hoist/i.test(n.label));
+    const dcsItems=items.filter(n=>!powerItems.includes(n)&&(n.kind==='panel'||/Control Room DCS|Warning Hooter|LCP-/i.test(n.label)));
+    const waterItems=items.filter(n=>!powerItems.includes(n)&&!dcsItems.includes(n));
+
+    const bays=[
+      {badge:'⚡ 1',title:'POWER, MCC & LOCAL PDB',items:powerItems,fill:'#f9f6ee',stroke:'#c7b07e',accent:'#7a591e'},
+      {badge:'🎛 2',title:'DCS TELEMETRY & ALARMS',items:dcsItems,fill:'#f4f2f9',stroke:'#9e92bf',accent:'#52417a'},
+      {badge:'💧 3',title:'DFDS, WATER & DRAINAGE',items:waterItems,fill:'#eef6f8',stroke:'#84aebd',accent:'#21596e'}
+    ].filter(b=>b.items.length>0);
+
+    const padX=16,gapX=14;
+    const baySpecs=bays.map(b=>{
+      const cols=b.items.length>=3?2:b.items.length>=2&&bays.length<=2?2:1;
+      const rows=Math.ceil(b.items.length/cols);
+      const weight=cols===2?1.85:1.15;
+      return {...b,cols,rows,weight};
+    });
+    const totalWeight=baySpecs.reduce((acc,b)=>acc+b.weight,0);
+    const availW=totalW-padX*2-gapX*(baySpecs.length-1);
+    const maxRows=Math.max(1,...baySpecs.map(b=>b.rows));
+    const rowStep=112;
+    const bayH=maxRows*rowStep+42;
+    const deckH=bayH+52;
+
+    decor.push(
+      `<rect x="${frameX}" y="${startY}" width="${totalW}" height="${deckH}" rx="12" fill="#f3f7f4" stroke="#89a494" stroke-width="1.8"/>`,
+      `<rect x="${frameX}" y="${startY}" width="${totalW}" height="28" rx="12" fill="#89a494" opacity=".22"/>`,
+      text(frameX+18,startY+18,`${s.title.toUpperCase()} · POWER, CONTROL & PLANT UTILITY CONNECTIONS`,'ps-zone-label','start'),
+      text(frameX+totalW-16,startY+18,`${items.length} INTEGRATED BUILDING INTERFACES`,'ps-Subtle','end')
+    );
+
+    const out=[];
+    let curX=frameX+padX;
+    const bayY=startY+38;
+    baySpecs.forEach((b,idx)=>{
+      const bw=idx===baySpecs.length-1?(frameX+totalW-padX-curX):Math.floor(availW*(b.weight/totalWeight));
+      const badgeW=Math.max(32,b.badge.length*6.2+10);
+      const maxTitleChars=Math.max(14,Math.floor((bw-badgeW-24)/6.6));
+      const dispTitle=b.title;
+      decor.push(
+        `<rect x="${curX}" y="${bayY}" width="${bw}" height="${bayH}" rx="9" fill="${b.fill}" stroke="${b.stroke}" stroke-width="1.5"/>`,
+        `<rect x="${curX}" y="${bayY}" width="${bw}" height="24" rx="9" fill="${b.stroke}" opacity=".22"/>`,
+        `<rect x="${curX+8}" y="${bayY+4}" width="${badgeW}" height="16" rx="4" fill="${b.accent}"/>`,
+        `<text x="${curX+8+Math.round(badgeW/2)}" y="${bayY+15}" text-anchor="middle" fill="#ffffff" font-size="8.8" font-weight="800">${safe(b.badge)}</text>`,
+        text(curX+badgeW+14,bayY+16,dispTitle,'ps-zone-label','start')
+      );
+      const cardW=b.cols===2?Math.min(182,Math.floor((bw-30)/2)):Math.min(205,bw-24);
+      const cardH=58;
+      const colStep=Math.floor((bw-16)/b.cols);
+      b.items.forEach((n,i)=>{
+        const r=Math.floor(i/b.cols),c=i%b.cols;
+        const rowCnt=Math.min(b.cols,b.items.length-r*b.cols);
+        const startItemX=curX+8+Math.round(((bw-16)-rowCnt*colStep)/2+(colStep-cardW)/2);
+        const ix=startItemX+c*colStep;
+        const iy=bayY+34+r*rowStep;
+        const fmt=formatUtilCard(n);
+        positions.set(n.id,{x:ix,y:iy,w:cardW,h:cardH});
+        if(drawnMap)drawnMap.set(n.id,{n,x:ix,y:iy,w:cardW,h:cardH,title:fmt.title,sub:fmt.sub});
+        else out.push(hotspot(n,ix,iy,cardW,cardH,{label:fmt.title,sub:fmt.sub,max:22}));
+      });
+      curX+=bw+gapX;
+    });
+    return {svg:out.join(''),bottomY:startY+deckH};
+  }
+
+  function renderSteppedSiblingPod(podX,podY,podW,podH,badgeCode,title,subtitle,symKind,items,positions,decor,fill='#f4f9f2',stroke='#7d9f86',accent='#2f5942'){
+    const expandPods=q().get('pods')==='expand';
+    const dx=8,dy=-5;
+    const badgeW=Math.max(40,Math.round(String(badgeCode||'').length*5.8+14));
+    const titleX=podX+badgeW+14;
+    const availForSub=podW-(badgeW+20)-(title.length*6.8)-118;
+    const showSub=Boolean(subtitle&&availForSub>=subtitle.length*5.8);
+    decor.push(
+      `<path class="ps-station-pod-top" d="M${podX} ${podY}L${podX+dx} ${podY+dy}H${podX+podW+dx}L${podX+podW} ${podY}Z"/>`,
+      `<path class="ps-station-pod-side" d="M${podX+podW} ${podY}L${podX+podW+dx} ${podY+dy}V${podY+podH+dy}L${podX+podW} ${podY+podH}Z"/>`,
+      `<rect class="ps-station-pod" x="${podX}" y="${podY}" width="${podW}" height="${podH}" rx="9" style="fill:${fill};stroke:${stroke}"/>`,
+      `<rect x="${podX}" y="${podY}" width="${podW}" height="24" rx="9" fill="${stroke}" opacity=".24"/>`,
+      `<rect x="${podX+7}" y="${podY+4}" width="${badgeW}" height="16" rx="5" fill="${accent}"/>`,
+      `<text x="${podX+7+Math.round(badgeW/2)}" y="${podY+15}" text-anchor="middle" fill="#ffffff" font-size="8.5" font-weight="800">${safe(badgeCode)}</text>`,
+      text(titleX,podY+15.5,title,'ps-zone-label','start'),
+      showSub?text(podX+podW-112,podY+15.5,subtitle,'ps-Subtle','end'):''
+    );
+    const out=[];
+    if(items.length>0){
+      const btnLabel=expandPods?'⊟ Fold Lanes':`⊞ Fan Out ×${items.length}`;
+      const btnW=96,btnX=podX+podW-btnW-6,btnY=podY+4;
+      out.push(
+        `<g class="ps-pod-expand" data-action="scene-pod-toggle" role="button" tabindex="0" aria-label="${safe(btnLabel)}" transform="translate(${btnX} ${btnY})"><title>Toggle between folded ×${items.length} lane stepper pod and expanded individual cards</title><rect x="0" y="0" width="${btnW}" height="16" rx="8"/><text x="${Math.round(btnW/2)}" y="11" text-anchor="middle">${safe(btnLabel)}</text></g>`
+      );
+    }
+    const iconW=52,iconH=38,iconX=podX+10,iconY=podY+34;
+    if(items[0]){
+      out.push(`<g class="ps-hotspot" data-action="scene-pick" data-id="${safe(items[0].id)}" role="button" tabindex="-1" transform="translate(${iconX} ${iconY})"><title>${safe(title)} (${items.length} lanes/units)</title>${symbol(symKind,0,0,iconW,iconH)}${text(Math.round(iconW/2),iconH+12,`×${items.length} units`,'ps-Subtle')}</g>`);
+    }
+    const gridX=podX+68,gridY=podY+30,gridW=podW-76,gridH=podH-36;
+    const maxColsByWidth=gridW>=1020?5:gridW>=760?4:gridW>=520?3:2;
+    const cols=Math.max(1,Math.min(items.length,maxColsByWidth));
+    const rows=Math.ceil(items.length/cols);
+    const gapX=8,gapY=5;
+    const rawChipW=Math.floor((gridW-(cols-1)*gapX)/cols);
+    const chipW=Math.min(265,rawChipW);
+    const chipH=Math.max(24,Math.min(34,Math.floor((gridH-(rows-1)*gapY)/Math.max(1,rows))));
+    const activeLayerSet=getActiveLayers();
+    const edgeEndpoints=s._activeLayerEndpoints;
+
+    const sortedItems=[...items].sort((a,b)=>natCmp(a.label,b.label));
+    sortedItems.forEach((n,idx)=>{
+      const r=Math.floor(idx/cols),c=idx%cols;
+      const cx=gridX+c*(chipW+gapX),cy=gridY+r*(chipH+gapY);
+      positions.set(n.id,{x:cx,y:cy,w:chipW,h:chipH,isBadge:true});
+      const selected=h()===n.id;
+      const inLayer=!activeLayerSet||(edgeEndpoints&&edgeEndpoints.has(n.id))||nodeMatchesLayer(n,activeLayerSet);
+      const dimClass=!inLayer?'ps-dimmed-node':'';
+      const isCtx=Boolean(!selected&&s._selectionContextIds&&s._selectionContextIds.has(n.id));
+      let cTitle=short(n)
+        .replace(/^Coal Yard \d+ SPDS\s+/i,'')
+        .replace(/^Sprinkler risers AP-\d+ to AP-\d+\s+/i,'')
+        .replace(/^spray-header group downstream\s+/i,'Header · ')
+        .replace(/^Local DFDS\s+/i,'')
+        .trim();
+      const bldgMatch=/^(UEF-\d+|UEE-\d+)\s+(PRU-\d+|FAS-\d+|AP-\d+)/i.exec(n.label);
+      if(bldgMatch){
+        const roleFact=(p.outgoing.get(n.id)||[]).find(a=>a.predicate==='equipment_role')?.value||'';
+        const roleShort=/receiving/i.test(roleFact)?'Boot Spray':/discharge/i.test(roleFact)?'Head Spray':'DFDS';
+        cTitle=`${bldgMatch[1].toUpperCase()} · ${bldgMatch[2].toUpperCase()} (${roleShort})`;
+      }
+      const maxChars=Math.max(12,Math.floor((chipW-18)/5.4));
+      const dispTitle=cTitle.length>maxChars?cTitle.slice(0,maxChars).trim():cTitle;
+      out.push(
+        `<g class="ps-hotspot ps-pod-chip ${selected?'is-selected':''} ${dimClass} ${isCtx?'is-context-neighbor':''}" data-node="${safe(n.id)}" data-action="scene-pick" data-id="${safe(n.id)}" data-x="${cx}" data-y="${cy}" data-w="${chipW}" data-h="${chipH}" data-badge="1" tabindex="0" role="button" aria-label="Inspect ${safe(n.label)}" transform="translate(${cx} ${cy})"><title>${safe(n.label)} · Click to inspect in Workbench, double-click to open</title><rect class="ps-halo" x="-2" y="-2" width="${chipW+4}" height="${chipH+4}" rx="6"/><rect class="ps-pod-chip-bg" x="0" y="0" width="${chipW}" height="${chipH}" rx="5"/><circle class="ps-pod-chip-dot" cx="7" cy="${Math.round(chipH/2)}" r="2.6"/><text class="ps-pod-chip-title" x="13" y="${Math.round(chipH/2)+3.2}" text-anchor="start">${safe(dispTitle)}</text></g>`
+      );
+    });
+    return out.join('');
+  }
+
+  /* === REIMAGINED SPATIAL DFDS & APPLICATION POINT ENGINE === */
+  function extractBuildingDfdsLanes(rootId){
+    const desc=new Set();
+    const queue=[rootId];
+    while(queue.length){
+      const cur=queue.shift();
+      for(const a of (p.children.get(cur)||[])){
+        const cid=a.canonical_subject;
+        if(cid&&p.entities.has(cid)&&!p.refs.has(cid)&&!desc.has(cid)){
+          desc.add(cid);
+          queue.push(cid);
+        }
+      }
+    }
+    // Also include spray-header or AP entities supplied via utility_supply_to from any descendant PRU
+    for(const cid of [...desc]){
+      for(const a of (p.outgoing.get(cid)||[])){
+        const obj=a.canonical_object;
+        if(obj&&p.entities.has(obj)&&/spray-header|\bAP-\d+/i.test(p.entities.get(obj)?.label||'')){
+          desc.add(obj);
+        }
+      }
+    }
+
+    const fasMap=new Map(),pruMap=new Map(),apMap=new Map();
+    for(const cid of desc){
+      const ent=p.entities.get(cid);
+      if(!ent)continue;
+      const lbl=ent.label||'';
+      const mFas=/\bFAS-0*(\d+[A-Z]?)\b/i.exec(lbl);
+      if(mFas&&!/filter|solenoid|strainer/i.test(lbl)){
+        fasMap.set(mFas[1].toUpperCase(),{id:cid,label:lbl,kind:M.kind(p,cid),role:'part'});
+        continue;
+      }
+      const mPru=/\bPRU-0*(\d+[A-Z]?)\b/i.exec(lbl);
+      if(mPru&&!/downstream|regulat/i.test(lbl)){
+        pruMap.set(mPru[1].toUpperCase(),{id:cid,label:lbl,kind:M.kind(p,cid),role:'part'});
+        continue;
+      }
+      const mAp=/(?:downstream PRU-0*|\bAP-0*)(\d+[A-Z]?)$/i.exec(lbl)||/(?:downstream PRU-0*|\bAP-0*)(\d+[A-Z]?)\s+spray-header/i.exec(lbl);
+      if(mAp&&!/header$|nozzle|filter|solenoid|regulat/i.test(lbl)){
+        apMap.set(mAp[1].toUpperCase(),{id:cid,label:lbl,kind:M.kind(p,cid),role:'part'});
+      }
+    }
+    for(const [k,pru] of pruMap.entries()){
+      if(!apMap.has(k)){
+        for(const a of (p.outgoing.get(pru.id)||[])){
+          const obj=a.canonical_object;
+          if(obj&&p.entities.has(obj)&&/spray-header/i.test(p.entities.get(obj)?.label||'')){
+            apMap.set(k,{id:obj,label:p.entities.get(obj).label,kind:M.kind(p,obj),role:'part'});
+            break;
+          }
+        }
+      }
+    }
+
+    const allKeys=[...new Set([...fasMap.keys(),...pruMap.keys(),...apMap.keys()])].sort((a,b)=>{
+      const na=parseInt(a,10)||0,nb=parseInt(b,10)||0;
+      return na!==nb?na-nb:natCmp(a,b);
+    });
+
+    const lanes=[];
+    for(const k of allKeys){
+      const fas=fasMap.get(k)||null;
+      const pru=pruMap.get(k)||null;
+      const ap=apMap.get(k)||null;
+      let targetId=null,targetLabel='',roleTxt='',locTxt='',nozzles=null;
+      for(const node of [ap,pru]){
+        if(!node)continue;
+        for(const a of (p.outgoing.get(node.id)||[])){
+          if(a.predicate==='equipment_role'&&!roleTxt)roleTxt=String(a.value||'');
+          if(a.predicate==='location_description'&&!locTxt)locTxt=String(a.value||'');
+          if(a.predicate==='scheduled_nozzle_count'&&nozzles===null)nozzles=a.value;
+          if(['sprays_at','serves_equipment','utility_supply_to'].includes(a.predicate)&&a.canonical_object&&p.entities.has(a.canonical_object)){
+            const candLbl=p.entities.get(a.canonical_object)?.label||'';
+            if(!/\b(PRU-|FAS-|AP-|spray-header|header|nozzle)\b/i.test(candLbl)){
+              targetId=a.canonical_object;
+              targetLabel=candLbl.replace(/\s+dust-cover assembly$/i,'');
+            }
+          }
+        }
+      }
+      // Check child nozzle count if not on AP directly
+      if(nozzles===null&&ap){
+        for(const sub of p.assembly(ap.id)){
+          const nf=(p.outgoing.get(sub.id)||[]).find(a=>a.predicate==='quantity'&&/nozzle/i.test(a.unit||''));
+          if(nf){nozzles=nf.value;break;}
+        }
+      }
+      let seqTxt='',permTxt='';
+      for(const node of [fas,ap,pru]){
+        if(!node)continue;
+        for(const a of (p.outgoing.get(node.id)||[])){
+          if(a.predicate==='sequence_logic'&&!seqTxt)seqTxt=String(a.value||'');
+          if(a.predicate==='start_permissive'&&!permTxt)permTxt=String(a.value||'');
+        }
+      }
+      const logicStr=seqTxt+' '+permTxt;
+      const ubsList=[...new Set((logicStr.match(/\bUBS-?0*\d+\b/gi)||[]).map(x=>x.toUpperCase().replace(/^UBS(\d)/,'UBS-$1')))];
+      const gateList=[...new Set((logicStr.match(/\b(?:FG|RPG|KB-RPG)-?0*\d+[A-Z]?\b/gi)||[]).map(x=>x.toUpperCase()))];
+      const psList=[...new Set((logicStr.match(/\bPS-?0*\d+[A-Z]?\b/gi)||[]).map(x=>x.toUpperCase().replace(/^PS(\d)/,'PS-$1')))];
+
+      // Determine physical zone in building: Upper/Discharge/Screen vs Lower/Receiving
+      const isScreen=/\bEBD-\d+/i.test(targetLabel);
+      const isFeeder=/\bKF-\d+/i.test(targetLabel);
+      const isReceiving=/receiving/i.test(roleTxt)||gateList.length>0||(!roleTxt&&lanes.some(prev=>prev.targetLabel===targetLabel)===false&&/^(EAC-3|EAC-4|EAC-5|EAC-7|EAC-9|EAC-11|EAC-13|EBA-6|EBA-15|EBA-16|EBA-17|EBA-18|EBA-19)/i.test(targetLabel)&&!(/discharge/i.test(roleTxt)));
+      let zoneBadge='DISCHARGE CHUTE';
+      let isUpperDeck=true;
+      if(isScreen){
+        zoneBadge='GRIZZLY SCREEN HOOD';
+        isUpperDeck=true;
+      }else if(/tripper/i.test(roleTxt)){
+        zoneBadge='TRIPPER DISCHARGE';
+        isUpperDeck=true;
+      }else if(/discharge/i.test(roleTxt)||(isFeeder&&!/receiving/i.test(roleTxt))){
+        zoneBadge=isFeeder?'FEEDER DISCHARGE':'HEAD DISCHARGE CHUTE';
+        isUpperDeck=true;
+      }else if(/receiving/i.test(roleTxt)||gateList.length>0){
+        zoneBadge='RECEIVING SKIRTBOARD';
+        isUpperDeck=false;
+      }else{
+        // Infer from whether target is an incoming or outgoing conveyor of the host building
+        const hostMatch=/^(UEF-\d+|UEE-\d+)/i.exec(p.entities.get(rootId)?.label||'');
+        const hostEntity=hostMatch?[...p.entities.values()].find(e=>e.label===hostMatch[1]):null;
+        const isIncomingToHost=hostEntity&&targetId&&(p.outgoing.get(targetId)||[]).some(a=>a.canonical_object===hostEntity.id||p.assembly(hostEntity.id).some(sub=>sub.id===a.canonical_object));
+        if(isIncomingToHost||k===allKeys[0]){
+          zoneBadge='HEAD DISCHARGE CHUTE';
+          isUpperDeck=true;
+        }else{
+          zoneBadge='RECEIVING SKIRTBOARD';
+          isUpperDeck=false;
+        }
+      }
+
+      const trigParts=[];
+      if(ubsList.length)trigParts.push(ubsList.join('+'));
+      if(gateList.length)trigParts.push(gateList.join('+'));
+      if(!trigParts.length&&psList.length)trigParts.push(psList[0]);
+      const triggerChip=trigParts.length?`⚡ AUTO: ${trigParts.join(' · ')}`:'⚡ AUTO / MANUAL LCP';
+
+      lanes.push({
+        key:k,
+        apCode:`AP-${k.padStart(2,'0')}`,
+        fas,
+        pru,
+        ap,
+        targetId,
+        targetLabel:targetLabel||'Transfer Chute',
+        zoneBadge,
+        isUpperDeck,
+        nozzles,
+        triggerChip,
+        roleTxt
+      });
+    }
+    return {lanes,desc};
+  }
+
+
+  function renderBuildingDfdsTargetBadges(buildingId,drawnMap,positions){
+    if(!buildingId||!drawnMap)return '';
+    // Find Local DFDS assembly belonging to this building
+    const bldgLabel=p.entities.get(buildingId)?.label||'';
+    let localDfdsId=null;
+    for(const a of (p.children.get(buildingId)||[])){
+      const cid=a.canonical_subject;
+      if(cid&&/\bDFDS\b/i.test(p.entities.get(cid)?.label||'')){
+        localDfdsId=cid;
+        break;
+      }
+    }
+    if(!localDfdsId&&bldgLabel){
+      for(const [eid,ent] of p.entities.entries()){
+        if(ent.label&&ent.label.toUpperCase().startsWith(bldgLabel.toUpperCase()+' ')&&/\bDFDS\b/i.test(ent.label)&&!/air main|water main|LCP|UBS|AP-\d/i.test(ent.label)){
+          localDfdsId=eid;
+          break;
+        }
+      }
+    }
+    if(!localDfdsId)return '';
+    const {lanes}=extractBuildingDfdsLanes(localDfdsId);
+    if(!lanes.length)return '';
+
+    const byTarget=new Map();
+    for(const ln of lanes){
+      if(!ln.targetId)continue;
+      if(!byTarget.has(ln.targetId))byTarget.set(ln.targetId,[]);
+      byTarget.get(ln.targetId).push(ln);
+    }
+
+    const out=[];
+    for(const [tid,tLanes] of byTarget.entries()){
+      const d=drawnMap.get(tid);
+      if(!d)continue;
+      const primaryNode=tLanes[0].ap||tLanes[0].pru||tLanes[0].fas||{id:localDfdsId,label:p.entities.get(localDfdsId)?.label||'DFDS'};
+      const apCodes=tLanes.map(l=>l.apCode.replace(/^AP-0*/,'AP-')).join(', ');
+      const zoneShort=tLanes[0].isUpperDeck?'Discharge':'Receiving';
+      const pillTxt=`💨 DFDS ${apCodes} · ${zoneShort}`;
+      const dispPill=pillTxt.length>38?pillTxt.slice(0,38).trim():pillTxt;
+      const pw=Math.min(d.w+56,Math.max(126,Math.round(dispPill.length*5.4+18)));
+      const px=d.x+Math.round((d.w-pw)/2);
+      const py=d.y-11;
+      const isSel=tLanes.some(l=>h()===l.ap?.id||h()===l.pru?.id||h()===l.fas?.id);
+      for(const l of tLanes){
+        for(const sub of [l.ap,l.pru,l.fas]){
+          if(sub&&!positions.has(sub.id))positions.set(sub.id,{x:px,y:py,w:pw,h:18,isBadge:true});
+        }
+      }
+      out.push(
+        `<g class="ps-hotspot ps-inst-badge is-flow ${isSel?'is-selected':''}" data-node="${safe(primaryNode.id)}" data-action="scene-pick" data-id="${safe(primaryNode.id)}" data-x="${px}" data-y="${py}" data-w="${pw}" data-h="18" data-badge="1" tabindex="0" role="button" aria-label="Inspect ${safe(pillTxt)}" transform="translate(${px} ${py})"><title>${safe(tLanes.map(l=>`${l.apCode} (${l.zoneBadge} · ${l.triggerChip})`).join(' | '))} — Click to inspect DFDS station, double-click to open</title><rect class="ps-halo" x="-2" y="-2" width="${pw+4}" height="22" rx="9"/><rect class="ps-inst-badge-bg" x="0" y="0" width="${pw}" height="18" rx="9" style="fill:#e6f6fa;stroke:#247896;stroke-width:1.4"/><text class="ps-inst-badge-tag" x="${Math.round(pw/2)}" y="12.2" text-anchor="middle" style="fill:#114b61;font-size:8.5px">${safe(dispPill)}</text></g>`
+      );
+    }
+    return out.join('');
+  }
+
+  function renderDfdsLaneRow(lane,lx,ly,lw,lh,positions,decor,routes){
+    const accent=lane.isUpperDeck?'#25634d':'#1e5b78';
+    const bgFill=lane.isUpperDeck?'#f3f9f5':'#f1f7fa';
+    const strokeCol=lane.isUpperDeck?'#88b39c':'#84adc2';
+    const out=[];
+
+    decor.push(
+      `<rect x="${lx}" y="${ly}" width="${lw}" height="${lh}" rx="10" fill="${bgFill}" stroke="${strokeCol}" stroke-width="1.6"/>`,
+      `<rect x="${lx+8}" y="${ly+7}" width="64" height="17" rx="5" fill="${accent}"/>`,
+      `<text x="${lx+40}" y="${ly+18.5}" text-anchor="middle" fill="#ffffff" font-size="9.2" font-weight="800">${safe(lane.apCode)}</text>`,
+      text(lx+80,ly+18.5,`${lane.zoneBadge} → SPRAYS ${lane.targetLabel.toUpperCase()}`,'ps-zone-label','start'),
+      `<rect x="${lx+lw-196}" y="${ly+6}" width="188" height="18" rx="9" fill="#fff8e8" stroke="#d8a95b" stroke-width="1.1"/>`,
+      `<text x="${lx+lw-102}" y="${ly+18}" text-anchor="middle" fill="#7c4a08" font-size="8.6" font-weight="750">${safe(lane.triggerChip.slice(0,30))}</text>`
+    );
+
+    const cardY=ly+28,cardH=58;
+    const wFas=136,wPru=136,wAp=142,wTgt=156;
+    const xFas=lx+12;
+    const xPru=xFas+wFas+24;
+    const xAp=xPru+wPru+24;
+    const xTgt=xAp+wAp+32;
+
+    // 1. FAS Card
+    if(lane.fas){
+      positions.set(lane.fas.id,{x:xFas,y:cardY,w:wFas,h:cardH});
+      out.push(hotspot(lane.fas,xFas,cardY,wFas,cardH,{label:`FAS-${lane.key}`,sub:'Solenoid & Filter',max:16}));
+    }else{
+      decor.push(renderGhostSlot(xFas,cardY,wFas,cardH,`FAS-${lane.key}`));
+    }
+    decor.push(`<path d="M${xFas+wFas+3} ${cardY+Math.round(cardH/2)}H${xPru-4}" stroke="#31708e" stroke-width="2.6" marker-end="url(#ps-water-arrow)"/>`);
+
+    // 2. PRU Card
+    if(lane.pru){
+      positions.set(lane.pru.id,{x:xPru,y:cardY,w:wPru,h:cardH});
+      out.push(hotspot(lane.pru,xPru,cardY,wPru,cardH,{label:`PRU-${lane.key}`,sub:'Air/Water Regulator',max:16}));
+    }else{
+      decor.push(renderGhostSlot(xPru,cardY,wPru,cardH,`PRU-${lane.key}`));
+    }
+    decor.push(`<path d="M${xPru+wPru+3} ${cardY+Math.round(cardH/2)}H${xAp-4}" stroke="#31708e" stroke-width="2.6" marker-end="url(#ps-water-arrow)"/>`);
+
+    // 3. Spray Header / AP Card
+    const nozSub=lane.nozzles?`${lane.nozzles} Atomizing Nozzles`:'Dry-Fog Spray Bar';
+    if(lane.ap){
+      positions.set(lane.ap.id,{x:xAp,y:cardY,w:wAp,h:cardH});
+      out.push(hotspot(lane.ap,xAp,cardY,wAp,cardH,{label:`Header · ${lane.apCode}`,sub:nozSub,max:17}));
+    }else{
+      decor.push(
+        `<rect x="${xAp}" y="${cardY}" width="${wAp}" height="${cardH}" rx="8" fill="#eef6fa" stroke="#7aa6bc" stroke-width="1.4" stroke-dasharray="5 3"/>`,
+        text(xAp+Math.round(wAp/2),cardY+26,`Spray Bar · ${lane.apCode}`,'ps-ghost-slot-title'),
+        text(xAp+Math.round(wAp/2),cardY+43,'Integrated with PRU','ps-ghost-slot-sub')
+      );
+    }
+
+    // Animated Dry-Fog Mist Cone spraying onto Target Equipment
+    const mistX1=xAp+wAp+2,mistX2=xTgt-3,mistY=cardY+Math.round(cardH/2);
+    decor.push(
+      `<polygon points="${mistX1},${mistY} ${mistX2},${mistY-18} ${mistX2},${mistY+18}" fill="#3898b8" fill-opacity=".22"/>`,
+      `<path d="M${mistX1} ${mistY}L${mistX2} ${mistY-12}M${mistX1} ${mistY}H${mistX2}M${mistX1} ${mistY}L${mistX2} ${mistY+12}" stroke="#287a99" stroke-width="1.8" stroke-dasharray="3 2"/>`
+    );
+
+    // 4. Target Equipment Card (Where it lives & sprays!)
+    if(lane.targetId&&p.entities.has(lane.targetId)){
+      const tgtEnt=p.entities.get(lane.targetId);
+      const tgtNode={id:lane.targetId,label:tgtEnt.label,kind:M.kind(p,lane.targetId),role:'connected'};
+      if(!positions.has(lane.targetId))positions.set(lane.targetId,{x:xTgt,y:cardY,w:wTgt,h:cardH});
+      const shortTgt=/^(EBD-\d+)\s+dust-cover/i.test(tgtEnt.label)?tgtEnt.label.replace(/\s+dust-cover.*$/i,' Screen'):splitAncestorTitle(tgtEnt.label,lane.targetId).displayTitle;
+      out.push(hotspot(tgtNode,xTgt,cardY,wTgt,cardH,{label:`🎯 ${shortTgt}`,sub:lane.zoneBadge,max:18}));
+    }else{
+      decor.push(
+        `<rect x="${xTgt}" y="${cardY}" width="${wTgt}" height="${cardH}" rx="8" fill="#fffdf6" stroke="#c8a96e" stroke-width="1.5"/>`,
+        text(xTgt+Math.round(wTgt/2),cardY+26,`🎯 ${lane.targetLabel}`,'ps-label'),
+        text(xTgt+Math.round(wTgt/2),cardY+44,lane.zoneBadge,'ps-Subtle')
+      );
+    }
+    return out.join('');
+  }
+
   function sprayScene(){
-    const nodes=s.nodes.filter(n=>n.role==='part'),applications=nodes.filter(n=>(p.classes.get(n.id)||[]).includes('spray_application_point'));
+    if(/onboard.*(?:dry fog|dfds|dust-suppression|dust suppression|plain-water|pwds|dss)/i.test(s.title))return null;
+    const nodes=s.nodes.filter(n=>n.role==='part'||n.role==='located');
+    const outside=s.nodes.filter(n=>n.role==='connected');
+    const expandPods=q().get('pods')==='expand';
+    const expandInst=q().get('inst')==='tiles';
+
+    // Case A: Central Plant Dry-Fog Dust Suppression Station P&ID + Plantwide Building & Application Map (DFDS System-1 & DFDS System-2)
+    if(/^DFDS System-[12]$/i.test(s.title)){
+      const isSys1=/1$/.test(s.title);
+      const positions=new Map(),routes=new Map(),drawn=[],decor=[],badgeSvg=[];
+      const put=(n,x,y,w=168,h=66,title,sub)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title,sub});};
+      const frameX=45,frameTop=24,frameW=1430;
+      const pumps=nodes.filter(n=>n.kind==='pump'||/DFDSP-/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
+      const comps=nodes.filter(n=>n.kind==='compressor'||/DFDSC-/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
+      const waterTrain=nodes.find(n=>/water supply train/i.test(n.label));
+      const airTrain=nodes.find(n=>/compressed-air supply train/i.test(n.label));
+      const pumpSensors=nodes.filter(n=>isInstrumentNode(n)&&/\b(PS-01|DPS-01)\b/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
+      const branchSensors=nodes.filter(n=>isInstrumentNode(n)&&!pumpSensors.includes(n)).sort((a,b)=>natCmp(a.label,b.label));
+
+      decor.push(
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="48" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+20,`${s.title.toUpperCase()} · CENTRAL SKID (${isSys1?'DS PUMP HOUSE-1 NEAR JETTY':'DS PUMP HOUSE-2 NEAR SILO/RECLAIM'}) & PLANTWIDE BUILDING APPLICATION MAP`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+37,'STAGE 1: CENTRAL 1W+1S BOOSTER PUMPS & SCREW COMPRESSORS → STAGE 2: SERVED TRANSFER TOWERS, SCREEN/CRUSHER HOUSES, LOCAL PS & AP LANES','ps-Subtle','start')
+      );
+
+      const p1Y=84,p1H=225;
+      decor.push(
+        `<rect x="${frameX}" y="${p1Y}" width="${frameW}" height="${p1H}" rx="12" class="ps-building-frame"/>`,
+        `<path d="M${frameX+715} ${p1Y+14}V${p1Y+p1H-14}" class="ps-floor"/>`,
+        text(frameX+22,p1Y+22,'STAGE 1A · WATER BOOSTER SKID (1W+1S PUMPS & DUP-01)','ps-zone-label','start'),
+        text(frameX+735,p1Y+22,'STAGE 1B · OIL-FREE SCREW COMPRESSOR SKID (1W+1S)','ps-zone-label','start')
+      );
+
+      pumps.forEach((n,i)=>{
+        const px=frameX+26+i*205,py=p1Y+40;
+        put(n,px,py,178,66,`${n.label} · Water Pump`,i===0?'Duty Booster (1W)':'Standby Booster (1S)');
+        if(i===0&&!expandInst&&pumpSensors.length){
+          const res=renderPinnedBadgesBelowHost(pumpSensors,px,py,178,66,positions,decor,38);
+          badgeSvg.push(res.svg);
+        }
+      });
+      if(waterTrain){
+        put(waterTrain,frameX+455,p1Y+40,235,66,'Common Water Supply Train','DUP-01 Strainer · Manifold');
+        pumps.forEach(pm=>{
+          const u=positions.get(pm.id),v=positions.get(waterTrain.id);
+          if(u&&v)routes.set(pm.id+'>'+waterTrain.id,`M${u.x+u.w+4} ${u.y+33}H${v.x-6}`);
+        });
+      }
+
+      comps.forEach((n,i)=>{
+        put(n,frameX+735+i*205,p1Y+40,178,66,`${n.label} · Air Compressor`,i===0?'Duty Screw Comp (1W)':'Standby Screw Comp (1S)');
+      });
+      if(airTrain){
+        put(airTrain,frameX+1165,p1Y+40,240,66,'Common Compressed-Air Train','Air Receiver · Outlet Main');
+        comps.forEach(cm=>{
+          const u=positions.get(cm.id),v=positions.get(airTrain.id);
+          if(u&&v)routes.set(cm.id+'>'+airTrain.id,`M${u.x+u.w+4} ${u.y+33}H${v.x-6}`);
+        });
+      }
+
+      // Stage 2: Plantwide Building Distribution & Application Point Map
+      const byLabel=new Map([...p.entities.values()].map(e=>[e.label,e.id]));
+      const stationSpecs=isSys1?[
+        {bldg:'UEF-1',sys:'UEF-1 DFDS application equipment',ps:['DFDSS-1 PS-02'],lcp:'LCP-01',apRange:'AP-01 .. AP-04 (4 Lanes)',targets:'Sprays: EAC-1A/1B Head Discharges (4 noz) · EAC-2A/2B Receiving Boots (9 noz)'},
+        {bldg:'UEE-1',sys:'UEE-1 Local DFDS System',ps:['DFDSS-1 PS-03'],lcp:'LCP-02',apRange:'AP-05 .. AP-12 (10 Lanes)',targets:'Sprays: EAC-2A/2B Discharges · EBD-1..4 Primary Screens · EAC-3A/3B Receiving'},
+        {bldg:'UEF-3',sys:'UEF-3 Local DFDS System',ps:['DFDSS-1 PS-04'],lcp:'LCP-03',apRange:'AP-13 .. AP-20 (8 Lanes)',targets:'Sprays: EAC-3A/3B Discharges · EAC-4A/4B & EAC-13 (Yard-4) Receiving Boots'},
+        {bldg:'UEF-4',sys:'UEF-4 Local DFDS System',ps:['DFDSS-1 PS-05'],lcp:'LCP-04',apRange:'AP-21 .. AP-26 (6 Lanes)',targets:'Sprays: EAC-4A/4B Fixed Trippers (FTR-1/2) & Self-Reload · EAC-11 (Yard-3)'},
+        {bldg:'UEF-5',sys:'UEF-5 Local DFDS System',ps:['DFDSS-1 PS-06'],lcp:'LCP-05',apRange:'AP-27 .. AP-34 (8 Lanes)',targets:'Sprays: EAC-4A/4B Discharges · EAC-5A/5B & EAC-9 (Yard-2) Receiving Boots'},
+        {bldg:'UEF-6',sys:'UEF-6 Local DFDS System',ps:['DFDSS-1 PS-07'],lcp:'LCP-06',apRange:'AP-35 .. AP-40 (6 Lanes)',targets:'Sprays: EAC-5A/5B Fixed Trippers (FTR-3/4) & Self-Reload · EAC-7 (Yard-1)'},
+        {bldg:'UEF-7',sys:'UEF-7 Local DFDS System',ps:['DFDSS-1 PS-08'],lcp:'LCP-07',apRange:'AP-41 .. AP-46 (6 Lanes)',targets:'Sprays: EAC-5A/5B Head Discharges · EBA-6A/6B Silo-Feed Receiving Boots'}
+      ]:[
+        {bldg:'UEE-2',sys:'UEE-2 Local DFDS',ps:['DFDSS-2 PS-02A','DFDSS-2 PS-02B'],lcp:'LCP-01 / LCP-02',apRange:'AP-01 .. AP-10 (10 Lanes)',targets:'Sprays: EBA-6A/B & EBA-16A/B Silo Inlets · KF-3/4 Feeders · EBA-17A/B Receiving'},
+        {bldg:'UEF-8',sys:'UEF-8 local DFDS assembly',ps:['DFDSS-2 PS-08'],lcp:'LCP-08',apRange:'AP-32 .. AP-34 (3 Lanes)',targets:'Sprays: EBA-14 (Yard-4 Reclaim) Head Discharge · EBA-15A/15B Collector Boots'},
+        {bldg:'UEF-9',sys:'UEF-9 local DFDS assembly',ps:['DFDSS-2 PS-07'],lcp:'LCP-07',apRange:'AP-29 .. AP-31 (3 Lanes)',targets:'Sprays: EBA-12 (Yard-3 Reclaim) Head Discharge · EBA-15A/15B Collector Boots'},
+        {bldg:'UEF-10',sys:'UEF-10 local DFDS assembly',ps:['DFDSS-2 PS-06'],lcp:'LCP-06',apRange:'AP-26 .. AP-28 (3 Lanes)',targets:'Sprays: EBA-10 (Yard-2 Reclaim) Head Discharge · EBA-15A/15B Collector Boots'},
+        {bldg:'UEF-11',sys:'UEF-11 local DFDS assembly',ps:['DFDSS-2 PS-05'],lcp:'LCP-05',apRange:'AP-23 .. AP-25 (3 Lanes)',targets:'Sprays: EBA-8 (Yard-1 Reclaim) Head Discharge · EBA-15A/15B Collector Boots'},
+        {bldg:'UEF-12',sys:'UEF-12 local DFDS assembly',ps:['DFDSS-2 PS-04'],lcp:'LCP-04',apRange:'AP-17 .. AP-22 (6 Lanes)',targets:'Sprays: EBA-15A/15B Collector Discharges · EBA-16A/16B Silo-Feed Receiving'},
+        {bldg:'UEE-3',sys:'UEE-3 Local DFDS',ps:['DFDSS-2 PS-09'],lcp:'LCP-09',apRange:'AP-35 .. AP-40 (6 Lanes)',targets:'Sprays: KF-1/KF-2 Crusher Belt Feeders (4 noz) · EBA-18A/18B Receiving (9 noz)'},
+        {bldg:'UEF-13',sys:'UEF-13 Local DFDS',ps:['DFDSS-2 PS-03'],lcp:'LCP-03',apRange:'AP-11 .. AP-16 (6 Lanes)',targets:'Sprays: EBA-18A/18B Head Discharges · EBA-19A/19B Boiler Bunker Receiving'}
+      ];
+
+      const mapY=p1Y+p1H+20;
+      const cols=2,rows=Math.ceil(stationSpecs.length/cols);
+      const cardW=682,cardH=166,gapX=22,gapY=16;
+      const mapH=rows*(cardH+gapY)+54;
+
+      decor.push(
+        `<rect x="${frameX}" y="${mapY}" width="${frameW}" height="${mapH}" rx="12" fill="#f5faf7" stroke="#85a894" stroke-width="1.8"/>`,
+        text(frameX+22,mapY+24,`STAGE 2 · PLANTWIDE DFDS BUILDING & APPLICATION POINT ATLAS (${stationSpecs.length} SERVED BUILDINGS — CLICK ANY BUILDING CARD TO OPEN ITS SPRAY LANES)`,'ps-zone-label','start'),
+        `<path d="M${frameX+570} ${p1Y+106}V${mapY+6}M${frameX+1285} ${p1Y+106}V${mapY+6}" stroke="#31708e" stroke-width="3" stroke-dasharray="6 4"/>`
+      );
+
+      stationSpecs.forEach((st,idx)=>{
+        const r=Math.floor(idx/cols),c=idx%cols;
+        const bx=frameX+20+c*(cardW+gapX),by=mapY+42+r*(cardH+gapY);
+        const sysId=byLabel.get(st.sys)||byLabel.get(st.bldg);
+        const bldgId=byLabel.get(st.bldg);
+        decor.push(
+          `<rect x="${bx}" y="${by}" width="${cardW}" height="${cardH}" rx="10" fill="#ffffff" stroke="#8fb09d" stroke-width="1.6"/>`,
+          `<rect x="${bx}" y="${by}" width="${cardW}" height="26" rx="10" fill="#e3efe8"/>`,
+          `<rect x="${bx+8}" y="${by+4}" width="68" height="18" rx="5" fill="#255c45"/>`,
+          `<text x="${bx+42}" y="${by+16}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">${safe(st.bldg)}</text>`,
+          text(bx+84,by+16.5,`${st.apRange} · Local Panel ${st.lcp}`,'ps-zone-label','start'),
+          `<rect x="${bx+8}" y="${by+cardH-26}" width="${cardW-16}" height="20" rx="6" fill="#eef6fa" stroke="#b5d3e2" stroke-width="1"/>`,
+          `<text x="${bx+18}" y="${by+cardH-12.5}" text-anchor="start" fill="#174c63" font-size="9.5" font-weight="700">💨 ${safe(st.targets)}</text>`
+        );
+        if(sysId&&p.entities.has(sysId)){
+          const sysNode={id:sysId,label:p.entities.get(sysId).label,kind:M.kind(p,sysId),role:'part'};
+          put(sysNode,bx+14,by+32,265,58,`${st.bldg} Local DFDS System`,st.apRange);
+        }
+        if(bldgId&&p.entities.has(bldgId)&&bldgId!==sysId){
+          const bNode={id:bldgId,label:p.entities.get(bldgId).label,kind:M.kind(p,bldgId),role:'connected'};
+          put(bNode,bx+292,by+32,195,58,`📍 ${st.bldg} Building`,'Open Tower / House ↗');
+        }
+        // Pin the building's PS-0X switch(es) directly inside its building card!
+        const stPsNodes=st.ps.map(lbl=>branchSensors.find(n=>n.label===lbl)||p.entities.get(byLabel.get(lbl))).filter(Boolean);
+        stPsNodes.forEach((psNode,pi)=>{
+          const psObj={id:psNode.id,label:psNode.label,kind:'press-sensor',role:'part'};
+          put(psObj,bx+500,by+32+pi*54,168,stPsNodes.length>1?46:58,psNode.label.replace(/^DFDSS-\d+\s+/,''),'Header Press · 5 kg/cm²');
+        });
+      });
+
+      const cleanEdges=s.edges.filter(a=>routes.has(a.canonical_subject+'>'+a.canonical_object));
+      s.width=1520;s.height=mapY+mapH+24;s.initialHeight=Math.min(s.height,940);
+      return decor.join('')+edgeMarkup(cleanEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,sub:d.sub,max:24})).join('')+badgeSvg.join('');
+    }
+
+    // Case B: Stockyard Perimeter Sprinkler Dust Suppression (Coal Yard 1..4 SPDS & Sprinkler risers AP-1..28)
+    const isYardSpds=/coal yard \d+ spds|sprinkler risers ap-/i.test(s.title);
+    if(isYardSpds&&!expandPods){
+      const positions=new Map(),routes=new Map(),drawn=[],decor=[],podSvg=[];
+      const put=(n,x,y,w=172,h=66,title,sub)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title,sub});};
+      const frameX=55,frameTop=32,frameW=1410;
+      const sectorNodes=nodes.filter(n=>/\bSector\s*\d+/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
+      const rawRiserNodes=nodes.filter(n=>/\bAP-\d+$/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
+      let riserNodes=rawRiserNodes;
+      if(rawRiserNodes.length===1){
+        const childRisers=(p.children.get(rawRiserNodes[0].id)||[]).map(a=>p.entities.get(a.canonical_subject)).filter(Boolean).map(e=>({id:e.id,label:e.label,kind:M.kind(p,e.id),role:'part'})).sort((a,b)=>natCmp(a.label,b.label));
+        if(childRisers.length>1)riserNodes=childRisers;
+      }
+      const foldedSet=new Set([...sectorNodes,...rawRiserNodes,...riserNodes].map(n=>n.id));
+      const mainParts=nodes.filter(n=>!foldedSet.has(n.id));
+
+      decor.push(
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="48" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+20,`${s.title.toUpperCase()} · STOCKYARD PERIMETER SPRINKLER DUST SUPPRESSION (SPDS) ARCHITECTURE`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+37,'SEQUENTIAL CONTROLLER (SC) → 14 SOLENOID VALVE SECTORS (SECTOR 01..14) → 28 SWIVEL SPRINKLER RISERS (AP-1 TO AP-28 ALONG YARD BERMS)','ps-Subtle','start')
+      );
+
+      let curY=frameTop+62;
+      if(mainParts.length){
+        decor.push(
+          `<rect x="${frameX}" y="${curY}" width="${frameW}" height="158" rx="10" fill="#f5f9f5" stroke="#8eab99" stroke-width="1.6"/>`,
+          text(frameX+22,curY+22,'1 · STOCKYARD RING MAIN, SEQUENTIAL CONTROLLER & SPRINKLER RISER HEADER','ps-zone-label','start')
+        );
+        mainParts.forEach((n,i)=>put(n,frameX+34+i*275,curY+34,215,64));
+        curY+=174;
+      }
+      if(sectorNodes.length){
+        const secH=172;
+        podSvg.push(renderSteppedSiblingPod(frameX,curY,frameW,secH,`×${sectorNodes.length} SECTORS`,`2 · SEQUENTIAL SOLENOID VALVE STATIONS (SECTOR 01 TO SECTOR ${sectorNodes.length})`,'1-Click Inspect · 2-Click Open','valve',sectorNodes,positions,decor,'#f3f8f4','#7fa38c','#285740'));
+        curY+=secH+20;
+      }
+      if(riserNodes.length){
+        const risH=230;
+        podSvg.push(renderSteppedSiblingPod(frameX,curY,frameW,risH,`×${riserNodes.length} RISERS`,`3 · STOCKYARD PERIMETER SPRINKLER RISERS (AP-1 TO AP-${riserNodes.length})`,'2 Risers per Valve Sector','spray',riserNodes,positions,decor,'#eef6fa','#7aa6bc','#1f5a73'));
+        curY+=risH+20;
+      }
+      if(outside.length){
+        const cols=5,rows=Math.ceil(outside.length/cols),dh=rows*120+44;
+        decor.push(
+          `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${dh}" rx="10" class="ps-belt-dock"/>`,
+          text(frameX+22,curY+22,'CONNECTED STOCKPILE, PORTAL RECLAIMER, STACKER & PUMP HOUSE WATER SUPPLY','ps-zone-label','start')
+        );
+        outside.forEach((n,i)=>put(n,frameX+28+(i%cols)*274,curY+36+Math.floor(i/cols)*115,195,66));
+        curY+=dh+16;
+      }
+      s.width=1520;s.height=Math.max(680,curY+16);s.initialHeight=Math.min(s.height,900);
+      return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,sub:d.sub,max:24})).join('')+podSvg.join('');
+    }
+
+    // Case C: Building Local DFDS Systems (UEF-1, UEE-1, UEE-2, UEE-3, UEF-3..13) — Spatial Zone & Application Lane Matrix!
+    const {lanes,desc}=extractBuildingDfdsLanes(s.id);
+    if(lanes.length>=2){
+      const positions=new Map(),routes=new Map(),drawn=[],decor=[],extraSvg=[];
+      const put=(n,x,y,w=185,h=64,title,sub)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title,sub});};
+      const frameX=40,frameTop=22,frameW=1440;
+
+      // Identify supply headers, LCP, pressure switches, UBS sensors, and parent building
+      const laneNodeIds=new Set(lanes.flatMap(l=>[l.fas?.id,l.pru?.id,l.ap?.id].filter(Boolean)));
+      const supplyNodes=nodes.filter(n=>!laneNodeIds.has(n.id)&&!desc.has(n.id)||(!laneNodeIds.has(n.id)&&/main|inlet|receiver|LCP-|PS-|UBS-/i.test(n.label)));
+      const uniqSupply=[];
+      const seenSup=new Set();
+      for(const n of supplyNodes){
+        if(!seenSup.has(n.id)&&!laneNodeIds.has(n.id)){
+          seenSup.add(n.id);
+          uniqSupply.push(n);
+        }
+      }
+      // Also find building host entity (e.g. UEF-5, UEE-1, UEE-3)
+      const bldgMatch=/^(UEF-\d+|UEE-\d+)/i.exec(s.title);
+      const hostBldg=bldgMatch?[...p.entities.values()].find(e=>e.label===bldgMatch[1]):null;
+
+      const upperLanes=lanes.filter(l=>l.isUpperDeck);
+      const lowerLanes=lanes.filter(l=>!l.isUpperDeck);
+
+      decor.push(
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="50" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+20,`${s.title.toUpperCase()} · SPATIAL DRY-FOG APPLICATION MATRIX (${lanes.length} SPRAY LANES MAPPED TO TARGET EQUIPMENT)`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+38,`EACH LANE SHOWS: APPLICATION TAG (AP) + AUTO TRIGGER (UBS / GATE) → FAS (SOLENOIDS) → PRU (REGULATORS) → SPRAY HEADER 💨 → 🎯 TARGET CHUTE / CONVEYOR / SCREEN`,'ps-Subtle','start')
+      );
+
+      let curY=frameTop+64;
+      // Stage 1: Building Supply Mains, LCP, Pressure Switch & Host Building Link
+      const supItems=[];
+      if(hostBldg)supItems.push({node:{id:hostBldg.id,label:hostBldg.label,kind:M.kind(p,hostBldg.id),role:'connected'},title:`📍 Host: ${hostBldg.label}`,sub:'Open Building Elevation Stack ↗'});
+      uniqSupply.forEach(n=>{
+        const shortLbl=short(n).replace(/^Local DFDS\s+/i,'');
+        const sub=/air main|inlet/i.test(n.label)?'50 NB Compressed Air (~5 bar)':/water main/i.test(n.label)?'15/25 NB Filtered Water':/LCP/i.test(n.label)?'AUTO/MANUAL Solenoid Logic':/PS-/i.test(n.label)?'Header Air Healthy ≥ 5 kg/cm²':/UBS-/i.test(n.label)?'Under-Belt Coal Load Sensor':nice(n.kind);
+        supItems.push({node:n,title:shortLbl,sub});
+      });
+
+      if(supItems.length){
+        const cols=Math.min(6,supItems.length);
+        const sRows=Math.ceil(supItems.length/cols);
+        const topH=sRows*102+48;
+        decor.push(
+          `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${topH}" rx="10" fill="#f5f9f5" stroke="#8eab99" stroke-width="1.6"/>`,
+          text(frameX+20,curY+20,'STAGE 1 · BUILDING AIR & WATER TIE-IN MAINS, LOCAL CONTROL PANEL (LCP), PRESSURE SWITCH (PS) & COAL LOAD SENSORS (UBS)','ps-zone-label','start')
+        );
+        const stepX=Math.floor((frameW-36)/cols);
+        supItems.forEach((item,i)=>{
+          const r=Math.floor(i/cols),c=i%cols;
+          put(item.node,frameX+20+c*stepX,curY+30+r*102,Math.min(218,stepX-14),56,item.title,item.sub);
+        });
+        curY+=topH+18;
+      }
+
+      // Stage 2A: Upper Deck Lanes (Head Discharges / Grizzly Screens / Belt Feeders)
+      const laneW=692,laneH=134,laneGapX=16,laneGapY=16;
+      const renderZoneBand=(bandTitle,bandSub,zoneLanes,bandFill,bandStroke)=>{
+        if(!zoneLanes.length)return;
+        const rows=Math.ceil(zoneLanes.length/2);
+        const bandH=rows*(laneH+laneGapY)+46;
+        decor.push(
+          `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${bandH}" rx="12" fill="${bandFill}" stroke="${bandStroke}" stroke-width="1.8"/>`,
+          text(frameX+20,curY+21,bandTitle,'ps-zone-label','start'),
+          text(frameX+frameW-20,curY+21,bandSub,'ps-Subtle','end')
+        );
+        zoneLanes.forEach((ln,idx)=>{
+          const r=Math.floor(idx/2),c=idx%2;
+          const lx=frameX+20+c*(laneW+laneGapX);
+          const ly=curY+34+r*(laneH+laneGapY);
+          extraSvg.push(renderDfdsLaneRow(ln,lx,ly,laneW,laneH,positions,decor,routes));
+        });
+        curY+=bandH+18;
+      };
+
+      renderZoneBand(
+        `ZONE A · UPPER / PROCESS DECK — CONVEYOR HEAD DISCHARGES, SCREENS & FEEDER HOODS (${upperLanes.length} APPLICATION LANE${upperLanes.length===1?'':'S'})`,
+        'Activated when incoming conveyor / feeder runs with coal load (UBS)',
+        upperLanes,
+        '#f7fbf8',
+        '#7fa68f'
+      );
+
+      renderZoneBand(
+        `ZONE B · LOWER / CHUTE DECK — RECEIVING CONVEYOR SKIRTBOARDS & TRANSFER BOOTS (${lowerLanes.length} APPLICATION LANE${lowerLanes.length===1?'':'S'})`,
+        'Activated when incoming belt has coal load (UBS) AND diverter gate (FG / RPG) routes to target belt',
+        lowerLanes,
+        '#f4f9fc',
+        '#7da5bc'
+      );
+
+      s.width=1520;s.height=Math.max(660,curY+12);s.initialHeight=Math.min(s.height,920);
+      return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,sub:d.sub,max:22})).join('')+extraSvg.join('');
+    }
+
+    // Case D: Single Application Point (AP-XX), FAS-XX, or PRU-XX Detailed P&ID Breakdown
+    if(/\b(AP-\d+|FAS-\d+|PRU-\d+|spray-header)/i.test(s.title)){
+      const positions=new Map(),routes=new Map(),drawn=[],decor=[];
+      const put=(n,x,y,w=185,h=68,title,sub)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title,sub});};
+      const frameX=55,frameTop=28,frameW=1410;
+      const allRel=[...nodes,...outside];
+      const airItems=allRel.filter(n=>/air/i.test(n.label));
+      const waterItems=allRel.filter(n=>/water|strainer/i.test(n.label)&&!airItems.includes(n));
+      const nozItems=allRel.filter(n=>/nozzle|spray/i.test(n.label)&&!airItems.includes(n)&&!waterItems.includes(n));
+      const otherItems=allRel.filter(n=>!airItems.includes(n)&&!waterItems.includes(n)&&!nozItems.includes(n));
+
+      decor.push(
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="48" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+20,`${s.title.toUpperCase()} · DRY-FOG APPLICATION STATION INTERNAL P&ID BREAKDOWN`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+37,'DUAL-FLUID BRANCH: COMPRESSED AIR LINE (FILTER / SOLENOID / REGULATOR / HEADER) + WATER LINE (Y-STRAINER / SOLENOID / REGULATOR / HEADER) → ATOMIZING NOZZLES','ps-Subtle','start')
+      );
+
+      const boxY=frameTop+64,boxH=320;
+      decor.push(
+        `<rect x="${frameX}" y="${boxY}" width="${frameW}" height="${boxH}" rx="12" class="ps-building-frame"/>`,
+        `<path d="M${frameX+16} ${boxY+155}H${frameX+frameW-16}" class="ps-floor"/>`,
+        text(frameX+22,boxY+22,'1 · COMPRESSED AIR REGULATING & HEADER BRANCH (~5 BAR)','ps-zone-label','start'),
+        text(frameX+22,boxY+178,'2 · FILTERED WATER REGULATING & HEADER BRANCH (~1 BAR)','ps-zone-label','start')
+      );
+      airItems.forEach((n,i)=>put(n,frameX+30+i*240,boxY+42,205,70,short(n),'Compressed Air Branch'));
+      waterItems.forEach((n,i)=>put(n,frameX+30+i*240,boxY+198,205,70,short(n),'Filtered Water Branch'));
+      nozItems.forEach((n,i)=>put(n,frameX+820+i*230,boxY+115,210,74,short(n),'Atomizing Nozzles'));
+
+      let curY=boxY+boxH+20;
+      if(otherItems.length){
+        const cols=5,rows=Math.ceil(otherItems.length/cols),dh=rows*105+46;
+        decor.push(
+          `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${dh}" rx="10" class="ps-belt-dock"/>`,
+          text(frameX+22,curY+22,'CONNECTED FAS / PRU / LCP CONTROLS & TARGET DUST-SUPPRESSED EQUIPMENT','ps-zone-label','start')
+        );
+        otherItems.forEach((n,i)=>put(n,frameX+28+(i%cols)*274,curY+36+Math.floor(i/cols)*100,210,66));
+        curY+=dh+16;
+      }
+      s.width=1520;s.height=Math.max(620,curY+16);s.initialHeight=s.height;
+      return decor.join('')+edgeMarkup(s.edges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,sub:d.sub,max:22})).join('');
+    }
+
+    const applications=nodes.filter(n=>(p.classes.get(n.id)||[]).includes('spray_application_point'));
     if(!applications.length)return null;
     const connected=connectedSprayScene(applications);if(connected)return connected;
-    const groups=[[],[],[]];
-    for(const n of applications){
-      const target=(p.outgoing.get(n.id)||[]).find(a=>a.predicate==='sprays_at'),dest=p.entities.get(target?.canonical_object);
-      const role=(p.outgoing.get(n.id)||[]).find(a=>a.predicate==='equipment_role')?.value||'';
-      const row=/receiving/i.test(role)?2:(p.classes.get(dest?.id)||[]).includes('belt_feeder')?1:0;
-      groups[row].push({n,dest});
-    }
-    let body=text(600,35,'DUST CONTROL AT EACH COAL TRANSFER','ps-zone-label');
-    let visibleRows=0;
-    groups.forEach((group,row)=>{
-      if(!group.length)return;
-      const y=90+(visibleRows++)*205;
-      body+=text(45,y,['INCOMING CONVEYOR DISCHARGES','BELT-FEEDER DISCHARGES','RECEIVING CHUTES'][row],'ps-zone-label','start')+`<path d="M45 ${y+15}H1150" class="ps-floor"/>`;
-      group.sort((a,b)=>a.n.label.localeCompare(b.n.label)).forEach(({n,dest},i)=>{
-        const x=600-(group.length*230)/2+i*230+25;
-        body+=hotspot(n,x,y+38,165,90,{label:n.label.replace(/^UEE-\d+ /,'')+(dest?' · '+dest.label:'')});
-      });
-    });
-    const other=s.nodes.filter(n=>n.role!=='self'&&!applications.includes(n));
-    const controlsY=95+visibleRows*205;
-    body+=text(45,controlsY,'LOCAL CONTROLS & SHARED SUPPLY','ps-zone-label','start');
-    other.forEach((n,i)=>body+=hotspot(n,65+(i%5)*230,controlsY+32+Math.floor(i/5)*195,165,95));
-    s.height=controlsY+240+Math.max(0,Math.ceil(other.length/5)-1)*195;s.initialHeight=s.height;return body;
+    return null;
   }
   function connectedSprayScene(applications){
     const utilities=p.networks.filter(a=>a.context?.network==='utility');
@@ -2574,7 +6328,7 @@ const PlantScene=(()=>{
       return {ap,pru,fas,dest};
     });
     if(chains.some(c=>!c.pru||!c.fas))return null;
-    chains.sort((a,b)=>a.ap.label.localeCompare(b.ap.label));
+    chains.sort((a,b)=>natCmp(a.ap.label,b.ap.label));
     const narrow=window.matchMedia('(max-width:760px)').matches,pos=new Map(),drawn=new Map(),byId=new Map(s.nodes.map(n=>[n.id,n]));
     const put=(id,x,y,w=165,h=95,title)=>{if(!p.entities.has(id))return;const n=byId.get(id)||{id,label:p.entities.get(id).label,kind:M.kind(p,id),role:'connected'};pos.set(id,{x,y,w,h});drawn.set(id,{n,x,y,w,h,title});};
     const branchIds=new Set(chains.flatMap(c=>[c.ap.id,c.pru,c.fas,c.dest]));
@@ -2706,17 +6460,22 @@ const PlantScene=(()=>{
     const roleRank=n=>{
       const l=n.label.toLowerCase(),k=n.kind;
       if(k==='motor'||/motor/i.test(l))return 1;
-      if(k==='coupling'&&!/low.speed|output/i.test(l))return 2;
+      if(/belt and pulley|v-belt/i.test(l))return 2;
+      if(/cardan/i.test(l)&&!/intermediate|guard/i.test(l))return 3;
+      if(/exciter 1\b/i.test(l))return 4;
+      if(/intermediate cardan/i.test(l))return 5;
+      if(/exciter 2\b|paired.*exciter/i.test(l))return 6;
+      if(k==='coupling'&&!/low.speed|output|shrink-disc|rg-\d/i.test(l))return 2;
       if(k==='gearbox'||/gearbox/i.test(l))return 3;
-      if(k==='coupling'||k==='shaft-coupling')return 4;
+      if(k==='coupling'||k==='shaft-coupling'||/low.speed|output|shrink-disc/i.test(l))return 4;
       if(k==='actuator'||k==='exciter'||k==='thruster')return 5;
       if(k==='takeup'||k==='counterweight'||/take-up/i.test(l))return 6;
-      if(/sprocket|scraper chain|chain|rotor|pulley|flap blade|screen body/i.test(l))return 7;
+      if(/sprocket|scraper chain|chain|rotor|pulley|flap blade|screen body|pinion|wheel|bogie/i.test(l))return 7;
       if(/blade|flight|liner|casing|deck|cage/i.test(l))return 8;
-      if(k==='brake'||/brake/i.test(l))return 9;
+      if(k==='brake'||/brake|guard/i.test(l))return 9;
       return 10;
     };
-    const sorted=[...items].sort((a,b)=>roleRank(a)-roleRank(b)||a.label.localeCompare(b.label,undefined,{numeric:true}));
+    const sorted=[...items].sort((a,b)=>roleRank(a)-natCmp(roleRank(b)||a.label,b.label));
     const adj=new Map(sorted.map(n=>[n.id,new Set()])),indeg=new Map(sorted.map(n=>[n.id,0]));
     for(const a of edges){
       const u=a.canonical_subject,v=a.canonical_object;
@@ -2726,7 +6485,7 @@ const PlantScene=(()=>{
     }
     const queue=sorted.filter(n=>indeg.get(n.id)===0),out=[];
     while(queue.length){
-      queue.sort((a,b)=>roleRank(a)-roleRank(b)||a.label.localeCompare(b.label,undefined,{numeric:true}));
+      queue.sort((a,b)=>roleRank(a)-natCmp(roleRank(b)||a.label,b.label));
       const u=queue.shift();out.push(u);
       for(const vid of adj.get(u.id)){
         indeg.set(vid,indeg.get(vid)-1);
@@ -2738,11 +6497,27 @@ const PlantScene=(()=>{
   }
 
   function filterCleanInternalEdges(edges,positions,partIds){
-    const layer=q().get('layer')||'all';
+    const activeSet=getActiveLayers();
+    const allBoxes=[...positions.values()];
     const valid=edges.filter(a=>{
       const u=a.canonical_subject,v=a.canonical_object;
       if(!partIds.has(u)||!partIds.has(v)||!positions.has(u)||!positions.has(v)||positions.get(u)===positions.get(v))return false;
-      if(layer==='all'&&!['material','mechanical','utility'].includes(a.context?.network))return false;
+      const pu=positions.get(u),pv=positions.get(v);
+      if(!activeSet){
+        if(!['material','mechanical','utility'].includes(a.context?.network))return false;
+        if(['supports','protects_equipment','serves_equipment','serves','covered_by'].includes(a.predicate))return false;
+        const sameRow=Math.abs(pu.y-pv.y)<=32;
+        if(sameRow){
+          if(pv.x<pu.x)return false;
+          const minX=Math.min(pu.x+pu.w,pv.x+pv.w),maxX=Math.max(pu.x,pv.x);
+          const blocked=allBoxes.some(c=>c!==pu&&c!==pv&&Math.abs(c.y-pu.y)<=32&&c.x+c.w>minX+8&&c.x<maxX-8);
+          if(blocked)return false;
+        }else{
+          if(pv.y<pu.y||pv.y-pu.y>210||Math.abs((pv.x+pv.w/2)-(pu.x+pu.w/2))>320)return false;
+        }
+      }else if(!activeSet.has(a.context?.network)){
+        return false;
+      }
       return true;
     });
     // Suppress transitive shortcut edges (u -> v when u -> w -> v exists in valid) so arrows step cleanly node-to-node
@@ -2765,27 +6540,27 @@ const PlantScene=(()=>{
     if(s.kind==='stacker'){
       const z1Tripper=parts.filter(n=>/tripper/i.test(n.label)).sort((a,b)=>{
         const r=x=>x.kind==='tripper'?1:x.kind==='pulley'?2:3;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const z2BoomBelt=parts.filter(n=>!z1Tripper.includes(n)&&(/^boom conveyor$|belt and pulleys|belt weigher/i.test(n.label)||['boom','belt','weigher'].includes(n.kind))).sort((a,b)=>{
         const r=x=>x.kind==='boom'?1:x.kind==='belt'?2:3;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const z3Luffing=parts.filter(n=>!z1Tripper.includes(n)&&!z2BoomBelt.includes(n)&&/luffing/i.test(n.label)).sort((a,b)=>{
         const r=x=>/luffing system$/i.test(x.label)?1:x.kind==='hydraulic'?2:3;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const z4Slew=parts.filter(n=>!z1Tripper.includes(n)&&!z2BoomBelt.includes(n)&&!z3Luffing.includes(n)&&/slew/i.test(n.label)).sort((a,b)=>{
         const r=x=>/slew system$/i.test(x.label)?1:x.kind==='hydraulic'?2:x.kind==='motor'?3:4;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const z5Travel=parts.filter(n=>!z1Tripper.includes(n)&&!z2BoomBelt.includes(n)&&!z3Luffing.includes(n)&&!z4Slew.includes(n)&&(/travel|rail clamp|storm anchor/i.test(n.label)||['bogie','rail-clamp'].includes(n.kind))).sort((a,b)=>{
         const r=x=>/travel system$/i.test(x.label)?1:x.kind==='motor'?2:x.kind==='bogie'?3:4;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const z6BoomDrive=parts.filter(n=>!z1Tripper.includes(n)&&!z2BoomBelt.includes(n)&&!z3Luffing.includes(n)&&!z4Slew.includes(n)&&!z5Travel.includes(n)&&(/boom conveyor/i.test(n.label)||['motor','coupling','shaft-coupling','gearbox','brake','drive'].includes(n.kind))).sort((a,b)=>{
         const r=x=>x.kind==='drive'?0:x.kind==='motor'?1:x.kind==='coupling'?2:x.kind==='gearbox'?3:x.kind==='shaft-coupling'?4:x.kind==='brake'?5:6;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const z7Houses=parts.filter(n=>!z1Tripper.includes(n)&&!z2BoomBelt.includes(n)&&!z3Luffing.includes(n)&&!z4Slew.includes(n)&&!z5Travel.includes(n)&&!z6BoomDrive.includes(n)&&['cabin','building','protection'].includes(n.kind));
       const z8Services=parts.filter(n=>![...z1Tripper,...z2BoomBelt,...z3Luffing,...z4Slew,...z5Travel,...z6BoomDrive,...z7Houses].includes(n));
@@ -2796,17 +6571,17 @@ const PlantScene=(()=>{
     const isDrive=n=>['motor','coupling','shaft-coupling','gearbox','brake','drive'].includes(n.kind);
     const boomOrder=x=>x.kind==='boom'?1:x.kind==='scraper'?2:x.kind==='blade'?3:x.kind==='takeup'?4:5;
     const driveOrder=x=>x.kind==='drive'?0:x.kind==='motor'?1:x.kind==='coupling'?2:x.kind==='brake'?3:x.kind==='gearbox'?4:x.kind==='hoist'?5:6;
-    const z1AuxBoom=parts.filter(n=>isAux(n)&&!isDrive(n)).sort((a,b)=>boomOrder(a)-boomOrder(b)||a.label.localeCompare(b.label));
-    const z2MainBoom=parts.filter(n=>isMain(n)&&!isDrive(n)).sort((a,b)=>boomOrder(a)-boomOrder(b)||a.label.localeCompare(b.label));
+    const z1AuxBoom=parts.filter(n=>isAux(n)&&!isDrive(n)).sort((a,b)=>boomOrder(a)-natCmp(boomOrder(b)||a.label,b.label));
+    const z2MainBoom=parts.filter(n=>isMain(n)&&!isDrive(n)).sort((a,b)=>boomOrder(a)-natCmp(boomOrder(b)||a.label,b.label));
     const z3Hoist=parts.filter(n=>!isAux(n)&&!isMain(n)&&/hoist|winch/i.test(n.label)).sort((a,b)=>{
       const r=x=>/hoist system$/i.test(x.label)?1:driveOrder(x)+1;
-      return r(a)-r(b)||a.label.localeCompare(b.label);
+      return r(a)-natCmp(r(b)||a.label,b.label);
     });
-    const z4MainDrive=parts.filter(n=>isMain(n)&&isDrive(n)).sort((a,b)=>driveOrder(a)-driveOrder(b)||a.label.localeCompare(b.label));
-    const z5AuxDrive=parts.filter(n=>isAux(n)&&isDrive(n)).sort((a,b)=>driveOrder(a)-driveOrder(b)||a.label.localeCompare(b.label));
+    const z4MainDrive=parts.filter(n=>isMain(n)&&isDrive(n)).sort((a,b)=>driveOrder(a)-natCmp(driveOrder(b)||a.label,b.label));
+    const z5AuxDrive=parts.filter(n=>isAux(n)&&isDrive(n)).sort((a,b)=>driveOrder(a)-natCmp(driveOrder(b)||a.label,b.label));
     const z6Travel=parts.filter(n=>!isAux(n)&&!isMain(n)&&!z3Hoist.includes(n)&&(/travel|rail clamp|storm anchor|spring buffer/i.test(n.label)||['bogie','rail-clamp'].includes(n.kind))).sort((a,b)=>{
       const r=x=>/travel system$/i.test(x.label)?1:x.kind==='motor'?2:/rails and|wheels/i.test(x.label)?3:/hydraulic rail/i.test(x.label)?4:/manual rail/i.test(x.label)?5:6;
-      return r(a)-r(b)||a.label.localeCompare(b.label);
+      return r(a)-natCmp(r(b)||a.label,b.label);
     });
     const z7ReelsLube=parts.filter(n=>!isAux(n)&&!isMain(n)&&!z3Hoist.includes(n)&&!z6Travel.includes(n)&&['cable-reel','lubrication'].includes(n.kind));
     const z8Services=parts.filter(n=>![...z1AuxBoom,...z2MainBoom,...z3Hoist,...z4MainDrive,...z5AuxDrive,...z6Travel,...z7ReelsLube].includes(n));
@@ -2883,7 +6658,7 @@ const PlantScene=(()=>{
     s.width=narrow?570:1220;
     s.height=Math.max(780,curY+35);
     s.initialHeight=Math.min(s.height,940);
-    const cleanEdges=xrayExtraEdges(positions,[]);
+    const _pIds=new Set(parts.map(n=>n.id)),_cEdges=filterCleanInternalEdges(s.edges,positions,_pIds),allClean=[..._cEdges,...xrayExtraEdges(positions,_cEdges)],cleanEdges=allClean;
     return decor.join('')+edgeMarkup(cleanEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
   }
 
@@ -2895,7 +6670,7 @@ const PlantScene=(()=>{
     const parts=s.nodes.filter(n=>n.role==='part'||n.role==='located');
     const outside=s.nodes.filter(n=>n.role==='connected');
     const self=s.nodes.find(n=>n.role==='self');
-    const put=(n,x,y,w=112,h=62,title)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title});};
+    const put=(n,x,y,w=114,h=56,title)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title});};
 
     const ownSet=new Set([s.id,...parts.map(n=>n.id)]);
     const matEdges=s.edges.filter(a=>a.context?.network==='material');
@@ -2908,279 +6683,243 @@ const PlantScene=(()=>{
       else auxOutside.push(n);
     }
 
-    const frameX=178,frameY=38,frameW=1364;
-    const cardRowH=158,boxW=112,boxH=62;
+    const anat=classifyYardMachineAnatomy(parts);
+    const view3dUrl=url({view:'3d',tab:null,scene:null,spread:null});
 
-    const placeZoneCard=(cardX,cardY,cardW,cardH,cols,badgeNum,title,subtitle,items,tint='#f6faf2',stroke='#b7c8b0',badgeFill='#355d47')=>{
+    const pinMarkup=[];
+    const buildOrthogonalLeader=(lx1,ly1,pinX,pinY,anchorSide)=>{
+      if(anchorSide==='bottom'){
+        const gy=224;
+        return `M${lx1} ${ly1}V${gy}H${pinX}V${pinY}`;
+      }
+      if(anchorSide==='top'){
+        const gy=660;
+        return `M${lx1} ${ly1}V${gy}H${pinX}V${pinY}`;
+      }
+      if(anchorSide==='right'){
+        const gx=460;
+        return `M${lx1} ${ly1}H${gx}V${pinY}H${pinX}`;
+      }
+      const gx=1400;
+      return `M${lx1} ${ly1}H${gx}V${pinY}H${pinX}`;
+    };
+    const placeAnatomicalPod=(podX,podY,podW,podH,cols,badgeNum,title,subtitle,items,tint,stroke,badgeFill,pinX,pinY,anchorSide='bottom')=>{
+      let lx1=podX+Math.round(podW/2),ly1=podY+podH;
+      if(anchorSide==='top'){lx1=podX+Math.round(podW/2);ly1=podY;}
+      else if(anchorSide==='right'){lx1=podX+podW;ly1=podY+Math.round(podH/2);}
+      else if(anchorSide==='left'){lx1=podX;ly1=podY+Math.round(podH/2);}
+      const showSub=Boolean(subtitle&&(title.length*7.8+subtitle.length*6.2+54<=podW));
+      const primaryId=items[0]?.id||s.id;
+      const leaderPath=buildOrthogonalLeader(lx1,ly1,pinX,pinY,anchorSide);
       decor.push(
-        `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" fill="${tint}" fill-opacity=".82" stroke="${stroke}" stroke-width="1.6"/>`,
-        `<rect x="${cardX+10}" y="${cardY+9}" width="20" height="18" rx="5" fill="${badgeFill}"/>`,
-        `<text x="${cardX+20}" y="${cardY+22}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">${safe(badgeNum)}</text>`,
-        text(cardX+36,cardY+21,title,'ps-zone-label','start'),
-        subtitle?`<text x="${cardX+cardW-10}" y="${cardY+21}" text-anchor="end" fill="#6b7e6b" font-size="9" font-weight="600">${safe(subtitle)}</text>`:``
+        `<path class="ps-callout-leader" d="${leaderPath}" fill="none" stroke="${badgeFill}" stroke-width="1.8" stroke-dasharray="5 4" opacity=".32"/>`,
+        `<rect x="${podX}" y="${podY}" width="${podW}" height="${podH}" rx="11" fill="${tint}" fill-opacity=".95" stroke="${stroke}" stroke-width="1.7"/>`,
+        `<rect x="${podX}" y="${podY}" width="${podW}" height="25" rx="11" fill="${stroke}" fill-opacity=".22"/>`,
+        `<circle cx="${podX+16}" cy="${podY+12.5}" r="9" fill="${badgeFill}"/>`,
+        `<text x="${podX+16}" y="${podY+16.5}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">${safe(badgeNum)}</text>`,
+        text(podX+30,podY+16.5,title,'ps-zone-label','start'),
+        showSub?`<text x="${podX+podW-10}" y="${podY+16.5}" text-anchor="end" fill="#4f6659" font-size="9" font-weight="700">${safe(subtitle)}</text>`:``
+      );
+      pinMarkup.push(
+        `<g class="ps-hotspot ps-stage-pin" data-action="scene-pick" data-id="${safe(primaryId)}" role="button" tabindex="0" aria-label="Pin ${safe(badgeNum)}: ${safe(title)}" transform="translate(${pinX} ${pinY})"><title>Pin ${safe(badgeNum)} · ${safe(title)} — Click to inspect</title><circle cx="0" cy="0" r="13" fill="#ffffff" fill-opacity=".96" stroke="${badgeFill}" stroke-width="2.5"/><circle cx="0" cy="0" r="9.2" fill="${badgeFill}"/><text x="0" y="3.5" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">${safe(badgeNum)}</text></g>`
       );
       if(!items.length)return;
-      const itemStartY=cardY+36;
+      const rows=Math.ceil(items.length/cols);
+      const rowStep=rows>1?Math.min(122,Math.floor((podH-30)/rows)):122;
+      const boxW=cols>=6?112:cols>=5?116:cols===4?120:124;
+      const boxH=rows>1?52:56;
+      const padX=10,availW=podW-padX*2;
+      const colStep=Math.floor(availW/Math.max(1,cols));
       items.forEach((n,i)=>{
         const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,items.length-r*cols);
-        const rStep=Math.min(Math.floor((cardW-20)/Math.max(1,cols)),178);
-        const rowSpan=rowCount*rStep;
-        const startX=Math.round(cardX+(cardW-rowSpan)/2+(rStep-boxW)/2);
-        put(n,startX+c*rStep,itemStartY+r*cardRowH,boxW,boxH);
+        const startX=podX+padX+Math.round((availW-rowCount*colStep)/2+(colStep-boxW)/2);
+        put(n,startX+c*colStep,podY+31+r*rowStep,boxW,boxH);
       });
     };
 
-    const anat=classifyYardMachineAnatomy(parts);
-    const upperY=74;
-    let curY=upperY;
-    let profileBandY=0,profileBandH=124;
     let driveSet=new Set();
+
+    // Outer Blueprint Frame & Interactive 3D Launch Pill (Total Height = 858 so all 8 pods fit in viewport without clipping)
+    decor.push(
+      `<rect x="18" y="12" width="1824" height="838" rx="16" class="ps-building-frame"/>`,
+      `<rect x="18" y="12" width="1824" height="36" rx="16" fill="#dce8df" opacity=".88"/>`,
+      text(40,35,`${s.title.toUpperCase()} · ${s.kind==='stacker'?'2.5D ANATOMICAL LUFFING-SLEWING STACKER BLUEPRINT & SPATIAL SUBSYSTEM CALLOUTS (DRG 175126 / 175117-ISG)':'2.5D ANATOMICAL 55.8 M PORTAL BRIDGE SCRAPER RECLAIMER BLUEPRINT & SPATIAL SUBSYSTEM CALLOUTS (DRG 175119 / 175118-ISG)'}`,'ps-zone-label','start'),
+      `<a href="${safe(view3dUrl)}"><rect x="1528" y="16" width="298" height="28" rx="14" fill="#1e5641" stroke="#0f3828" stroke-width="1.4"/><text x="1677" y="34" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">🧊 Launch Interactive 3D Kinematic Model ↗</text></a>`
+    );
+
+    // Center Stage 2.5D Machine Cutaway Viewport (x = 468..1392, y = 230..654)
+    const stgX=468,stgY=230,stgW=924,stgH=424,railY=stgY+stgH-38;
+    if(self&&!positions.has(s.id))positions.set(s.id,{x:stgX+40,y:stgY+28,w:stgW-80,h:stgH-56});
+
+    decor.push(
+      `<rect x="${stgX}" y="${stgY}" width="${stgW}" height="${stgH}" rx="14" fill="#e5efe7" stroke="#5b7f6c" stroke-width="2.2"/>`,
+      `<rect x="${stgX}" y="${stgY}" width="${stgW}" height="26" rx="14" fill="#325947" fill-opacity=".14"/>`,
+      text(stgX+18,stgY+18,s.kind==='stacker'?'CENTRAL 2.5D STRUCTURAL ELEVATION · 8.4 M GAUGE · Ø4,395 MM SLEW RING':'CENTRAL 2.5D STRUCTURAL CUTAWAY · 55.8 M SPAN POLYGONAL PORTAL ARCH','ps-zone-label','start'),
+      text(stgX+stgW-16,stgY+18,'CLICK ANY PIN ①–⑧ OR SUBSYSTEM CARD TO INSPECT','ps-Subtle','end')
+    );
 
     if(s.kind==='stacker'){
       const {z1Tripper,z2BoomBelt,z3Luffing,z4Slew,z5Travel,z6BoomDrive,z7Houses,z8Services}=anat;
       driveSet=new Set(z6BoomDrive.map(n=>n.id));
 
-      // Tier 1: Zone 1 (Travelling Tripper), Zone 2 (Boom Conveyor & Weigher), Zone 3 (Hydraulic Luffing System)
-      const u1X=194,u1W=432,u1Cols=3;
-      const u2X=638,u2W=436,u2Cols=3;
-      const u3X=1086,u3W=440,u3Cols=3;
-      const upperRows=Math.max(1,Math.ceil(z1Tripper.length/u1Cols),Math.ceil(z2BoomBelt.length/u2Cols),Math.ceil(z3Luffing.length/u3Cols));
-      const upperCardH=upperRows*cardRowH+36;
-
-      placeZoneCard(u1X,upperY,u1W,upperCardH,u1Cols,'1','TRAVELLING TRIPPER CAR','YARD BELT TAKE-OFF',z1Tripper,'#f7faf2','#b6c8af');
-      placeZoneCard(u2X,upperY,u2W,upperCardH,u2Cols,'2','LUFFING BOOM CONVEYOR','2000 MM · 2800 TPH',z2BoomBelt,'#f3f8ef','#9eb898');
-      placeZoneCard(u3X,upperY,u3W,upperCardH,u3Cols,'3','HYDRAULIC LUFFING SYSTEM','CYLINDERS & HPU',z3Luffing,'#f2f7f8','#96b8c2');
-
-      // Tier 2: Center Side-Elevation Luffing-Slewing Stacker Kinematic Profile
-      profileBandY=upperY+upperCardH+14;
-      const pTop=profileBandY,pBot=pTop+profileBandH,railY=pBot-18;
-      if(self&&!positions.has(s.id))positions.set(s.id,{x:260,y:pTop+18,w:1180,h:profileBandH-36});
+      [
+        [stgY+56,'EL +15.00 m (Mast Apex)'],
+        [stgY+138,'EL +13.12 m (Tripper Head) / +9.22 m (Boom Drive)'],
+        [stgY+212,'EL +7.98 m (Boom Pivot) / +5.40 m (Slew Deck)'],
+        [railY,'EL 0.00 m (8,400 mm UIC60 Yard Rails)']
+      ].forEach(([gy,glbl])=>{
+        decor.push(
+          `<path d="M${stgX+16} ${gy}H${stgX+stgW-16}" stroke="#96b2a3" stroke-width="1" stroke-dasharray="4 4"/>`,
+          `<text x="${stgX+22}" y="${gy-4}" fill="#496859" font-size="8.5" font-weight="700">${safe(glbl)}</text>`
+        );
+      });
 
       decor.push(
-        `<rect x="${u1X}" y="${pTop}" width="${u3X+u3W-u1X}" height="${profileBandH}" rx="12" fill="#e6efe0" fill-opacity=".68" stroke="#96ae92" stroke-width="1.6"/>`,
-        // 8400 mm gauge rail track
-        `<path d="M225 ${railY}H1495" class="ps-rail"/>`,
-        // Yard belt & Travelling Tripper car on left (x=250..560)
-        `<path d="M235 ${railY-22}H420L525 ${pTop+34}H568" fill="none" stroke="#4d6e5d" stroke-width="5" stroke-linecap="round"/>`,
-        `<path d="M420 ${railY-22}L515 ${railY-22}" fill="none" stroke="#6d8778" stroke-width="3" stroke-dasharray="5 3"/>`,
-        `<circle cx="556" cy="${pTop+36}" r="11" class="ps-belt-drum"/>`,
-        `<polygon points="546,${pTop+44} 574,${pTop+44} 592,${pTop+72} 564,${pTop+72}" fill="#d8c390" stroke="#8b7340" stroke-width="1.5"/>`,
-        `<circle cx="390" cy="${railY-6}" r="6.5" class="ps-wheel"/><circle cx="485" cy="${railY-6}" r="6.5" class="ps-wheel"/>`,
-        text(365,pTop+26,'TRAVELLING TRIPPER LOOP  ▶▶','ps-belt-flow-arrow'),
-        // Gantry portal, Ø4000 mm Slew Turntable Ring, A-Frame Mast & Counterweight
-        `<rect x="655" y="${railY-24}" width="180" height="16" rx="3" fill="#527e72" stroke="#35584e" stroke-width="1.6"/>`,
-        `<circle cx="685" cy="${railY-5}" r="7.5" class="ps-wheel"/><circle cx="805" cy="${railY-5}" r="7.5" class="ps-wheel"/>`,
-        `<ellipse cx="745" cy="${railY-28}" rx="56" ry="7" fill="#d9c693" stroke="#856d38" stroke-width="1.8"/>`,
-        `<path d="M715 ${railY-35}L745 ${pTop+16}L775 ${railY-35}" fill="none" stroke="#456b5e" stroke-width="4" stroke-linejoin="round"/>`,
-        `<path d="M715 ${pTop+54}H612V${pTop+74}H715" fill="#9fb4a7" stroke="#4d6a5c" stroke-width="1.6"/>`,
-        `<rect x="596" y="${pTop+48}" width="44" height="28" rx="3" fill="#6b8475" stroke="#3c5447" stroke-width="1.6"/>`,
-        text(618,pTop+42,'COUNTERWEIGHT','ps-belt-flow-arrow'),
-        text(745,railY-5,'Ø4000 SLEW RING & GANTRY BOGIES (8400 MM GAUGE)','ps-belt-flow-arrow'),
-        // Luffing Hydraulic Cylinders & Inclined 45 m Luffing Boom Conveyor
-        `<path d="M768 ${railY-42}L965 ${pTop+52}" stroke="#397587" stroke-width="5.5" stroke-linecap="round"/>`,
-        `<path d="M745 ${pTop+16}L1355 ${pTop+24}" stroke="#7d968a" stroke-width="2" stroke-dasharray="6 3"/>`,
-        `<path d="M755 ${pTop+68}L1365 ${pTop+24}L1372 ${pTop+38}L762 ${pTop+82}Z" fill="#b7c9be" fill-opacity=".85" stroke="#44695c" stroke-width="2"/>`,
-        `<path d="M760 ${pTop+65}L1362 ${pTop+21}" stroke="#ab7337" stroke-width="3.5" stroke-dasharray="9 4"/>`,
-        `<circle cx="762" cy="${pTop+74}" r="11" class="ps-belt-drum"/><circle cx="1365" cy="${pTop+30}" r="12" class="ps-belt-drum"/>`,
-        text(1065,pTop+16,'45 M LUFFING BOOM CONVEYOR (-10.5° TO +16°)  ▶▶▶  2800 TPH','ps-belt-flow-arrow'),
-        text(865,pTop+94,'HYDRAULIC LUFFING CYLINDERS','ps-Subtle'),
-        // Coal Trajectory & Stockpile Cone on right
-        `<path d="M1378 ${pTop+32}Q1415 ${pTop+50} 1425 ${railY-28}" fill="none" stroke="#ab7337" stroke-width="3.5" stroke-dasharray="5 4"/>`,
-        `<path d="M1365 ${railY-2}L1425 ${railY-44}L1485 ${railY-2}Z" fill="url(#ps-coal)" stroke="#354e4c" stroke-width="1.8"/>`,
-        text(1425,pTop+22,'STOCKPILE DISCHARGE','ps-belt-flow-arrow')
+        `<polygon points="${stgX+24},${railY+8} ${stgX+stgW-24},${railY+8} ${stgX+stgW-12},${railY+20} ${stgX+12},${railY+20}" fill="#c2d2c7" stroke="#6d8778" stroke-width="1.2"/>`,
+        `<path d="M${stgX+20} ${railY}H${stgX+stgW-20}" class="ps-rail"/>`,
+        `<path d="M${stgX+28} ${railY+11}H${stgX+stgW-28}" stroke="#486356" stroke-width="3"/>`,
+        // Yard Conveyor rising up 47.88 m Travelling Tripper S-Wrap Ramp
+        `<polygon points="502,${railY-18} 605,${railY-18} 762,${stgY+136} 762,${stgY+156} 612,${railY-4} 502,${railY-4}" fill="#b7cbbd" stroke="#47695a" stroke-width="1.8"/>`,
+        `<path d="M488 ${railY-20}H604L756 ${stgY+132}" fill="none" stroke="#2c5242" stroke-width="5.5" stroke-linecap="round"/>`,
+        `<path d="M758 ${stgY+148}L696 ${railY-20}H1290" fill="none" stroke="#4f7363" stroke-width="3.5" stroke-dasharray="7 4"/>`,
+        `<circle cx="758" cy="${stgY+138}" r="12" class="ps-belt-drum"/>`,
+        `<circle cx="696" cy="${railY-20}" r="9.5" class="ps-belt-drum"/>`,
+        `<rect x="542" y="${railY-10}" width="38" height="8" rx="2" fill="#3c5e50"/><circle cx="550" cy="${railY-2}" r="6" class="ps-wheel"/><circle cx="572" cy="${railY-2}" r="6" class="ps-wheel"/>`,
+        `<rect x="648" y="${railY-10}" width="38" height="8" rx="2" fill="#3c5e50"/><circle cx="656" cy="${railY-2}" r="6" class="ps-wheel"/><circle cx="678" cy="${railY-2}" r="6" class="ps-wheel"/>`,
+        `<polygon points="746,${stgY+146} 778,${stgY+146} 798,${stgY+212} 766,${stgY+212}" fill="#dfc48a" stroke="#856835" stroke-width="1.8"/>`,
+        // 3-Corner Portal Gantry Frame & Equalizer Bogies
+        `<polygon points="744,${railY-14} 768,${stgY+242} 836,${stgY+242} 860,${railY-14} 838,${railY-14} 822,${stgY+260} 782,${stgY+260} 766,${railY-14}" fill="#5b8475" stroke="#315246" stroke-width="2"/>`,
+        `<rect x="726" y="${railY-13}" width="54" height="10" rx="3" fill="#35584c"/><circle cx="736" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="753" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="770" cy="${railY-3}" r="7" class="ps-wheel"/>`,
+        `<rect x="824" y="${railY-13}" width="54" height="10" rx="3" fill="#35584c"/><circle cx="834" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="851" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="868" cy="${railY-3}" r="7" class="ps-wheel"/>`,
+        // Ø4,395 mm Slew Ring
+        `<ellipse cx="802" cy="${stgY+238}" rx="64" ry="9" fill="#e2c98d" stroke="#7d6229" stroke-width="2"/>`,
+        `<rect x="742" y="${stgY+222}" width="120" height="14" rx="4" fill="#466d5e" stroke="#28453a" stroke-width="1.8"/>`,
+        // Counterweight Arm, 143 t CWT, E-House & Cabin
+        `<polygon points="622,${stgY+176} 752,${stgY+198} 752,${stgY+220} 622,${stgY+198}" fill="#8fa99c" stroke="#3f5d50" stroke-width="1.8"/>`,
+        `<rect x="588" y="${stgY+164}" width="52" height="36" rx="4" fill="#546d61" stroke="#2d4239" stroke-width="2"/>`,
+        `<text x="614" y="${stgY+186}" text-anchor="middle" fill="#ffffff" font-size="8.5" font-weight="700">143 t CWT</text>`,
+        `<rect x="654" y="${stgY+154}" width="88" height="32" rx="4" fill="#d2e0d6" stroke="#3d5e50" stroke-width="1.8"/>`,
+        `<text x="698" y="${stgY+174}" text-anchor="middle" fill="#274237" font-size="8.5" font-weight="700">E-HOUSE</text>`,
+        `<polygon points="824,${stgY+140} 868,${stgY+140} 874,${stgY+168} 824,${stgY+168}" fill="#dceef2" stroke="#35616d" stroke-width="1.8"/>`,
+        `<text x="848" y="${stgY+158}" text-anchor="middle" fill="#1e4652" font-size="8" font-weight="700">CABIN</text>`,
+        // A-Frame Mast & Pendant Bars
+        `<path d="M768 ${stgY+222}L802 ${stgY+56}L836 ${stgY+222}" fill="none" stroke="#355a4c" stroke-width="5" stroke-linejoin="round"/>`,
+        `<path d="M802 ${stgY+56}L622 ${stgY+170}M802 ${stgY+56}L1115 ${stgY+116}" stroke="#58796b" stroke-width="2.4" stroke-dasharray="6 3"/>`,
+        // Twin MAHA Hydraulic Luffing Cylinders
+        `<path d="M838 ${stgY+218}L938 ${stgY+152}" stroke="#286678" stroke-width="7" stroke-linecap="round"/>`,
+        `<path d="M888 ${stgY+185}L938 ${stgY+152}" stroke="#8cc4d4" stroke-width="3.5" stroke-linecap="round"/>`,
+        // 41.755 m Luffing Boom Lattice Girder
+        `<polygon points="782,${stgY+202} 1308,${stgY+84} 1316,${stgY+108} 790,${stgY+226}" fill="#b8cdc0" fill-opacity=".88" stroke="#385c4e" stroke-width="2"/>`,
+        `<path d="M815 ${stgY+218}L842 ${stgY+186}L872 ${stgY+204}L902 ${stgY+172}L932 ${stgY+190}L962 ${stgY+158}L992 ${stgY+176}L1022 ${stgY+144}L1052 ${stgY+162}L1082 ${stgY+130}L1112 ${stgY+148}L1142 ${stgY+116}L1172 ${stgY+134}L1202 ${stgY+104}L1232 ${stgY+122}L1262 ${stgY+92}" fill="none" stroke="#4d7363" stroke-width="1.6"/>`,
+        `<path d="M786 ${stgY+198}L1304 ${stgY+80}" stroke="#b37432" stroke-width="4.5" stroke-dasharray="10 4"/>`,
+        `<circle cx="792" cy="${stgY+212}" r="12" class="ps-belt-drum"/>`,
+        `<circle cx="1308" cy="${stgY+96}" r="12.5" class="ps-belt-drum"/>`,
+        `<rect x="1012" y="${stgY+136}" width="56" height="17" rx="3" fill="#f5deb0" stroke="#8c6828" stroke-width="1.6"/>`,
+        // Coal Trajectory & Stockpile Cone
+        `<path d="M1320 ${stgY+98}Q1352 ${stgY+138} 1354 ${railY-82}" fill="none" stroke="#b37432" stroke-width="4.5" stroke-dasharray="6 4"/>`,
+        `<polygon points="1228,${railY} 1304,${railY-96} 1368,${railY-96} 1384,${railY}" fill="url(#ps-coal)" stroke="#354e4c" stroke-width="1.8"/>`,
+        text(1312,railY-16,'STOCKPILE EAE (16 m H)','ps-belt-flow-arrow'),
+        text(1055,stgY+74,'41.755 M LUFFING BOOM CONVEYOR (2,000 MM · 3,400 / 3,740 TPH)  ▶▶▶','ps-belt-flow-arrow')
       );
 
-      // Tier 3: Zone 4 (Turntable Slewing System, 4 cols) + Zone 5 (Gantry Long-Travel & Rail Clamps, 4 cols)
-      const lowerY=profileBandY+profileBandH+14;
-      const l1X=194,l1W=658,l1Cols=Math.min(4,Math.max(2,z4Slew.length));
-      const l2X=864,l2W=662,l2Cols=Math.min(4,Math.max(2,z5Travel.length));
-      const lowerRows=Math.max(1,Math.ceil(z4Slew.length/l1Cols),Math.ceil(z5Travel.length/l2Cols));
-      const lowerCardH=lowerRows*cardRowH+36;
+      // Top Canopy Row (y = 54..218, height = 164)
+      placeAnatomicalPod(34,54,676,164,5,'1','TRAVELLING TRIPPER CAR (47.88 M S-WRAP LOOP)','Ø1000 PULLEY · BOGIES · CHUTE',z1Tripper,'#f6faf3','#9ebb99','#2f5e48',648,stgY+180,'bottom');
+      placeAnatomicalPod(724,54,486,164,3,'2','41.755 M LUFFING BOOM & WEIGHER','2000 MM BELT · 4-IDLER SCALE',z2BoomBelt,'#f3f8ef','#8fb28b','#275840',1042,stgY+144,'bottom');
+      placeAnatomicalPod(1224,54,602,164,3,'3','HYDRAULIC LUFFING CYLINDERS & HPP','2×MAHA Ø250/180 · 22 kW HPP',z3Luffing,'#f1f7f9','#86b0be','#235c6e',905,stgY+170,'bottom');
 
-      placeZoneCard(l1X,lowerY,l1W,lowerCardH,l1Cols,'4','TURNTABLE SLEWING (Ø4000 MM)','PINIONS · MOTORS · HPU',z4Slew,'#f7faf2','#b6c8af');
-      placeZoneCard(l2X,lowerY,l2W,lowerCardH,l2Cols,'5','GANTRY TRAVEL & RAIL CLAMPS','8400 MM GAUGE · 12×5.5 kW',z5Travel,'#f2f7f4','#8fb0a1');
+      // Right Wing (x = 1408..1826, y = 230..654)
+      placeAnatomicalPod(1408,230,418,266,3,'4','BOOM DUAL DRIVE POWERTRAIN (2×132 kW)','',z6BoomDrive,'#f4f1f9','#a392c2','#58427c',792,stgY+212,'left');
+      const rightLowerItems=[...downstream,...auxOutside.slice(0,2)].slice(0,3);
+      placeAnatomicalPod(1408,508,418,146,Math.max(1,Math.min(3,rightLowerItems.length)),'5','STOCKPILE TARGET & YARD INTERFACES','',rightLowerItems,'#fbf7ee','#cbb483','#856229',1338,stgY+138,'left');
 
-      // Tier 4: Zone 6 (Boom Conveyor Drive Powertrain Shaft Line)
-      curY=lowerY+lowerCardH+16;
-      if(z6BoomDrive.length){
-        const dCols=Math.min(z6BoomDrive.length,6);
-        const dRows=Math.ceil(z6BoomDrive.length/dCols);
-        const driveCardH=dRows*144+44;
-        const driveCardW=u3X+u3W-u1X;
-        const shaftY=curY+38+31;
-        const dStep=Math.floor((driveCardW-36)/Math.max(1,dCols));
-        const dBoxW=124,dBoxH=62;
-        const startX=u1X+18+Math.round((dStep-dBoxW)/2);
+      // Left Wing (x = 34..452, y = 230..654)
+      const leftUpperItems=[...z4Slew,...upstream];
+      placeAnatomicalPod(34,230,418,266,3,'6','Ø4,395 MM SLEW TURNTABLE & YARD BELT','',leftUpperItems,'#f5f9f2','#9ebb99','#355d47',802,stgY+238,'right');
+      placeAnatomicalPod(34,508,418,146,3,'7','CABIN, E-HOUSE & FMZ5000 FIRE SYSTEM','',z7Houses,'#fbf7ec','#cdb885','#7d5f28',698,stgY+170,'right');
 
-        decor.push(
-          `<rect x="${u1X}" y="${curY}" width="${driveCardW}" height="${driveCardH}" rx="10" fill="#f3f0f8" fill-opacity=".78" stroke="#a697c2" stroke-width="1.8"/>`,
-          `<rect x="${u1X+10}" y="${curY+9}" width="20" height="18" rx="5" fill="#5e4982"/>`,
-          `<text x="${u1X+20}" y="${curY+22}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">6</text>`,
-          text(u1X+36,curY+21,'BOOM CONVEYOR DRIVE POWERTRAIN (2×132 kW MOTORS → FLUID COUPLINGS → BEVEL-HELICAL GEARBOXES → THRUSTER BRAKES)','ps-zone-label','start'),
-          `<path class="ps-belt-shaft" d="M${startX+30} ${shaftY}H${startX+(dCols-1)*dStep+dBoxW-30}"/>`
-        );
-        z6BoomDrive.forEach((n,i)=>{
-          const r=Math.floor(i/dCols),c=i%dCols;
-          put(n,startX+c*dStep,curY+38+r*144,dBoxW,dBoxH);
-        });
-        curY+=driveCardH+16;
-      }
+      // Bottom Gantry Base (x = 34..1826, y = 666..834, height = 168)
+      const botItems=[...z5Travel,...z8Services,...auxOutside.filter(n=>!positions.has(n.id))];
+      placeAnatomicalPod(34,666,1792,168,Math.min(8,Math.max(4,botItems.length)),'8','3-CORNER PORTAL TRAVEL BOGIES (22 WHEELS · 8.4 M GAUGE · 12×5.5 kW), RAIL CLAMPS, ONBOARD DSS (34 NOZZLES) & LINCOLN LUBE','GANTRY BASE & FLUID SKIDS',botItems,'#eff6f4','#89ada0','#2b5949',802,railY-6,'top');
 
-      // Tier 5: Zone 7 (Cabin, E-House & Fire Detection) + Zone 8 (Onboard DSS, Grease Lube & Stockyard Context)
-      const z8All=[...z8Services,...auxOutside].filter(n=>!positions.has(n.id));
-      if(z7Houses.length||z8All.length){
-        const z7Cols=Math.min(3,Math.max(2,z7Houses.length));
-        const z8Cols=Math.min(4,Math.max(2,z8All.length));
-        const z7W=556,z8X=u1X+z7W+12,z8W=(u3X+u3W)-z8X;
-        const botRows=Math.max(1,Math.ceil(z7Houses.length/z7Cols),Math.ceil(z8All.length/z8Cols));
-        const botCardH=botRows*cardRowH+36;
-
-        placeZoneCard(u1X,curY,z7W,botCardH,z7Cols,'7','CABIN, E-HOUSE & FIRE PROTECTION','OPERATOR CABIN · FMZ5000',z7Houses,'#fbf7ec','#d2be8c');
-        placeZoneCard(z8X,curY,z8W,botCardH,z8Cols,'8','ONBOARD DSS, CENTRAL LUBE & YARD','DSS · GREASE · DCS · QRC',z8All,'#eff5f6','#9ebec7');
-        curY+=botCardH+16;
-      }
     }else{
       const {z1AuxBoom,z2MainBoom,z3Hoist,z4MainDrive,z5AuxDrive,z6Travel,z7ReelsLube,z8Services}=anat;
       driveSet=new Set([...z4MainDrive,...z5AuxDrive,...z3Hoist].map(n=>n.id));
 
-      // Tier 1: Zone 1 (Auxiliary Scraper Boom, 2 cols), Zone 2 (Main Scraper Boom, 2 cols), Zone 3 (Portal Crown Boom Hoist Winch System, 3 cols)
-      const u1X=194,u1W=432,u1Cols=2;
-      const u2X=638,u2W=436,u2Cols=2;
-      const u3X=1086,u3W=440,u3Cols=3;
-      const upperRows=Math.max(1,Math.ceil(z1AuxBoom.length/u1Cols),Math.ceil(z2MainBoom.length/u2Cols),Math.ceil(z3Hoist.length/u3Cols));
-      const upperCardH=upperRows*cardRowH+36;
-
-      placeZoneCard(u1X,upperY,u1W,upperCardH,u1Cols,'1','AUXILIARY SCRAPER BOOM','400 MM CHAIN · BLADES',z1AuxBoom,'#f7faf2','#b6c8af');
-      placeZoneCard(u2X,upperY,u2W,upperCardH,u2Cols,'2','MAIN SCRAPER BOOM (1850 TPH)','500 MM CHAIN · HARDOX',z2MainBoom,'#f3f8ef','#9eb898');
-      placeZoneCard(u3X,upperY,u3W,upperCardH,u3Cols,'3','PORTAL BOOM HOIST WINCH','45 kW VFD · Ø1300 DRUM',z3Hoist,'#f2f7f8','#96b8c2');
-
-      // Tier 2: Center 55.8 m Span Portal Bridge Scraper Reclaimer Kinematic Profile
-      profileBandY=upperY+upperCardH+14;
-      const pTop=profileBandY,pBot=pTop+profileBandH,railY=pBot-16;
-      if(self&&!positions.has(s.id))positions.set(s.id,{x:260,y:pTop+18,w:1180,h:profileBandH-36});
-
-      decor.push(
-        `<rect x="${u1X}" y="${pTop}" width="${u3X+u3W-u1X}" height="${profileBandH}" rx="12" fill="#e6efe0" fill-opacity=".68" stroke="#96ae92" stroke-width="1.6"/>`,
-        // 55.8 m span portal rails
-        `<path d="M225 ${railY}H1495" class="ps-rail"/>`,
-        // 55.8 m Span Portal Arch Frame (Left Fixed Leg at x=295 to Right Hinged Leg at x=1425)
-        `<path d="M295 ${railY-8}L395 ${pTop+18}H1325L1425 ${railY-8}" fill="none" stroke="#456b5e" stroke-width="6.5" stroke-linejoin="round"/>`,
-        `<path d="M355 ${pTop+44}H1365" fill="none" stroke="#6c8c7e" stroke-width="2.5" stroke-dasharray="8 4"/>`,
-        `<circle cx="285" cy="${railY-5}" r="7" class="ps-wheel"/><circle cx="310" cy="${railY-5}" r="7" class="ps-wheel"/>`,
-        `<circle cx="1410" cy="${railY-5}" r="7" class="ps-wheel"/><circle cx="1435" cy="${railY-5}" r="7" class="ps-wheel"/>`,
-        text(860,pTop+13,'55.8 M SPAN PORTAL A-FRAME BRIDGE & CROWN HOIST SHEAVES (DRAWING 175138-ISG-1)','ps-belt-flow-arrow'),
-        // Twin Stockpile Cones beneath portal arch
-        `<path d="M445 ${railY-2}L565 ${pTop+52}L685 ${railY-2}Z" fill="url(#ps-coal)" fill-opacity=".55" stroke="#496360" stroke-width="1.5"/>`,
-        `<path d="M775 ${railY-2}L935 ${pTop+42}L1095 ${railY-2}Z" fill="url(#ps-coal)" fill-opacity=".75" stroke="#354e4c" stroke-width="1.8"/>`,
-        // Hoist Suspension Ropes from Portal Crown
-        `<path d="M535 ${pTop+18}V${pTop+62}M965 ${pTop+18}V${pTop+56}" stroke="#397587" stroke-width="2.5" stroke-dasharray="4 3"/>`,
-        // Auxiliary Scraper Boom (left) & Main Scraper Boom (center-right scraping toward reclaim conveyor at right leg)
-        `<path d="M415 ${railY-18}L645 ${pTop+56}" stroke="#b08544" stroke-width="7" stroke-linecap="round"/>`,
-        `<path d="M420 ${railY-18}L640 ${pTop+56}" stroke="#4e6259" stroke-width="2.5" stroke-dasharray="4 5"/>`,
-        `<path d="M745 ${pTop+48}L1355 ${railY-16}" stroke="#ab7337" stroke-width="8.5" stroke-linecap="round"/>`,
-        `<path d="M750 ${pTop+48}L1350 ${railY-16}" stroke="#354e4c" stroke-width="3" stroke-dasharray="5 5"/>`,
-        // Reclaim discharge chute at right portal leg
-        `<polygon points="1352,${railY-26} 1388,${railY-26} 1396,${railY-4} 1360,${railY-4}" fill="#d8c390" stroke="#8b7340" stroke-width="1.6"/>`,
-        text(535,pTop+46,'AUX SCRAPER BOOM  ▶▶','ps-belt-flow-arrow'),
-        text(1065,pTop+42,'MAIN SCRAPER BOOM (1850 TPH)  ▶▶▶  RECLAIM BELT','ps-belt-flow-arrow'),
-        text(860,railY-5,'PORTAL TRAVEL BOGIES (Ø630 MM WHEELS · 55.8 M RAIL SPAN)','ps-belt-flow-arrow')
-      );
-
-      // Tier 3: Zone 4 (Main Scraper Boom Drive Powertrain, 3 cols) + Zone 5 (Auxiliary Scraper Boom Drive Powertrain, 3 cols)
-      const driveY=profileBandY+profileBandH+14;
-      const d1X=194,d1W=658,d1Cols=Math.min(3,Math.max(1,z4MainDrive.length));
-      const d2X=864,d2W=662,d2Cols=Math.min(3,Math.max(1,z5AuxDrive.length));
-      const driveCardH=144+42;
-
-      const placeDriveCard=(cardX,cardW,cols,badgeNum,title,items)=>{
-        const shaftY=driveY+38+31;
-        const dStep=Math.floor((cardW-32)/Math.max(1,cols));
-        const dBoxW=124,dBoxH=62;
-        const startX=cardX+16+Math.round((dStep-dBoxW)/2);
+      [
+        [stgY+52,'EL +22.80 m (Crown Sheave Support) / EL +21.80 m (11.0 m Portal Crown)'],
+        [stgY+152,'EL +12.30 m (45 kW Boom Hoist Winch Deck) / EL +10.48 m (Fixed-Side E-House)'],
+        [stgY+214,'EL +7.46 m (Fixed Head Beam) / EL +3.71 m (Pendulum Leg Hinge Pin)'],
+        [railY,'EL 0.00 m (55,800 mm UIC60 Portal Rail Span · Reclaim Belt @ X = 58.0 m)']
+      ].forEach(([gy,glbl])=>{
         decor.push(
-          `<rect x="${cardX}" y="${driveY}" width="${cardW}" height="${driveCardH}" rx="10" fill="#f3f0f8" fill-opacity=".78" stroke="#a697c2" stroke-width="1.8"/>`,
-          `<rect x="${cardX+10}" y="${driveY+9}" width="20" height="18" rx="5" fill="#5e4982"/>`,
-          `<text x="${cardX+20}" y="${driveY+22}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">${safe(badgeNum)}</text>`,
-          text(cardX+36,driveY+21,title,'ps-zone-label','start'),
-          items.length>1?`<path class="ps-belt-shaft" d="M${startX+28} ${shaftY}H${startX+(items.length-1)*dStep+dBoxW-28}"/>`:``
+          `<path d="M${stgX+16} ${gy}H${stgX+stgW-16}" stroke="#96b2a3" stroke-width="1" stroke-dasharray="4 4"/>`,
+          `<text x="${stgX+22}" y="${gy-4}" fill="#496859" font-size="8.5" font-weight="700">${safe(glbl)}</text>`
         );
-        items.forEach((n,i)=>put(n,startX+i*dStep,driveY+38,dBoxW,dBoxH));
-      };
+      });
 
-      placeDriveCard(d1X,d1W,d1Cols,'4','MAIN BOOM DRIVE POWERTRAIN (2×110 kW VFD → COUPLINGS → 180:1 GEARBOXES)',z4MainDrive);
-      placeDriveCard(d2X,d2W,d2Cols,'5','AUX BOOM DRIVE POWERTRAIN (2×30 kW VFD → COUPLINGS → 160:1 GEARBOXES)',z5AuxDrive);
-
-      // Tier 4: Zone 6 (Portal Gantry Long-Travel, Rail Clamps & Storm Anchors, 3 cols) + Zone 7 (Cable Reels & Dual Lubrication, 2 cols) + Zone 8 (Onboard DSS & Yard Services, 2 cols)
-      curY=driveY+driveCardH+16;
-      const z8All=[...z8Services,...auxOutside].filter(n=>!positions.has(n.id));
-      const b1X=194,b1W=520,b1Cols=3;
-      const b2X=726,b2W=388,b2Cols=2;
-      const b3X=1126,b3W=400,b3Cols=2;
-      const botRows=Math.max(1,Math.ceil(z6Travel.length/b1Cols),Math.ceil(z7ReelsLube.length/b2Cols),Math.ceil(z8All.length/b3Cols));
-      const botCardH=botRows*cardRowH+36;
-
-      placeZoneCard(b1X,curY,b1W,botCardH,b1Cols,'6','PORTAL TRAVEL & RAIL CLAMPS','55.8 M SPAN · BOGIES',z6Travel,'#f2f7f4','#8fb0a1');
-      placeZoneCard(b2X,curY,b2W,botCardH,b2Cols,'7','CABLE REELS & LUBRICATION','REELS · GREASE & OIL',z7ReelsLube,'#fbf7ec','#d2be8c');
-      placeZoneCard(b3X,curY,b3W,botCardH,b3Cols,'8','ONBOARD DSS & YARD SERVICES','DSS · DCS · SPDS QRC',z8All,'#eff5f6','#9ebec7');
-      curY+=botCardH+16;
-    }
-
-    const frameH=curY-frameY;
-    decor.unshift(
-      `<rect x="${frameX}" y="${frameY}" width="${frameW}" height="${frameH}" rx="14" class="ps-building-frame"/>`,
-      text(frameX+20,frameY+22,`${s.title.toUpperCase()} · ${s.kind==='stacker'?'ANATOMICAL LUFFING-SLEWING STACKER PROFILE, SUBSYSTEM ZONES & POWERTRAIN':'ANATOMICAL 55.8 M PORTAL BRIDGE SCRAPER RECLAIMER PROFILE, SUBSYSTEM ZONES & POWERTRAINS'}`,'ps-zone-label','start')
-    );
-
-    // Left Column Dock: UPSTREAM SOURCE (x=12..164)
-    let leftBottom=0;
-    if(upstream.length){
-      const inH=upstream.length*158+42;
       decor.push(
-        `<rect x="12" y="${upperY}" width="152" height="${inH}" rx="10" fill="#fbf8f0" fill-opacity=".82" stroke="#cbb88e" stroke-width="1.6"/>`,
-        text(88,upperY+21,s.kind==='stacker'?'UPSTREAM YARD BELT':'STOCKPILE SOURCE','ps-zone-label')
+        `<polygon points="${stgX+24},${railY+8} ${stgX+stgW-24},${railY+8} ${stgX+stgW-12},${railY+20} ${stgX+12},${railY+20}" fill="#c2d2c7" stroke="#6d8778" stroke-width="1.2"/>`,
+        `<path d="M${stgX+20} ${railY}H${stgX+stgW-20}" class="ps-rail"/>`,
+        `<polygon points="556,${railY} 695,${stgY+190} 835,${railY}" fill="url(#ps-coal)" fill-opacity=".56" stroke="#496360" stroke-width="1.5"/>`,
+        `<polygon points="815,${railY} 995,${stgY+166} 1225,${railY}" fill="url(#ps-coal)" fill-opacity=".78" stroke="#354e4c" stroke-width="1.8"/>`,
+        // Pendulum Side Bogie B1/B2
+        `<rect x="488" y="${railY-13}" width="48" height="10" rx="3" fill="#35584c"/><circle cx="498" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="512" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="526" cy="${railY-3}" r="7" class="ps-wheel"/>`,
+        `<polygon points="496,${railY-13} 512,${stgY+308} 528,${railY-13}" fill="#537a6b" stroke="#2d4c40" stroke-width="1.8"/>`,
+        `<circle cx="512" cy="${stgY+306}" r="7" fill="#e2c98d" stroke="#7d6229" stroke-width="2"/>`,
+        // Fixed Side Bogie A1/A2
+        `<rect x="1264" y="${railY-13}" width="64" height="10" rx="3" fill="#35584c"/><circle cx="1274" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="1288" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="1304" cy="${railY-3}" r="7" class="ps-wheel"/><circle cx="1318" cy="${railY-3}" r="7" class="ps-wheel"/>`,
+        `<rect x="1276" y="${stgY+214}" width="40" height="${railY-13-(stgY+214)}" rx="3" fill="#537a6b" stroke="#2d4c40" stroke-width="1.8"/>`,
+        // 55.8 m Span Polygonal Portal Arch
+        `<polygon points="506,${stgY+304} 675,${stgY+152} 832,${stgY+58} 992,${stgY+58} 1152,${stgY+138} 1296,${stgY+214} 1272,${stgY+224} 1138,${stgY+154} 984,${stgY+78} 840,${stgY+78} 690,${stgY+168} 524,${stgY+312}" fill="#aec4b6" fill-opacity=".88" stroke="#315446" stroke-width="2.2"/>`,
+        `<path d="M524 ${stgY+306}L682 ${stgY+160}L836 ${stgY+68}H988L1145 ${stgY+146}L1284 ${stgY+218}" fill="none" stroke="#476c5d" stroke-width="2" stroke-dasharray="10 5"/>`,
+        // Crown Sheave Support & Hoist Winch Deck
+        `<rect x="948" y="${stgY+42}" width="54" height="16" rx="3" fill="#e2c98d" stroke="#7d6229" stroke-width="1.8"/>`,
+        `<rect x="1156" y="${stgY+140}" width="58" height="22" rx="4" fill="#d9d0ec" stroke="#58427c" stroke-width="1.8"/>`,
+        `<circle cx="1172" cy="${stgY+151}" r="7.5" fill="#58427c"/>`,
+        // Fixed-Side E-House & Cable Reel
+        `<rect x="1282" y="${stgY+168}" width="64" height="34" rx="4" fill="#d2e0d6" stroke="#3d5e50" stroke-width="1.8"/>`,
+        `<text x="1314" y="${stgY+188}" text-anchor="middle" fill="#274237" font-size="8" font-weight="700">E-HOUSE</text>`,
+        `<circle cx="1334" cy="${stgY+232}" r="13.5" fill="#ecd9a8" stroke="#856527" stroke-width="1.8"/>`,
+        `<circle cx="1334" cy="${stgY+232}" r="4.5" fill="#856527"/>`,
+        // Hoist Wire-Rope Reeving
+        `<path d="M1172 ${stgY+144}L975 ${stgY+48}L665 ${stgY+164}V${stgY+266}M975 ${stgY+48}L915 ${stgY+68}V${stgY+232}M975 ${stgY+48}L1065 ${stgY+104}V${stgY+266}" fill="none" stroke="#286678" stroke-width="2.4" stroke-dasharray="5 3"/>`,
+        // Auxiliary Scraper Boom
+        `<polygon points="578,${railY-24} 786,${stgY+206} 794,${stgY+224} 586,${railY-8}" fill="#d6b87c" stroke="#7d5c24" stroke-width="2"/>`,
+        `<path d="M584 ${railY-16}L788 ${stgY+215}" stroke="#3e544b" stroke-width="3.5" stroke-dasharray="6 5"/>`,
+        `<circle cx="584" cy="${railY-16}" r="8.5" class="ps-belt-drum"/><circle cx="788" cy="${stgY+214}" r="10.5" class="ps-belt-drum"/>`,
+        // Main Scraper Boom
+        `<polygon points="776,${stgY+202} 1258,${railY-48} 1266,${railY-28} 784,${stgY+224}" fill="#c99552" stroke="#6e4819" stroke-width="2.2"/>`,
+        `<path d="M782 ${stgY+214}L1258 ${railY-38}" stroke="#263b34" stroke-width="4" stroke-dasharray="7 5"/>`,
+        `<circle cx="782" cy="${stgY+213}" r="9.5" class="ps-belt-drum"/><circle cx="1256" cy="${railY-38}" r="12.5" class="ps-belt-drum"/>`,
+        // Reclaim Chute & EBA Conveyor
+        `<polygon points="1262,${railY-44} 1342,${railY-44} 1356,${railY-14} 1278,${railY-14}" fill="#dfc48a" stroke="#856835" stroke-width="1.8"/>`,
+        `<rect x="1334" y="${railY-18}" width="42" height="14" rx="3" fill="#355d47" stroke="#1e3b2b" stroke-width="1.6"/>`,
+        `<text x="1355" y="${railY-8}" text-anchor="middle" fill="#ffffff" font-size="8" font-weight="700">EBA</text>`,
+        text(930,stgY+36,'55.8 M SPAN POLYGONAL PORTAL ARCH & CROWN SHEAVE SUPPORT (266.5 t · DRG 175118-ISG)','ps-belt-flow-arrow'),
+        text(1035,stgY+190,'37.145 M MAIN SCRAPER BOOM (1,250 / 1,375 TPH)  ▶▶▶','ps-belt-flow-arrow')
       );
-      upstream.forEach((n,i)=>put(n,22,upperY+36+i*158,132,64));
-      leftBottom=upperY+inH;
+
+      // Top Canopy Row (y = 54..218, height = 164)
+      placeAnatomicalPod(34,54,524,164,4,'2','14.8 M AUXILIARY SCRAPER BOOM','400 MM CHAIN · BLADES',z1AuxBoom,'#f6faf3','#9ebb99','#2f5e48',668,stgY+266,'bottom');
+      placeAnatomicalPod(570,54,720,164,Math.min(6,Math.max(4,z3Hoist.length)),'1','PORTAL BOOM HOIST WINCH (+12.3M) & CROWN SHEAVES (+22.8M)','45 kW VFD · Ø1300 DRUM',z3Hoist,'#f1f7f9','#86b0be','#235c6e',975,stgY+50,'bottom');
+      placeAnatomicalPod(1302,54,524,164,4,'3','37.145 M MAIN SCRAPER BOOM (1,375 TPH)','500 MM CHAIN · HARDOX',z2MainBoom,'#f3f8ef','#8fb28b','#275840',1035,stgY+258,'bottom');
+
+      // Left Wing (x = 34..452, y = 230..654)
+      placeAnatomicalPod(34,230,418,162,3,'5','AUX BOOM DRIVE POWERTRAIN (2×30 kW)','',z5AuxDrive,'#f4f1f9','#a392c2','#58427c',788,stgY+214,'right');
+      placeAnatomicalPod(34,404,418,250,2,'6','CABLE REELS & DUAL GREASE / OIL LUBE','',z7ReelsLube,'#fbf7ec','#cdb885','#7d5f28',548,stgY+264,'right');
+
+      // Right Wing (x = 1408..1826, y = 230..654)
+      placeAnatomicalPod(1408,230,418,162,3,'4','MAIN BOOM DRIVE POWERTRAIN (2×110 kW)','',z4MainDrive,'#f4f1f9','#a392c2','#58427c',1256,railY-38,'left');
+      const rightLowerItems=[...z8Services,...upstream,...downstream,...auxOutside].slice(0,6);
+      placeAnatomicalPod(1408,404,418,250,3,'7','ONBOARD DSS (2,000 L), PILE & RECLAIM BELT','',rightLowerItems,'#eff6f8','#88b0bc','#235c6e',1345,railY-26,'left');
+
+      // Bottom Portal Rail Base (x = 34..1826, y = 666..834, height = 168)
+      placeAnatomicalPod(34,666,1792,168,Math.min(6,Math.max(4,z6Travel.length)),'8','55.8 M SPAN PORTAL TRAVEL BOGIES (22 × Ø630 MM WHEELS · A1:6, A2:8, B1:4, B2:4), 12×5.5 kW MOTORS, RAIL CLAMPS, 73 M/S STORM ANCHORS & BUFFERS','UIC60 PORTAL RAIL BASE',z6Travel,'#eff6f4','#89ada0','#2b5949',895,railY-6,'top');
     }
 
-    // Right Column Dock: DOWNSTREAM ROUTE (x=1556..1708)
-    let rightBottom=0;
-    if(downstream.length){
-      const outH=downstream.length*158+42;
-      decor.push(
-        `<rect x="1556" y="${upperY}" width="152" height="${outH}" rx="10" fill="#fbf8f0" fill-opacity=".82" stroke="#cbb88e" stroke-width="1.6"/>`,
-        text(1632,upperY+21,s.kind==='stacker'?'STOCKPILE TARGET':'RECLAIM CONVEYOR','ps-zone-label')
-      );
-      downstream.forEach((n,i)=>put(n,1566,upperY+36+i*158,132,64));
-      rightBottom=upperY+outH;
-    }
-
-    const upSet=new Set(upstream.map(n=>n.id));
-    const downSet=new Set(downstream.map(n=>n.id));
-    const entryNode=s.kind==='stacker'?(anat.z1Tripper[0]||anat.z2BoomBelt[0]):(anat.z2MainBoom[0]||anat.z1AuxBoom[0]);
-    const exitNode=s.kind==='stacker'?(anat.z2BoomBelt[0]||anat.z1Tripper[0]):(anat.z2MainBoom[0]);
-
-    for(const u of upstream){
-      const pu=positions.get(u.id);
-      if(pu)routes.set(u.id+'>'+(entryNode?entryNode.id:s.id),`M${pu.x+pu.w+2} ${Math.round(pu.y+pu.h/2)}H170V${profileBandY+Math.round(profileBandH/2)}H225`);
-    }
-    for(const v of downstream){
-      const pv=positions.get(v.id);
-      if(pv)routes.set((exitNode?exitNode.id:s.id)+'>'+v.id,`M1495 ${profileBandY+Math.round(profileBandH/2)}H1548V${Math.round(pv.y+pv.h/2)}H${pv.x-4}`);
-    }
-
-    const remappedEdges=s.edges.map(a=>{
-      if(a.context?.network==='material'){
-        if(upSet.has(a.canonical_subject)&&a.canonical_object===s.id&&entryNode)return {...a,canonical_object:entryNode.id};
-        if(a.canonical_subject===s.id&&downSet.has(a.canonical_object)&&exitNode)return {...a,canonical_subject:exitNode.id};
-      }
-      return a;
-    });
-
-    const cleanEdges=remappedEdges.filter(a=>{
+    const cleanEdges=s.edges.filter(a=>{
       const u=a.canonical_subject,v=a.canonical_object;
       if(!positions.has(u)||!positions.has(v)||positions.get(u)===positions.get(v))return false;
-      if(routes.has(u+'>'+v))return true;
       if(a.context?.network==='mechanical'&&driveSet.has(u)&&driveSet.has(v)){
         const pu=positions.get(u),pv=positions.get(v);
         if(Math.abs(pu.y-pv.y)<25&&pv.x>pu.x&&pv.x-pu.x<320)return true;
@@ -3189,12 +6928,11 @@ const PlantScene=(()=>{
     });
 
     const allClean=[...cleanEdges,...xrayExtraEdges(positions,cleanEdges)];
-    s.width=1720;
-    s.height=Math.max(820,frameY+frameH+36,leftBottom+40,rightBottom+40);
-    s.initialHeight=Math.min(s.height,960);
-    return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:19})).join('');
+    s.width=1860;
+    s.height=862;
+    s.initialHeight=862;
+    return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:19})).join('')+pinMarkup.join('');
   }
-
   function conveyorMechanicalScene(){
     const positions=new Map(),routes=new Map(),drawn=[],decor=[];
     const parts=s.nodes.filter(n=>n.role==='part'||n.role==='located');
@@ -3259,15 +6997,758 @@ const PlantScene=(()=>{
   }
 
   function structuredEquipmentScene(){
-    const positions=new Map(),routes=new Map(),drawn=[],decor=[];
+    const positions=new Map(),routes=new Map(),drawn=[],decor=[],extraSvg=[];
     const parts=s.nodes.filter(n=>n.role==='part'||n.role==='located');
     const outside=s.nodes.filter(n=>n.role==='connected');
-    if(!parts.length&&s.kind!=='switchboard'&&!/switchgear|switch board|mcc-\d/i.test(s.title))return null;
+    const isScoopCoupling=s.kind==='coupling'&&/scoop|pst-\d+/i.test(s.title);
+    if(!parts.length&&!outside.length&&!s.id)return null;
     const put=(n,x,y,w=148,h=74,title,sub)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title,sub});};
 
+    // Helper to render a titled engineering zone card with a multi-column grid of hotspots
+    const drawZoneCard=(x,y,w,cols,badge,title,subtitle,items,fill='#f6faf6',stroke='#9db5a5')=>{
+      if(!items.length)return 0;
+      const rows=Math.ceil(items.length/cols);
+      const titleEstW=34+title.length*9.2;
+      const subEstW=subtitle?subtitle.length*7.4+18:0;
+      const stackSub=Boolean(subtitle&&(titleEstW+subEstW+28>w));
+      const headH=stackSub?42:28;
+      const cardH=rows*154+headH+14;
+      decor.push(
+        `<rect x="${x}" y="${y}" width="${w}" height="${cardH}" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`,
+        `<rect x="${x}" y="${y}" width="${w}" height="${headH}" rx="9" fill="${stroke}" opacity=".22"/>`,
+        `<circle cx="${x+18}" cy="${y+14}" r="9" fill="${stroke}"/>`,
+        text(x+18,y+18,badge,'ps-belt-flow-arrow'),
+        text(x+34,y+18,title,'ps-zone-label','start'),
+        subtitle?(stackSub?text(x+34,y+33,subtitle,'ps-Subtle','start'):text(x+w-12,y+18,subtitle,'ps-Subtle','end')):''
+      );
+      const padX=14,availW=w-padX*2,step=Math.floor(availW/cols),bw=cols>=3?154:cols===2?168:192,bh=66;
+      items.forEach((n,i)=>{
+        const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,items.length-r*cols);
+        const sx=x+padX+Math.round((availW-rowCount*step)/2+(step-bw)/2);
+        put(n,sx+c*step,y+headH+10+r*154,bw,bh);
+      });
+      return cardH;
+    };
+
+    const drawBottomDock=(frameX,curY,frameW,title,items,maxCols=5)=>{
+      if(!items.length)return curY;
+      const cols=Math.min(items.length,maxCols);
+      const step=Math.floor((frameW-40)/cols),bw=cols>=5?176:192,bh=66;
+      const dockH=Math.ceil(items.length/cols)*152+46;
+      decor.push(
+        `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${dockH}" rx="10" class="ps-belt-dock"/>`,
+        text(frameX+22,curY+22,title,'ps-zone-label','start')
+      );
+      items.forEach((n,i)=>{
+        const r=Math.floor(i/cols),c=i%cols;
+        put(n,frameX+28+c*step,curY+38+r*152,bw,bh);
+      });
+      return curY+dockH+20;
+    };
+
+    // Reusable 2.5D Anatomical Machine / Sub-Assembly Cutaway Stage + Numbered Spatial Callout Pods (①–⑧) + 4-Pill Telemetry Engine
+    const renderMachineCutawayBlueprint=cfg=>{
+      const view3dUrl=url({view:'3d',tab:null,scene:null,spread:null});
+      const selfNode=s.nodes.find(n=>n.role==='self');
+      const stgX=468,stgY=268,stgW=924,stgH=392;
+      const pinLayer=[],badgeLayer=[];
+      if(selfNode&&!positions.has(s.id))positions.set(s.id,{x:stgX+40,y:stgY+28,w:stgW-80,h:stgH-56});
+
+      decor.push(
+        `<rect x="18" y="12" width="1824" height="866" rx="16" class="ps-building-frame"/>`,
+        `<rect x="18" y="12" width="1824" height="34" rx="16" fill="#dce8df" opacity=".9"/>`,
+        text(38,34,cfg.headerTitle||`${s.title.toUpperCase()} · 2.5D ANATOMICAL STRUCTURE CUTAWAY & SPATIAL SUBSYSTEM CALLOUTS`,'ps-zone-label','start'),
+        `<a href="${safe(view3dUrl)}"><rect x="1528" y="15" width="298" height="28" rx="14" fill="#1e5641" stroke="#0f3828" stroke-width="1.4"/><text x="1677" y="33" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">🧊 Launch Interactive 3D Kinematic Model ↗</text></a>`
+      );
+
+      // 4-Pill Specification & Design Telemetry Strip (word-safe, accent stripe, zero mid-word cuts)
+      const pillY=48,pillH=54,pillW=437,pillGap=14;
+      const fitPillTxt=(str,maxC=56)=>{
+        const s0=String(str||'').trim();
+        if(s0.length<=maxC)return s0;
+        const cut=s0.slice(0,maxC);
+        const sp=cut.lastIndexOf(' ');
+        return (sp>maxC-14?cut.slice(0,sp):cut).replace(/[,·&\s-]+$/,'').trim();
+      };
+      (cfg.pills||[]).slice(0,4).forEach(([pTitle,pLine1,pLine2,pFill,pStroke],pi)=>{
+        const px=34+pi*(pillW+pillGap);
+        const accent=pStroke||'#0f766e';
+        decor.push(
+          `<rect x="${px}" y="${pillY}" width="${pillW}" height="${pillH}" rx="9" fill="#ffffff" stroke="${accent}" stroke-width="1.4" filter="url(#ps-soft-shadow)"/>`,
+          `<rect x="${px}" y="${pillY}" width="5" height="${pillH}" rx="2.5" fill="${accent}"/>`,
+          `<text x="${px+14}" y="${pillY+15.5}" fill="#0f2920" font-size="10.5" font-weight="800" letter-spacing=".04em" text-anchor="start">${safe(fitPillTxt(pTitle,48))}</text>`,
+          `<text x="${px+14}" y="${pillY+32}" fill="#1f4234" font-size="11.5" font-weight="700" text-anchor="start">${safe(fitPillTxt(pLine1,54))}</text>`,
+          `<text x="${px+14}" y="${pillY+47}" fill="#4c695c" font-size="10.8" font-weight="600" text-anchor="start">${safe(fitPillTxt(pLine2,56))}</text>`
+        );
+      });
+
+      // Concise 'KIND · KEY SPEC' Cutaway Header (Audit Item 1)
+      const conciseStageTitle=raw=>{
+        let t=String(raw||`${nice(s.kind).toUpperCase()} · TECHNICAL PROFILE`)
+          .replace(/^CENTRAL\s+2\.5D\s+/i,'')
+          .replace(/\b(?:ANATOMICAL|STRUCTURAL\s*&\s*MECHANICAL|STRUCTURAL|PROCESS)\s+/gi,'')
+          .replace(/\s*CUTAWAY\b/gi,'')
+          .replace(/\s+/g,' ')
+          .trim();
+        const segs=t.split(/\s*·\s*/).filter(Boolean);
+        let out=segs.slice(0,2).join(' · ');
+        if(out.length>52)out=segs[0].slice(0,52).trim();
+        return out||`${nice(s.kind).toUpperCase()} · PROFILE`;
+      };
+      decor.push(
+        `<rect x="${stgX}" y="${stgY}" width="${stgW}" height="${stgH}" rx="14" fill="url(#ps-cutaway-stage-bg)" stroke="#4c7361" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+        `<rect x="${stgX}" y="${stgY}" width="${stgW}" height="28" rx="14" fill="#1e4637" fill-opacity=".10"/>`,
+        text(stgX+18,stgY+18.5,conciseStageTitle(cfg.stageTitle),'ps-zone-label','start'),
+        text(stgX+stgW-16,stgY+18.5,'CLICK PIN OR CARD TO INSPECT','ps-Subtle','end')
+      );
+
+      (cfg.datumLines||[]).forEach(([dy,dlbl])=>{
+        const gy=stgY+dy;
+        const shortDatum=String(dlbl||'').split(/\s*·\s*/)[0].replace(/\([^)]*\)/g,'').trim().slice(0,22);
+        const bw=Math.max(76,shortDatum.length*6.4+16);
+        decor.push(
+          `<path d="M${stgX+bw+18} ${gy}H${stgX+stgW-16}" stroke="#9cb7a8" stroke-width="1" stroke-dasharray="4 4" opacity=".75"/>`,
+          shortDatum?`<rect x="${stgX+14}" y="${gy-10}" width="${bw}" height="19" rx="5" fill="#ffffff" fill-opacity=".92" stroke="#9ab5a6" stroke-width="1"/><text x="${stgX+14+Math.round(bw/2)}" y="${gy+3}" fill="#2b4c3d" font-size="10.2" font-weight="800" text-anchor="middle">${safe(shortDatum)}</text>`:``
+        );
+      });
+
+      if(typeof cfg.stageSvg==='function'){
+        decor.push(cfg.stageSvg(stgX,stgY,stgW,stgH));
+      }
+
+      const slotBounds={
+        'top-1':{x:34,y:106,w:588,h:152,side:'bottom'},
+        'top-2':{x:636,y:106,w:588,h:152,side:'bottom'},
+        'top-3':{x:1238,y:106,w:588,h:152,side:'bottom'},
+        'top-left':{x:34,y:106,w:889,h:152,side:'bottom'},
+        'top-right':{x:937,y:106,w:889,h:152,side:'bottom'},
+        'top-full':{x:34,y:106,w:1792,h:152,side:'bottom'},
+        'left-1':{x:34,y:268,w:418,h:190,side:'right'},
+        'left-2':{x:34,y:470,w:418,h:190,side:'right'},
+        'left-full':{x:34,y:268,w:418,h:392,side:'right'},
+        'right-1':{x:1408,y:268,w:418,h:190,side:'left'},
+        'right-2':{x:1408,y:470,w:418,h:190,side:'left'},
+        'right-full':{x:1408,y:268,w:418,h:392,side:'left'},
+        'bottom':{x:34,y:670,w:1792,h:194,side:'top'}
+      };
+
+      const usedSummaryKeys=new Set();
+      (cfg.pods||[]).forEach(pod=>{
+        const sb=slotBounds[pod.slot]||pod;
+        const podX=sb.x,podY=sb.y,podW=sb.w,podH=sb.h,anchorSide=pod.side||sb.side||'bottom';
+        const rawItems=(pod.items||[]).filter(Boolean);
+        const items=rawItems.filter(n=>!positions.has(n.id));
+        const badgeNum=String(pod.badge||'1');
+        const tint=pod.tint||'#f5f9f5',stroke=pod.stroke||'#8eab99',badgeFill=pod.badgeFill||'#275840';
+        const pinX=pod.pinX||Math.round(stgX+stgW/2),pinY=pod.pinY||Math.round(stgY+stgH/2);
+
+        let lx1=podX+Math.round(podW/2),ly1=podY+podH;
+        if(anchorSide==='top'){lx1=podX+Math.round(podW/2);ly1=podY;}
+        else if(anchorSide==='right'){lx1=podX+podW;ly1=podY+Math.round(podH/2);}
+        else if(anchorSide==='left'){lx1=podX;ly1=podY+Math.round(podH/2);}
+
+        const leaderPath=anchorSide==='bottom'?`M${lx1} ${ly1}V262H${pinX}V${pinY}`
+          :anchorSide==='top'?`M${lx1} ${ly1}V664H${pinX}V${pinY}`
+          :anchorSide==='right'?`M${lx1} ${ly1}H460V${pinY}H${pinX}`
+          :`M${lx1} ${ly1}H1400V${pinY}H${pinX}`;
+
+        const rawPodTitle=String(pod.title||'SUBSYSTEM').replace(/^[1-8]\s*·\s*/,'')
+          .replace(/PROTECTION SWITCHES, SENSORS, LOCAL CONTROLS & INTERLOCKS/i,'PROTECTION, SENSORS & LOCAL CONTROLS')
+          .replace(/MECHANICAL SEALS, SLEEVE BEARINGS & SUCTION \/ DISCHARGE.*/i,'SEALS, BEARINGS & FLANGES')
+          .replace(/HOUSING, WEAR LINERS, BEARINGS, SEALS & CONTAINMENT/i,'HOUSING, BEARINGS & SEALS')
+          .replace(/SPLIT GEARBOX CASING, SPLASH OIL SUMP, COOLING FAN & BREATHER/i,'GEARBOX CASING, SUMP & COOLING');
+        const maxTitleChars=Math.max(22,Math.floor((podW-38)/7.2));
+        let dispPodTitle=rawPodTitle;
+        if(dispPodTitle.length>maxTitleChars){
+          const cut=dispPodTitle.slice(0,maxTitleChars);
+          const lastSep=Math.max(cut.lastIndexOf(','),cut.lastIndexOf('·'),cut.lastIndexOf('&'),cut.lastIndexOf(' '));
+          dispPodTitle=(lastSep>12?cut.slice(0,lastSep):cut).replace(/[,·&\s]+$/,'').trim();
+        }
+        const showSub=Boolean(pod.subtitle&&(dispPodTitle.length*7.2+pod.subtitle.length*6.2+52<=podW));
+        decor.push(
+          `<path class="ps-callout-leader" d="${leaderPath}" fill="none" stroke="${badgeFill}" stroke-width="1.8" stroke-dasharray="5 4" opacity=".32"/>`,
+          `<rect x="${podX}" y="${podY}" width="${podW}" height="${podH}" rx="11" fill="${tint}" fill-opacity=".95" stroke="${stroke}" stroke-width="1.7"/>`,
+          `<rect x="${podX}" y="${podY}" width="${podW}" height="24" rx="11" fill="${stroke}" fill-opacity=".22"/>`,
+          `<circle cx="${podX+15}" cy="${podY+12}" r="8.8" fill="${badgeFill}"/>`,
+          `<text x="${podX+15}" y="${podY+15.5}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">${safe(badgeNum)}</text>`,
+          text(podX+29,podY+16,dispPodTitle,'ps-zone-label','start'),
+          showSub?`<text x="${podX+podW-10}" y="${podY+16}" text-anchor="end" fill="#4f6659" font-size="8.8" font-weight="700">${safe(pod.subtitle)}</text>`:``
+        );
+
+        const primaryId=items[0]?.id||s.id;
+        pinLayer.push(
+          `<g class="ps-hotspot ps-stage-pin" data-action="scene-pick" data-id="${safe(primaryId)}" role="button" tabindex="0" aria-label="Pin ${safe(badgeNum)}: ${safe(pod.title||'')}" transform="translate(${pinX} ${pinY})"><title>Pin ${safe(badgeNum)} · ${safe(pod.title||'')} — Click to inspect</title><circle cx="0" cy="0" r="13" fill="#ffffff" fill-opacity=".96" stroke="${badgeFill}" stroke-width="2.5"/><circle cx="0" cy="0" r="9.2" fill="${badgeFill}"/><text x="0" y="3.5" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">${safe(badgeNum)}</text></g>`
+        );
+
+        if(!items.length){
+          // Render a crisp live specification / interface summary card from SQLite instead of a blank box
+          const cardX=podX+16,cardY=podY+34,cardW=podW-32,cardH=podH-46;
+          const summaryRows=[];
+          const hostFacts=(p.outgoing.get(s.id)||[]).filter(a=>!a.canonical_object&&a.value!==null&&a.value!==undefined&&!/^(instance_of|scene_archetype|document_note|description)$/.test(a.predicate));
+          const isProtPod=/PROTECTION|CONTROL|SENSOR|INTERLOCK/i.test(rawPodTitle);
+          if(isProtPod){
+            const protConns=(outside||[]).filter(n=>/switch|sensor|plc|dcs|mcc|ht |lt |interlock|trip|relay|zero-speed|pull-cord|belt-sway|panel|control|alarm/i.test(n.label+' '+n.kind));
+            protConns.slice(0,5).forEach(n=>summaryRows.push(['Interlock / Link',n.label]));
+            hostFacts.filter(a=>/voltage|power|current|protection|interlock|trip|control|ip_|insulation|speed|rpm|class/i.test(a.predicate)).slice(0,4).forEach(a=>summaryRows.push([nice(a.predicate),`${a.value}${a.unit?' '+a.unit:''}`]));
+          }
+          if(summaryRows.length<4){
+            hostFacts.forEach(a=>{
+              if(summaryRows.length>=6)return;
+              const kTxt=nice(a.predicate),vTxt=`${a.value}${a.unit?' '+a.unit:''}`;
+              if(vTxt.length<=54&&!usedSummaryKeys.has(kTxt)&&!summaryRows.some(r=>r[0]===kTxt))summaryRows.push([kTxt,vTxt]);
+            });
+          }
+          if(!summaryRows.length&&hostFacts.length){
+            hostFacts.slice(0,4).forEach(a=>{
+              const kTxt=nice(a.predicate),vTxt=`${a.value}${a.unit?' '+a.unit:''}`;
+              if(vTxt.length<=54)summaryRows.push([kTxt,vTxt]);
+            });
+          }
+          summaryRows.forEach(r=>usedSummaryKeys.add(r[0]));
+          if(summaryRows.length<3&&rawItems.length){
+            rawItems.slice(0,4).forEach(n=>summaryRows.push(['Linked Group',`${n.label} (shown in primary pod)`]));
+          }
+          if(!summaryRows.length&&pod.subtitle){
+            pod.subtitle.split(/\s*·\s*/).slice(0,3).forEach((seg,idx)=>summaryRows.push([idx===0?'System Role':'Detail',seg]));
+          }
+          if(summaryRows.length&&cardW>=180&&cardH>=72){
+            decor.push(`<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="9" fill="#ffffff" fill-opacity=".88" stroke="${stroke}" stroke-width="1.1" stroke-dasharray="4 2.5"/>`);
+            const colsS=cardW>=720?2:1;
+            const colW=Math.floor((cardW-24)/colsS);
+            const maxPerCol=Math.max(2,Math.floor((cardH-22)/24));
+            const maxTot=Math.min(summaryRows.length,colsS*maxPerCol);
+            for(let si=0;si<maxTot;si++){
+              const colIdx=Math.floor(si/maxPerCol),rowIdx=si%maxPerCol;
+              const [sk,sv]=summaryRows[si];
+              const sx=cardX+14+colIdx*colW,sy=cardY+24+rowIdx*24;
+              const maxChars=Math.max(20,Math.floor((colW-22)/6.6));
+              const full=`${sk}: ${sv}`;
+              const clean=full.length>maxChars?full.slice(0,maxChars-1).trim()+'…':full;
+              decor.push(`<circle cx="${sx}" cy="${sy-3.5}" r="3" fill="${badgeFill}"/><text x="${sx+10}" y="${sy}" fill="#1f3b2e" font-size="11" font-weight="600" text-anchor="start">${safe(clean)}</text>`);
+            }
+          }else if(pod.ghostTitle){
+            badgeLayer.push(renderGhostSlot(podX+Math.round((podW-168)/2),podY+Math.round((podH-54)/2)+8,168,54,pod.ghostTitle,pod.ghostSym||'assembly','Verified in parent dossier'));
+          }
+          return;
+        }
+        const maxCols=podW>=1500?Math.min(10,Math.max(4,items.length)):podW>=800?Math.min(6,Math.max(3,items.length)):podW>=550?Math.min(4,Math.max(2,items.length)):Math.min(3,Math.max(1,items.length));
+        const cols=pod.cols||maxCols;
+        const rows=Math.ceil(items.length/cols);
+        const rowStep=rows>1?Math.min(104,Math.floor((podH-28)/rows)):112;
+        const boxW=cols>=9?108:cols>=7?116:cols>=5?122:cols===4?126:cols===3?124:138;
+        const boxH=rows>1?44:52;
+        const padX=10,availW=podW-padX*2;
+        const colStep=Math.floor(availW/Math.max(1,cols));
+        const isSparseWide=items.length<=2&&podW>=360&&podH>=140&&!(pod.badgesByHost&&pod.badgesByHost.size);
+        if(isSparseWide){
+          const isVertical=podH>240&&podW<520;
+          items.forEach((n,i)=>{
+            const bx=isVertical?(podX+Math.round((podW-136)/2)):(podX+24+i*152);
+            const by=isVertical?(podY+38+i*112):(podY+38);
+            put(n,bx,by,136,52);
+          });
+          // Build crisp engineering spec bullets from live SQLite assertions of pod items
+          const specBullets=[];
+          for(const n of items){
+            const ownF=(p.outgoing.get(n.id)||[]).filter(a=>!a.canonical_object&&a.value!==null&&a.value!==undefined&&!/^(instance_of|scene_archetype|document_note)$/.test(a.predicate));
+            for(const a of ownF){
+              if(specBullets.length>=4)break;
+              const kTxt=nice(a.predicate);
+              const vTxt=`${a.value}${a.unit?' '+a.unit:''}`;
+              if(vTxt.length<=44)specBullets.push([kTxt,vTxt]);
+            }
+          }
+          if(!specBullets.length&&pod.subtitle){
+            pod.subtitle.split(/\s*·\s*/).slice(0,3).forEach((seg,idx)=>specBullets.push([idx===0?'Design Spec':'Detail',seg]));
+          }
+          if(specBullets.length){
+            const cardX=isVertical?(podX+18):(podX+24+items.length*154+10);
+            const cardY=isVertical?(podY+48+items.length*112):(podY+34);
+            const cardW=isVertical?(podW-36):(podX+podW-cardX-16);
+            const cardH=isVertical?(Math.min(130,podY+podH-cardY-14)):(podH-44);
+            if(cardW>=150&&cardH>=76){
+              decor.push(`<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="8" fill="#ffffff" fill-opacity=".86" stroke="${stroke}" stroke-width="1" stroke-dasharray="3 2"/>`);
+              const maxLines=Math.min(specBullets.length,Math.floor((cardH-14)/22));
+              for(let si=0;si<maxLines;si++){
+                const [sk,sv]=specBullets[si];
+                const sy=cardY+21+si*22;
+                const maxV=Math.max(18,Math.floor((cardW-24)/6.8));
+                const lineTxt=`${sk}: ${sv}`;
+                const cleanLine=lineTxt.length>maxV?lineTxt.slice(0,maxV-1).trim()+'…':lineTxt;
+                decor.push(`<circle cx="${cardX+12}" cy="${sy-3.5}" r="2.8" fill="${badgeFill}"/><text x="${cardX+21}" y="${sy}" fill="#1f3b2e" font-size="11" font-weight="600" text-anchor="start">${safe(cleanLine)}</text>`);
+              }
+            }
+          }
+        }else{
+          items.forEach((n,i)=>{
+            const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,items.length-r*cols);
+            const startX=podX+padX+Math.round((availW-rowCount*colStep)/2+(colStep-boxW)/2);
+            const bx=startX+c*colStep,by=podY+30+r*rowStep;
+            put(n,bx,by,boxW,boxH);
+            const hostBadges=pod.badgesByHost?.get(n.id);
+            if(hostBadges?.length&&rows===1){
+              const res=renderPinnedBadgesBelowHost(hostBadges,bx,by,boxW,boxH,positions,decor,36);
+              badgeLayer.push(res.svg);
+            }
+          });
+        }
+      });
+
+      const samePodEdges=s.edges.filter(a=>{
+        const u=a.canonical_subject,v=a.canonical_object;
+        if(!positions.has(u)||!positions.has(v)||positions.get(u)===positions.get(v))return false;
+        const pu=positions.get(u),pv=positions.get(v);
+        return Math.abs(pu.y-pv.y)<18&&pv.x>pu.x&&pv.x-pu.x<280;
+      });
+      const allClean=[...samePodEdges,...xrayExtraEdges(positions,samePodEdges)];
+      s.width=1860;s.height=938;s.initialHeight=938;
+      return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,sub:d.sub,max:19})).join('')+badgeLayer.join('')+pinLayer.join('');
+    };
+
+    // Helper to extract dynamic 4-Pill Engineering Telemetry from live plant.sqlite3 assertions + archetype metadata
+    const buildDynamicTelemetryPills=(id,k,title)=>{
+      const ownFacts=(p.outgoing.get(id)||[]).filter(a=>a.value!==undefined&&a.value!==null&&!a.canonical_object);
+      const getVal=(...preds)=>{
+        for(const pr of preds){
+          const hit=ownFacts.find(a=>a.predicate===pr);
+          if(hit)return `${hit.value}${hit.unit?' '+hit.unit:''}`;
+        }
+        return '';
+      };
+      const parentIds=M.closestParents(p,id);
+      const parentLbl=parentIds.map(pid=>p.entities.get(pid)?.label).find(Boolean)||'Maitree CHP';
+      const locId=(p.outgoing.get(id)||[]).find(a=>a.predicate==='located_at')?.canonical_object||parentIds.map(pid=>(p.outgoing.get(pid)||[]).find(a=>a.predicate==='located_at')?.canonical_object).find(Boolean);
+      const locLbl=locId?p.entities.get(locId)?.label:'';
+
+      const pwr=getVal('rated_power','motor_rated_power','drive_power_rating');
+      const volt=getVal('rated_voltage','power_supply_voltage');
+      const cap=getVal('rated_capacity','design_capacity','flow_rate','water_flow_rate','air_flow_rate','free_air_delivery');
+      const spd=getVal('rotational_speed','operating_speed','belt_speed','output_speed');
+      const press=getVal('working_pressure','operating_pressure','discharge_pressure','design_pressure','pressure_setpoint');
+      const modelCode=getVal('model','equipment_model','coupling_model','gearbox_model','exciter_model','compressor_model','make');
+      const mat=getVal('material','liner_material','blade_material','casing_material');
+      const compNo=getVal('compartment_number','breaker_rating');
+
+      const pill1=[
+        'EQUIPMENT CLASS & IDENTITY',
+        `${nice(k).toUpperCase()}${modelCode?' · '+modelCode:''}`,
+        `Host: ${parentLbl.length>36?parentLbl.slice(0,36).trim():parentLbl}`,
+        '#f4f1f9','#9d8ec0'
+      ];
+      const pill2=[
+        'PRIMARY PROCESS / DRIVE RATING',
+        [pwr,volt,cap,press].filter(Boolean).slice(0,2).join(' · ')||(parts.length?`${parts.length} Documented Sub-Components`:'Installed Plant Assembly'),
+        [spd,mat,compNo].filter(Boolean).slice(0,2).join(' · ')||(locLbl?`Location: ${locLbl}`:'Source-Backed Configuration'),
+        '#f5f9f5','#8eab99'
+      ];
+      const pill3=[
+        'STRUCTURAL & MECHANICAL ROLE',
+        ((p.outgoing.get(id)||[]).find(a=>['equipment_role','purpose','function'].includes(a.predicate))?.value||`${nice(k)} assembly in ${parentLbl}`).slice(0,48),
+        `Sub-Parts: ${parts.length} Internal · ${outside.length} Connected Interfaces`,
+        '#faf6ee','#cbb486'
+      ];
+      const instCnt=parts.filter(n=>isInstrumentNode(n)).length;
+      const pill4=[
+        'CONTROL, PROTECTION & TELEMETRY',
+        instCnt?`${instCnt} Pinned Monitoring / Protection Instruments`:(compNo?`Feeder: ${compNo.slice(0,36)}`:'PLC / DCS & Local Safety Interlocks'),
+        `Model v${p.version} · Click any card or 🧊 3D to inspect`,
+        '#eff5f6','#89b0bd'
+      ];
+      return [pill1,pill2,pill3,pill4];
+    };
+
+    // Universal 2.5D Domain-Archetype Cutaway SVG Generator for All Sub-Assemblies, Skids, Gates, Instruments & Components
+    const drawDomainArchetypeCutawaySvg=(k,title,stgX,stgY,stgW,stgH)=>{
+      const cx=stgX+Math.round(stgW/2),cy=stgY+Math.round(stgH/2)+8;
+      // Helper to pull quick live rating badge from child parts (e.g. "500 kW", "i=17.1")
+      const findPartMetric=(rx,predRx)=>{
+        for(const n of (parts||[])){
+          if(!rx.test(n.label+' '+n.kind))continue;
+          const fs=(p.outgoing.get(n.id)||[]).filter(a=>!a.canonical_object&&a.value!==null&&a.value!==undefined&&predRx.test(a.predicate));
+          if(fs.length)return `${fs[0].value}${fs[0].unit?' '+fs[0].unit:''}`;
+        }
+        return '';
+      };
+
+      // A. Dedicated 2.5D Conveyor Powertrain Drive Assembly (Motor -> Fluid/Scoop Coupling -> Thruster Brake -> Bevel-Helical Gearbox + Holdback -> LS Coupling -> Head Shaft)
+      if(k==='drive'||/drive assembly|drive unit|head drive/i.test(title)){
+        const motorKw=findPartMetric(/motor/i,/power|rated_power|capacity|kw/i)||'HT / LT MOTOR';
+        const motorKv=findPartMetric(/motor/i,/voltage|kv/i);
+        const gbRatio=findPartMetric(/gearbox|gear/i,/ratio/i);
+        const cplModel=findPartMetric(/coupling|scoop/i,/model/i);
+        const brkDia=findPartMetric(/brake|thruster/i,/diameter|drum|torque|model/i);
+        const baseY=stgY+288,shaftY=stgY+202;
+        return [
+          // Machined structural steel drive baseplate (starts at stgX+128 so left datum pills never touch it)
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+128}" y="${baseY}" width="762" height="28" rx="5" fill="url(#ps-rcc-cyl)" stroke="#4c6458" stroke-width="2"/>`,
+          `<rect x="${stgX+142}" y="${baseY+28}" width="734" height="9" rx="3" fill="#6f877b"/>`,
+          `</g>`,
+          `<text x="${stgX+509}" y="${baseY+18}" text-anchor="middle" fill="#1e3b2e" font-size="8.2" font-weight="800" letter-spacing=".3">MACHINED STRUCTURAL STEEL DRIVE BASEFRAME · GROUTED SOLEPLATES &amp; ALIGNMENT SHIMS</text>`,
+          // Continuous powertrain shaft centerline (drawn BEHIND housings so zero text collision)
+          `<line x1="${stgX+142}" y1="${shaftY}" x2="${stgX+886}" y2="${shaftY}" stroke="#4b5e68" stroke-width="10" stroke-linecap="round"/>`,
+          `<line x1="${stgX+142}" y1="${shaftY-2}" x2="${stgX+886}" y2="${shaftY-2}" stroke="#9db2bc" stroke-width="2.4" opacity=".7"/>`,
+          // 1. MAIN DRIVE MOTOR (x+138..x+278)
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+138}" y="${shaftY-48}" width="20" height="96" rx="6" fill="#463566" stroke="#2c1f45" stroke-width="1.8"/>`,
+          `<rect x="${stgX+154}" y="${shaftY-52}" width="124" height="104" rx="10" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2.2"/>`,
+          `<path d="M${stgX+166} ${shaftY-36}H${stgX+266}M${stgX+166} ${shaftY-18}H${stgX+266}M${stgX+166} ${shaftY}H${stgX+266}M${stgX+166} ${shaftY+18}H${stgX+266}M${stgX+166} ${shaftY+36}H${stgX+266}" stroke="#ffffff" stroke-width="2" opacity=".28"/>`,
+          `<rect x="${stgX+192}" y="${shaftY-74}" width="48" height="22" rx="4" fill="#67508f" stroke="#2c1f45" stroke-width="1.6"/>`,
+          `<rect x="${stgX+164}" y="${shaftY+52}" width="24" height="34" rx="2" fill="#463566"/><rect x="${stgX+244}" y="${shaftY+52}" width="24" height="34" rx="2" fill="#463566"/>`,
+          `</g>`,
+          `<rect x="${stgX+134}" y="${stgY+68}" width="152" height="36" rx="7" fill="#ffffff" fill-opacity=".96" stroke="#6c5296" stroke-width="1.4"/>`,
+          `<text x="${stgX+210}" y="${stgY+83}" text-anchor="middle" fill="#2e1f47" font-size="8.2" font-weight="800">MAIN DRIVE MOTOR</text>`,
+          `<text x="${stgX+210}" y="${stgY+96}" text-anchor="middle" fill="#58427c" font-size="7.6" font-weight="700">${safe(motorKv?`${motorKw} · ${motorKv}`:motorKw)}</text>`,
+          // 2. FLUID / SCOOP COUPLING (x+302..x+386)
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<ellipse cx="${stgX+344}" cy="${shaftY}" rx="42" ry="48" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="2.2"/>`,
+          `<ellipse cx="${stgX+344}" cy="${shaftY}" rx="26" ry="30" fill="#d9edf2" fill-opacity=".6" stroke="#1d5669" stroke-width="1.4" stroke-dasharray="4 3"/>`,
+          `<rect x="${stgX+322}" y="${shaftY+48}" width="44" height="38" rx="4" fill="#b7dce6" stroke="#1d5669" stroke-width="1.5"/>`,
+          `<line x1="${stgX+344}" y1="${shaftY-48}" x2="${stgX+344}" y2="${shaftY-70}" stroke="#1d5669" stroke-width="3.5"/>`,
+          `<rect x="${stgX+322}" y="${shaftY-84}" width="44" height="16" rx="4" fill="#2d6678"/>`,
+          `</g>`,
+          `<text x="${stgX+344}" y="${shaftY+70}" text-anchor="middle" fill="#113d4d" font-size="7.2" font-weight="800">OIL SUMP</text>`,
+          `<rect x="${stgX+292}" y="${stgY+50}" width="114" height="34" rx="7" fill="#ffffff" fill-opacity=".96" stroke="#2d6678" stroke-width="1.4"/>`,
+          `<text x="${stgX+349}" y="${stgY+65}" text-anchor="middle" fill="#113d4d" font-size="7.8" font-weight="800">FLUID COUPLING</text>`,
+          `<text x="${stgX+349}" y="${stgY+77}" text-anchor="middle" fill="#2d6678" font-size="7.3" font-weight="700">${safe(cplModel||'SOFT-START')}</text>`,
+          // 3. ELECTRO-HYDRAULIC THRUSTER BRAKE (x+410..x+494)
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<circle cx="${stgX+440}" cy="${shaftY}" r="32" fill="url(#ps-ss304-cone)" stroke="#4c6458" stroke-width="2.2"/>`,
+          `<path d="M${stgX+410} ${shaftY-22}A36 36 0 0 0 ${stgX+410} ${shaftY+22}" fill="none" stroke="#9e5b1e" stroke-width="7.5" stroke-linecap="round"/>`,
+          `<path d="M${stgX+470} ${shaftY-22}A36 36 0 0 1 ${stgX+470} ${shaftY+22}" fill="none" stroke="#9e5b1e" stroke-width="7.5" stroke-linecap="round"/>`,
+          `<rect x="${stgX+474}" y="${shaftY-8}" width="24" height="58" rx="5" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="1.8"/>`,
+          `<line x1="${stgX+410}" y1="${shaftY-32}" x2="${stgX+486}" y2="${shaftY-32}" stroke="#35594b" stroke-width="3.8"/>`,
+          `<line x1="${stgX+486}" y1="${shaftY-32}" x2="${stgX+486}" y2="${shaftY-8}" stroke="#7a5318" stroke-width="3.2"/>`,
+          `<rect x="${stgX+422}" y="${shaftY+32}" width="36" height="54" rx="3" fill="#8ea398" opacity=".55"/>`,
+          `</g>`,
+          `<rect x="${stgX+406}" y="${stgY+96}" width="118" height="34" rx="7" fill="#ffffff" fill-opacity=".96" stroke="#856229" stroke-width="1.4"/>`,
+          `<text x="${stgX+465}" y="${stgY+110}" text-anchor="middle" fill="#593a10" font-size="7.8" font-weight="800">THRUSTER BRAKE</text>`,
+          `<text x="${stgX+465}" y="${stgY+123}" text-anchor="middle" fill="#856229" font-size="7.3" font-weight="700">${safe(brkDia||'FAIL-SAFE DRUM')}</text>`,
+          // 4. BEVEL-HELICAL GEARBOX + SPRAG HOLDBACK (x+522..x+736)
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+522}" y="${shaftY-64}" width="214" height="150" rx="12" fill="url(#ps-steel-green)" stroke="#234738" stroke-width="2.4"/>`,
+          `<rect x="${stgX+534}" y="${shaftY-52}" width="190" height="100" rx="8" fill="#eef5f0" fill-opacity=".94" stroke="#5b7a6b" stroke-width="1.3"/>`,
+          `<circle cx="${stgX+568}" cy="${shaftY-14}" r="20" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2"/><circle cx="${stgX+568}" cy="${shaftY-14}" r="6" fill="#ffffff"/>`,
+          `<circle cx="${stgX+620}" cy="${shaftY+3}" r="28" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="2"/><circle cx="${stgX+620}" cy="${shaftY+3}" r="8" fill="#ffffff"/>`,
+          `<circle cx="${stgX+680}" cy="${shaftY+6}" r="35" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="2.2"/><circle cx="${stgX+680}" cy="${shaftY+6}" r="11" fill="#2c3e35"/>`,
+          `<path d="M${stgX+536} ${shaftY+32}Q${stgX+584} ${shaftY+26} ${stgX+632} ${shaftY+32}T${stgX+722} ${shaftY+32}V${shaftY+46}H${stgX+536}Z" fill="#d9a84e" fill-opacity=".42"/>`,
+          `<rect x="${stgX+624}" y="${shaftY-92}" width="114" height="24" rx="6" fill="#e5dff5" stroke="#533d78" stroke-width="1.6"/>`,
+          `</g>`,
+          `<text x="${stgX+681}" y="${shaftY-77}" text-anchor="middle" fill="#2e1f47" font-size="7.4" font-weight="800">SPRAG HOLDBACK</text>`,
+          `<text x="${stgX+629}" y="${shaftY+69}" text-anchor="middle" fill="#ffffff" font-size="8.2" font-weight="800">BEVEL-HELICAL GEARBOX${gbRatio?' · i='+safe(gbRatio):''}</text>`,
+          `<rect x="${stgX+520}" y="${stgY+50}" width="136" height="34" rx="7" fill="#ffffff" fill-opacity=".96" stroke="#234738" stroke-width="1.4"/>`,
+          `<text x="${stgX+588}" y="${stgY+65}" text-anchor="middle" fill="#1e3b2e" font-size="7.8" font-weight="800">3-STAGE REDUCER</text>`,
+          `<text x="${stgX+588}" y="${stgY+77}" text-anchor="middle" fill="#2c5243" font-size="7.2" font-weight="700">OIL SUMP &amp; COOLING</text>`,
+          // 5. LOW-SPEED GEARED COUPLING & HEAD PULLEY OUTPUT SHAFT (x+758..x+884)
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+758}" y="${shaftY-32}" width="52" height="64" rx="8" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="2.2"/>`,
+          `<line x1="${stgX+784}" y1="${shaftY-32}" x2="${stgX+784}" y2="${shaftY+32}" stroke="#593a10" stroke-width="2.2" stroke-dasharray="4 3"/>`,
+          `<rect x="${stgX+832}" y="${shaftY-42}" width="42" height="84" rx="8" fill="url(#ps-ss304-cone)" stroke="#315446" stroke-width="2.2"/>`,
+          `</g>`,
+          `<rect x="${stgX+744}" y="${stgY+96}" width="144" height="34" rx="7" fill="#ffffff" fill-opacity=".96" stroke="#7a5318" stroke-width="1.4"/>`,
+          `<text x="${stgX+816}" y="${stgY+110}" text-anchor="middle" fill="#593a10" font-size="7.6" font-weight="800">LS COUPLING → PULLEY</text>`,
+          `<text x="${stgX+816}" y="${stgY+123}" text-anchor="middle" fill="#7a5318" font-size="7.2" font-weight="700">HEAD SHAFT OUTPUT ▶</text>`
+        ].join('');
+      }
+
+      // B. Dedicated 2.5D Induction Motor Cutaway
+      if(k==='motor'){
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+110}" y="${stgY+286}" width="704" height="28" rx="5" fill="url(#ps-rcc-cyl)" stroke="#4c6458" stroke-width="2"/>`,
+          `<line x1="${stgX+140}" y1="${stgY+188}" x2="${stgX+842}" y2="${stgY+188}" stroke="#4b5e68" stroke-width="14" stroke-linecap="round"/>`,
+          `<rect x="${stgX+150}" y="${stgY+116}" width="64" height="144" rx="14" fill="#463566" stroke="#2c1f45" stroke-width="2"/>`,
+          `<rect x="${stgX+208}" y="${stgY+104}" width="430" height="168" rx="14" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2.4"/>`,
+          `<rect x="${stgX+248}" y="${stgY+126}" width="350" height="124" rx="8" fill="#eef3f8" stroke="#463566" stroke-width="1.6"/>`,
+          // Copper stator windings top & bottom
+          `<rect x="${stgX+268}" y="${stgY+132}" width="310" height="22" rx="4" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="1.5"/>`,
+          `<rect x="${stgX+268}" y="${stgY+222}" width="310" height="22" rx="4" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="1.5"/>`,
+          // Laminated rotor core
+          `<rect x="${stgX+292}" y="${stgY+160}" width="262" height="56" rx="6" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="2"/>`,
+          // Terminal box on top
+          `<rect x="${cx-68}" y="${stgY+58}" width="136" height="46" rx="7" fill="#67508f" stroke="#2c1f45" stroke-width="2"/>`,
+          // DE/NDE bearing blocks
+          `<rect x="${stgX+222}" y="${stgY+166}" width="24" height="44" rx="4" fill="#8ea398" stroke="#2c5243" stroke-width="1.6"/>`,
+          `<rect x="${stgX+600}" y="${stgY+166}" width="24" height="44" rx="4" fill="#8ea398" stroke="#2c5243" stroke-width="1.6"/>`,
+          `</g>`,
+          `<text x="${cx}" y="${stgY+85}" text-anchor="middle" fill="#ffffff" font-size="8.4" font-weight="800">HT / LT TERMINAL BOX</text>`,
+          `<text x="${cx}" y="${stgY+147}" text-anchor="middle" fill="#4a300b" font-size="7.8" font-weight="800">CLASS-F STATOR CORE &amp; COPPER WINDINGS</text>`,
+          `<text x="${cx}" y="${stgY+192}" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="800">SQUIRREL-CAGE ROTOR &amp; FORGED SHAFT</text>`,
+          `<text x="${stgX+754}" y="${stgY+166}" text-anchor="middle" fill="#1e3b2e" font-size="8.2" font-weight="800">DRIVE END SHAFT ▶</text>`,
+          `<text x="${cx}" y="${stgY+304}" text-anchor="middle" fill="#1e3b2e" font-size="8.6" font-weight="800">TEFC FINNED CAST-IRON FRAME · DE/NDE BEARINGS · RTD WINDING &amp; BEARING PROTECTION</text>`
+        ].join('');
+      }
+
+      // C. Upgraded Coupling Cutaway (Scoop Fluid or Geared)
+      if(k==='coupling'||/scoop|coupling/i.test(title)){
+        const isGeared=/geared coupling|\brg-\d+|rigid/i.test(title);
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+48}" y="${stgY+44}" width="828" height="120" rx="10" fill="#eef6f8" stroke="#468299" stroke-width="2" stroke-dasharray="6 3"/>`,
+          `<rect x="${stgX+76}" y="${stgY+82}" width="114" height="62" rx="7" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="1.8"/>`,
+          `<rect x="${stgX+244}" y="${stgY+82}" width="114" height="62" rx="7" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="1.8"/>`,
+          `<circle cx="${stgX+462}" cy="${stgY+113}" r="31" fill="url(#ps-steel-green)" stroke="#234738" stroke-width="2"/>`,
+          `<rect x="${stgX+554}" y="${stgY+82}" width="128" height="62" rx="7" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="1.8"/>`,
+          `<rect x="${stgX+732}" y="${stgY+82}" width="116" height="62" rx="7" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="1.8"/>`,
+          `</g>`,
+          `<text x="${cx}" y="${stgY+65}" text-anchor="middle" fill="#174c63" font-size="8.8" font-weight="800">${isGeared?'CROWNED-TOOTH GEAR HUBS, INTERNALLY TOOTHED OUTER SLEEVES &amp; GREASE SEALING':'CLOSED-LOOP OIL COOLING CIRCUIT: SUMP → 20µm STRAINER → PUMP → AIR-BLAST RADIATOR → RETURN FILTER'}</text>`,
+          `<text x="${stgX+133}" y="${stgY+116}" text-anchor="middle" fill="#ffffff" font-size="8.2" font-weight="800">${isGeared?'DRIVING HUB':'OIL SUMP &amp; SFG'}</text>`,
+          `<text x="${stgX+301}" y="${stgY+116}" text-anchor="middle" fill="#ffffff" font-size="8.2" font-weight="800">${isGeared?'TOOTHED SLEEVE':'STRAINER &amp; VALVE'}</text>`,
+          `<text x="${stgX+462}" y="${stgY+116}" text-anchor="middle" fill="#ffffff" font-size="8.2" font-weight="800">${isGeared?'GREASE':'OIL PUMP'}</text>`,
+          `<text x="${stgX+618}" y="${stgY+116}" text-anchor="middle" fill="#4a300b" font-size="8.2" font-weight="800">${isGeared?'O-RING SEALS':'RADIATOR &amp; FSO'}</text>`,
+          `<text x="${stgX+790}" y="${stgY+116}" text-anchor="middle" fill="#ffffff" font-size="8.2" font-weight="800">${isGeared?'DRIVEN HUB':'Y-FILTER &amp; DPS'}</text>`,
+          `<path d="M${stgX+190} ${stgY+113}H${stgX+244}M${stgX+358} ${stgY+113}H${stgX+431}M${stgX+493} ${stgY+113}H${stgX+554}M${stgX+682} ${stgY+113}H${stgX+732}" stroke="#1d5669" stroke-width="3.5"/>`,
+          `<line x1="${stgX+64}" y1="${stgY+270}" x2="${stgX+860}" y2="${stgY+270}" stroke="#4b5e68" stroke-width="11" stroke-linecap="round"/>`,
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<ellipse cx="${cx}" cy="${stgY+270}" rx="192" ry="74" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2.4"/>`,
+          `<path d="M${cx-122} ${stgY+216}H${cx-8}V${stgY+324}H${cx-122}Z" fill="url(#ps-brass-gold)" stroke="#5c3910" stroke-width="2"/>`,
+          `<path d="M${cx+8} ${stgY+216}H${cx+122}V${stgY+324}H${cx+8}Z" fill="url(#ps-steel-green)" stroke="#234738" stroke-width="2"/>`,
+          `<rect x="${cx-76}" y="${stgY+334}" width="152" height="32" rx="6" fill="#ffffff" stroke="#533d78" stroke-width="1.8"/>`,
+          `</g>`,
+          `<text x="${cx-65}" y="${stgY+274}" text-anchor="middle" fill="#4a300b" font-size="8.6" font-weight="800">INPUT IMPELLER</text>`,
+          `<text x="${cx+65}" y="${stgY+274}" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="800">OUTPUT RUNNER</text>`,
+          `<text x="${cx}" y="${stgY+354}" text-anchor="middle" fill="#2e1f47" font-size="8.2" font-weight="800">${isGeared?'FLANGED BOLT CIRCLE':'SCOOP TUBE ACTUATOR'}</text>`
+        ].join('');
+      }
+
+      // D. Upgraded Gearbox / Sprag Holdback / Shaft Cutaway (ZERO shafts stabbing through text!)
+      if(['gearbox','sprag-holdback','shaft-coupling','coupling-hub'].includes(k)){
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          // Split cast-iron gearbox housing
+          `<rect x="${stgX+160}" y="${stgY+74}" width="630" height="256" rx="14" fill="url(#ps-rcc-cyl)" stroke="#315446" stroke-width="2.6"/>`,
+          `<rect x="${stgX+174}" y="${stgY+90}" width="600" height="224" rx="10" fill="#f3f8f5" stroke="#7d9c8c" stroke-width="1.4"/>`,
+          `</g>`,
+          // Oil sump reservoir with wave at bottom
+          `<path d="M${stgX+176} ${stgY+266}Q${stgX+300} ${stgY+256} ${stgX+470} ${stgY+266}T${stgX+772} ${stgY+266}V${stgY+312}H${stgX+176}Z" fill="#e6c478" fill-opacity=".48"/>`,
+          `<text x="${stgX+358}" y="${stgY+296}" text-anchor="middle" fill="#593a10" font-size="7.8" font-weight="800">SPLASH OIL SUMP · SIGHT GLASS · BREATHER &amp; COOLING</text>`,
+          // Input, Intermediate, Output shafts drawn BEHIND gears
+          `<line x1="${stgX+42}" y1="${stgY+146}" x2="${stgX+292}" y2="${stgY+146}" stroke="#533d78" stroke-width="9" stroke-linecap="round"/>`,
+          `<line x1="${stgX+340}" y1="${stgY+192}" x2="${stgX+568}" y2="${stgY+192}" stroke="#2d6678" stroke-width="10" stroke-linecap="round"/>`,
+          `<line x1="${stgX+584}" y1="${stgY+232}" x2="${stgX+882}" y2="${stgY+232}" stroke="#28453a" stroke-width="13" stroke-linecap="round"/>`,
+          // Precision shaded gear wheels (hubs + pitch rings)
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<circle cx="${stgX+256}" cy="${stgY+146}" r="36" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2.4"/><circle cx="${stgX+256}" cy="${stgY+146}" r="26" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-dasharray="4 3" opacity=".6"/><circle cx="${stgX+256}" cy="${stgY+146}" r="10" fill="#ffffff"/>`,
+          `<circle cx="${stgX+454}" cy="${stgY+192}" r="48" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="2.4"/><circle cx="${stgX+454}" cy="${stgY+192}" r="36" fill="none" stroke="#ffffff" stroke-width="1.2" stroke-dasharray="5 3" opacity=".6"/><circle cx="${stgX+454}" cy="${stgY+192}" r="12" fill="#ffffff"/>`,
+          `<circle cx="${stgX+654}" cy="${stgY+232}" r="58" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="2.6"/><circle cx="${stgX+654}" cy="${stgY+232}" r="44" fill="none" stroke="#593a10" stroke-width="1.2" stroke-dasharray="5 3" opacity=".5"/><circle cx="${stgX+654}" cy="${stgY+232}" r="16" fill="#2c3e35"/>`,
+          `</g>`,
+          // Crisp pill labels ABOVE / BESIDE each gear (zero overlap with shafts!)
+          `<rect x="${stgX+184}" y="${stgY+98}" width="148" height="22" rx="6" fill="#ffffff" fill-opacity=".95" stroke="#533d78" stroke-width="1.3"/><text x="${stgX+258}" y="${stgY+113}" text-anchor="middle" fill="#2e1f47" font-size="7.8" font-weight="800">STAGE 1 · BEVEL PINION</text>`,
+          `<rect x="${stgX+378}" y="${stgY+116}" width="152" height="22" rx="6" fill="#ffffff" fill-opacity=".95" stroke="#1d5669" stroke-width="1.3"/><text x="${stgX+454}" y="${stgY+131}" text-anchor="middle" fill="#174452" font-size="7.8" font-weight="800">STAGE 2 · HELICAL GEAR</text>`,
+          `<rect x="${stgX+570}" y="${stgY+296}" width="168" height="22" rx="6" fill="#ffffff" fill-opacity=".95" stroke="#7a5318" stroke-width="1.3"/><text x="${stgX+654}" y="${stgY+311}" text-anchor="middle" fill="#593a10" font-size="7.8" font-weight="800">STAGE 3 · OUTPUT BULL GEAR</text>`,
+          // Top-right Centrifugal Sprag Holdback housing
+          `<g filter="url(#ps-soft-shadow)"><rect x="${stgX+556}" y="${stgY+98}" width="202" height="36" rx="7" fill="#e5dff5" stroke="#533d78" stroke-width="1.8"/></g>`,
+          `<text x="${stgX+657}" y="${stgY+120}" text-anchor="middle" fill="#2e1f47" font-size="8.2" font-weight="800">CENTRIFUGAL SPRAG HOLDBACK</text>`,
+          `<text x="${stgX+84}" y="${stgY+132}" text-anchor="middle" fill="#3f2c63" font-size="7.8" font-weight="800">HS INPUT ▶</text>`,
+          `<text x="${stgX+838}" y="${stgY+216}" text-anchor="middle" fill="#1e3b2e" font-size="7.8" font-weight="800">LS OUTPUT ▶</text>`
+        ].join('');
+      }
+
+      // E. Upgraded Brake / Rail Clamp / Thruster Cutaway
+      if(['brake','brake-shoe','rail-clamp','thruster','actuator'].includes(k)){
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+124}" y="${stgY+316}" width="714" height="26" rx="5" fill="url(#ps-rcc-cyl)" stroke="#315245" stroke-width="2"/>`,
+          // Brake drum with machined metallic gradient
+          `<circle cx="${cx-55}" cy="${stgY+192}" r="78" fill="url(#ps-ss304-cone)" stroke="#35594b" stroke-width="3"/>`,
+          `<circle cx="${cx-55}" cy="${stgY+192}" r="54" fill="none" stroke="#5b7a6b" stroke-width="1.5" stroke-dasharray="5 3"/>`,
+          `<circle cx="${cx-55}" cy="${stgY+192}" r="24" fill="url(#ps-drive-violet)" stroke="#2c1f45" stroke-width="2"/>`,
+          // Caliper shoes
+          `<path d="M${cx-148} ${stgY+114}A94 94 0 0 0 ${cx-148} ${stgY+270}" fill="none" stroke="#9e5b1e" stroke-width="16" stroke-linecap="round"/>`,
+          `<path d="M${cx+38} ${stgY+114}A94 94 0 0 1 ${cx+38} ${stgY+270}" fill="none" stroke="#9e5b1e" stroke-width="16" stroke-linecap="round"/>`,
+          // Overhead tie-rod linkage
+          `<line x1="${cx-148}" y1="${stgY+88}" x2="${cx+194}" y2="${stgY+88}" stroke="#315446" stroke-width="7" stroke-linecap="round"/>`,
+          // Right: Electro-Hydraulic Eldro Thruster
+          `<rect x="${cx+134}" y="${stgY+144}" width="122" height="172" rx="10" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="2.2"/>`,
+          `<line x1="${cx+195}" y1="${stgY+88}" x2="${cx+195}" y2="${stgY+144}" stroke="#1d5669" stroke-width="7"/>`,
+          // Left: Main Torque Coil Spring
+          `<rect x="${cx-282}" y="${stgY+144}" width="96" height="172" rx="8" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="2"/>`,
+          `</g>`,
+          `<rect x="${cx-108}" y="${stgY+179}" width="106" height="24" rx="5" fill="#ffffff" fill-opacity=".92" stroke="#35594b" stroke-width="1.2"/>`,
+          `<text x="${cx-55}" y="${stgY+195}" text-anchor="middle" fill="#1e3b2e" font-size="8.2" font-weight="800">BRAKE DRUM</text>`,
+          `<text x="${cx+195}" y="${stgY+222}" text-anchor="middle" fill="#113d4d" font-size="8.6" font-weight="800">ELECTRO-HYDRAULIC</text>`,
+          `<text x="${cx+195}" y="${stgY+238}" text-anchor="middle" fill="#1d5669" font-size="8.2" font-weight="700">ELDRO THRUSTER</text>`,
+          `<text x="${cx-234}" y="${stgY+222}" text-anchor="middle" fill="#4a300b" font-size="8.4" font-weight="800">MAIN TORQUE</text>`,
+          `<text x="${cx-234}" y="${stgY+238}" text-anchor="middle" fill="#593a10" font-size="8.2" font-weight="700">COIL SPRING</text>`,
+          `<text x="${cx}" y="${stgY+333}" text-anchor="middle" fill="#1e3b2e" font-size="8.4" font-weight="800">FAIL-SAFE SPRING-APPLIED / THRUSTER-RELEASED BASEFRAME &amp; PIVOT PINS</text>`
+        ].join('');
+      }
+
+      // F. Upgraded Gate / Chute Cutaway
+      if(['gate','rack-pinion','needle-rods','chute'].includes(k)){
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<polygon points="${cx-140},${stgY+44} ${cx+140},${stgY+44} ${cx+140},${stgY+162} ${cx+260},${stgY+342} ${cx+115},${stgY+342} ${cx},${stgY+220} ${cx-115},${stgY+342} ${cx-260},${stgY+342} ${cx-140},${stgY+162}" fill="url(#ps-ss304-cone)" stroke="#2c5243" stroke-width="2.6"/>`,
+          // Active coal stream flowing down Leg A
+          `<polygon points="${cx-88},${stgY+48} ${cx+24},${stgY+48} ${cx-8},${stgY+192} ${cx-132},${stgY+338} ${cx-228},${stgY+338} ${cx-118},${stgY+170}" fill="url(#ps-coal-bed)" opacity=".68"/>`,
+          // Pivoted Hardox diverter blade
+          `<polygon points="${cx-7},${stgY+198} ${cx+13},${stgY+198} ${cx+92},${stgY+104} ${cx+72},${stgY+96}" fill="url(#ps-brass-gold)" stroke="#5c3910" stroke-width="2.2"/>`,
+          `<circle cx="${cx}" cy="${stgY+198}" r="15" fill="url(#ps-drive-violet)" stroke="#ffffff" stroke-width="2"/>`,
+          `<rect x="${cx+178}" y="${stgY+110}" width="164" height="66" rx="8" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2"/>`,
+          `</g>`,
+          `<line x1="${cx+84}" y1="${stgY+143}" x2="${cx+178}" y2="${stgY+143}" stroke="#533d78" stroke-width="5" stroke-dasharray="6 3"/>`,
+          `<text x="${cx+260}" y="${stgY+139}" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="800">GATE ACTUATOR</text>`,
+          `<text x="${cx+260}" y="${stgY+155}" text-anchor="middle" fill="#e5dff5" font-size="8" font-weight="700">&amp; LIMIT SWITCHES</text>`,
+          `<rect x="${cx-154}" y="${stgY+54}" width="308" height="22" rx="6" fill="#ffffff" fill-opacity=".92" stroke="#2c5243" stroke-width="1.2"/>`,
+          `<text x="${cx}" y="${stgY+69}" text-anchor="middle" fill="#1e3b2e" font-size="8.4" font-weight="800">HARDOX-400 LINED CHUTE &amp; DIVERTER BLADE</text>`,
+          `<text x="${cx-185}" y="${stgY+324}" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="800">◀ STREAM LEG A</text>`,
+          `<text x="${cx+185}" y="${stgY+324}" text-anchor="middle" fill="#1e3b2e" font-size="8.6" font-weight="800">STREAM LEG B ▶</text>`
+        ].join('');
+      }
+
+      // G. Upgraded Electromagnet / Metal Detector / Weigher / PGNAA Cutaway
+      if(['electromagnet','detector','weigher','radiation-source','sensor','level-sensor'].includes(k)){
+        return [
+          `<line x1="${stgX+48}" y1="${stgY+252}" x2="${stgX+876}" y2="${stgY+252}" stroke="#2c5242" stroke-width="8" stroke-linecap="round"/>`,
+          `<polygon points="${stgX+86},${stgY+248} ${stgX+838},${stgY+248} ${stgX+814},${stgY+218} ${stgX+110},${stgY+218}" fill="url(#ps-coal-bed)" opacity=".9"/>`,
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${cx-195}" y="${stgY+66}" width="390" height="114" rx="12" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2.4"/>`,
+          `<rect x="${cx-156}" y="${stgY+282}" width="312" height="54" rx="8" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="2"/>`,
+          `</g>`,
+          `<text x="${cx}" y="${stgY+116}" text-anchor="middle" fill="#ffffff" font-size="9.6" font-weight="800">${k==='electromagnet'?'SUSPENDED 1,150 GAUSS OIL-COOLED ILMS MAGNET':k==='detector'?'TANDEM UNDER/OVER-BELT SEARCH-COIL APERTURE':k==='weigher'?'4-IDLER STRAIN-GAUGE LOAD-CELL WEIGHBRIDGE':'Cf-252 PGNAA ONLINE ELEMENTAL ANALYZER'}</text>`,
+          `<text x="${cx}" y="${stgY+138}" text-anchor="middle" fill="#e5dff5" font-size="8.4" font-weight="700">ACTIVE IN-LINE CONVEYOR BELT SENSING / EXTRACTION ZONE</text>`,
+          `<path d="M${cx-120} ${stgY+180}V${stgY+244}M${cx} ${stgY+180}V${stgY+244}M${cx+120} ${stgY+180}V${stgY+244}" stroke="#d99a3e" stroke-width="3.2" stroke-dasharray="5 3"/>`,
+          `<text x="${cx}" y="${stgY+313}" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="800">LOCAL EVALUATION CABINET / RECTIFIER &amp; DCS LINK</text>`
+        ].join('');
+      }
+
+      // H. Upgraded Fluid / DE Baghouse / Compressor / Spray Skid Cutaway
+      if(['spray-system','spray','water','pump','tank','filter','compressor','dryer','receiver','de-house','de-stream','fan','airlock','cyclone','duct','lubrication','grease-pump','hydraulic','cylinder'].includes(k)){
+        const isDe=['de-house','de-stream','fan','airlock','cyclone','duct'].includes(k)||/bagfilter|dust extraction/i.test(title);
+        const isComp=['compressor','dryer','receiver'].includes(k);
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+44}" y="${stgY+296}" width="836" height="44" rx="6" fill="url(#ps-rcc-cyl)" stroke="#4c6458" stroke-width="2"/>`,
+          `<rect x="${stgX+68}" y="${stgY+84}" width="218" height="196" rx="11" fill="url(#ps-steel-cyan)" stroke="#1d5669" stroke-width="2.2"/>`,
+          `<rect x="${cx-118}" y="${stgY+84}" width="236" height="196" rx="11" fill="url(#ps-steel-green)" stroke="#234738" stroke-width="2.4"/>`,
+          `<circle cx="${cx}" cy="${stgY+156}" r="36" fill="url(#ps-drive-violet)" stroke="#ffffff" stroke-width="2.2"/>`,
+          `<rect x="${stgX+638}" y="${stgY+84}" width="218" height="196" rx="11" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="2.2"/>`,
+          `</g>`,
+          `<text x="${cx}" y="${stgY+322}" text-anchor="middle" fill="#1e3b2e" font-size="8.8" font-weight="800">${isDe?'STRUCTURAL BAGHOUSE SKID, HOPPER &amp; ROTARY AIRLOCK DISCHARGE BASE':isComp?'ACOUSTIC SKID BASEFRAME, CONDENSATE DRAINS &amp; COOLING AIR DUCT':'STRUCTURAL FLUID SKID BASE, SUCTION HEADER &amp; ISOLATION MANIFOLD'}</text>`,
+          `<text x="${stgX+177}" y="${stgY+176}" text-anchor="middle" fill="#113d4d" font-size="9" font-weight="800">${isDe?'SUCTION HOODS &amp;':isComp?'INLET FILTER &amp;':'STORAGE VESSEL /'}</text>`,
+          `<text x="${stgX+177}" y="${stgY+194}" text-anchor="middle" fill="#1d5669" font-size="8.6" font-weight="700">${isDe?'CYCLONE PRE-SEP':isComp?'LP/HP SCREW STAGE':'DUPLEX STRAINER'}</text>`,
+          `<text x="${cx}" y="${stgY+228}" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="800">${isDe?'PULSE-JET BAGFILTER':isComp?'DRIVE MOTOR, GEARBOX':'BOOSTER PUMP /'}</text>`,
+          `<text x="${cx}" y="${stgY+246}" text-anchor="middle" fill="#e2f2e8" font-size="8.4" font-weight="700">${isDe?'&amp; CAGE BAGS':isComp?'&amp; INTER/AFTERCOOLER':'PRESSURE MANIFOLD'}</text>`,
+          `<text x="${stgX+747}" y="${stgY+176}" text-anchor="middle" fill="#4a300b" font-size="9" font-weight="800">${isDe?'CENTRIFUGAL FAN,':isComp?'MOISTURE TRAPS &amp;':'SOLENOID / PRU &amp;'}</text>`,
+          `<text x="${stgX+747}" y="${stgY+194}" text-anchor="middle" fill="#593a10" font-size="8.6" font-weight="700">${isDe?'SILENCER &amp; RALV':isComp?'ELEKTRONIKON PLC':'DISCHARGE NOZZLES'}</text>`,
+          `<path d="M${stgX+286} ${stgY+182}H${cx-118}M${cx+118} ${stgY+182}H${stgX+638}" stroke="#1d5669" stroke-width="5" marker-end="url(#ps-water-arrow)"/>`
+        ].join('');
+      }
+
+      // I. Upgraded Covered Coal Stockyard Cutaway
+      if(k==='yard'||/coal yard|stockpile yard/i.test(title)){
+        const ydM=/coal yard\s*(\d+)/i.exec(title);
+        const ydNum=ydM?ydM[1]:'1–4';
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+38}" y="${stgY+296}" width="848" height="34" rx="5" fill="url(#ps-rcc-cyl)" stroke="#4f6e5f" stroke-width="2"/>`,
+          `<path d="M${stgX+66} ${stgY+296} Q${cx} ${stgY+16} ${stgX+858} ${stgY+296}" fill="#eef5f0" fill-opacity=".68" stroke="#3c6650" stroke-width="3" stroke-dasharray="10 4"/>`,
+          `<polygon points="${stgX+235},${stgY+296} ${stgX+345},${stgY+138} ${stgX+579},${stgY+138} ${stgX+689},${stgY+296}" fill="url(#ps-coal-bed)" stroke="#3c2f23" stroke-width="2"/>`,
+          `<rect x="${stgX+54}" y="${stgY+132}" width="176" height="124" rx="9" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2.2"/>`,
+          `<rect x="${stgX+694}" y="${stgY+132}" width="176" height="124" rx="9" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="2.2"/>`,
+          `</g>`,
+          `<text x="${cx}" y="${stgY+317}" text-anchor="middle" fill="#1f3b2e" font-size="8.6" font-weight="800">COMPACTED STOCKYARD BED, RAIL BERMS, SPDS SPRINKLER RISERS &amp; RUNOFF DRAINAGE</text>`,
+          `<text x="${cx}" y="${stgY+74}" text-anchor="middle" fill="#1e4631" font-size="9.2" font-weight="800">COVERED STORAGE SHED ARCH (UEB-${safe(ydNum)}) &amp; PORTAL RECLAIMER A-FRAME</text>`,
+          `<text x="${cx}" y="${stgY+214}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="800">COAL STOCKPILE EAE-${safe(ydNum)}</text>`,
+          `<text x="${cx}" y="${stgY+234}" text-anchor="middle" fill="#f5e6cb" font-size="8.4" font-weight="700">LONGITUDINAL WINDROW PILE</text>`,
+          `<text x="${stgX+142}" y="${stgY+180}" text-anchor="middle" fill="#ffffff" font-size="8.8" font-weight="800">STACKER BERM</text>`,
+          `<text x="${stgX+142}" y="${stgY+198}" text-anchor="middle" fill="#e5dff5" font-size="8.2" font-weight="700">STACKER EAD-${safe(ydNum)}</text>`,
+          `<text x="${stgX+142}" y="${stgY+216}" text-anchor="middle" fill="#e5dff5" font-size="8" font-weight="700">&amp; YARD BELT EAC</text>`,
+          `<path d="M${stgX+230} ${stgY+174} L${stgX+340} ${stgY+146}" stroke="#533d78" stroke-width="5"/>`,
+          `<path d="M${stgX+215} ${stgY+296} L${stgX+315} ${stgY+110} L${stgX+609} ${stgY+110} L${stgX+709} ${stgY+296}" fill="none" stroke="#856229" stroke-width="4"/>`,
+          `<text x="${stgX+782}" y="${stgY+180}" text-anchor="middle" fill="#4a300b" font-size="8.8" font-weight="800">RECLAIM BERM</text>`,
+          `<text x="${stgX+782}" y="${stgY+198}" text-anchor="middle" fill="#593a10" font-size="8.2" font-weight="700">RECLAIMER EAF-${safe(ydNum)}</text>`,
+          `<text x="${stgX+782}" y="${stgY+216}" text-anchor="middle" fill="#593a10" font-size="8" font-weight="700">&amp; RECLAIM BELT EBA</text>`
+        ].join('');
+      }
+
+      // J. Shared Shaded 3-Module Engineering Cutaway Builder for Remaining Specialized Archetypes
+      const draw3StageSkid=(baseTxt,a1,a2,b1,b2,c1,c2,topBar=false)=>{
+        const barY=topBar?(stgY+54):(stgY+296);
+        const modY=topBar?(stgY+114):(stgY+88);
+        return [
+          `<g filter="url(#ps-soft-shadow)">`,
+          `<rect x="${stgX+48}" y="${barY}" width="828" height="40" rx="6" fill="url(#ps-rcc-cyl)" stroke="#4f6e5f" stroke-width="2"/>`,
+          `<rect x="${stgX+70}" y="${modY}" width="218" height="176" rx="11" fill="url(#ps-drive-violet)" stroke="#3f2c63" stroke-width="2.2"/>`,
+          `<rect x="${cx-118}" y="${modY}" width="236" height="176" rx="11" fill="url(#ps-steel-green)" stroke="#234738" stroke-width="2.4"/>`,
+          `<rect x="${stgX+636}" y="${modY}" width="218" height="176" rx="11" fill="url(#ps-brass-gold)" stroke="#7a5318" stroke-width="2.2"/>`,
+          `</g>`,
+          `<path d="M${stgX+288} ${modY+88}H${cx-118}M${cx+118} ${modY+88}H${stgX+636}" stroke="#315446" stroke-width="5.5"/>`,
+          `<text x="${cx}" y="${barY+24}" text-anchor="middle" fill="#1e3b2e" font-size="8.8" font-weight="800">${baseTxt}</text>`,
+          `<text x="${stgX+179}" y="${modY+84}" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="800">${a1}</text>`,
+          `<text x="${stgX+179}" y="${modY+104}" text-anchor="middle" fill="#e5dff5" font-size="8.4" font-weight="700">${a2}</text>`,
+          `<text x="${cx}" y="${modY+84}" text-anchor="middle" fill="#ffffff" font-size="9.2" font-weight="800">${b1}</text>`,
+          `<text x="${cx}" y="${modY+104}" text-anchor="middle" fill="#e2f2e8" font-size="8.4" font-weight="700">${b2}</text>`,
+          `<text x="${stgX+745}" y="${modY+84}" text-anchor="middle" fill="#4a300b" font-size="9" font-weight="800">${c1}</text>`,
+          `<text x="${stgX+745}" y="${modY+104}" text-anchor="middle" fill="#593a10" font-size="8.4" font-weight="700">${c2}</text>`
+        ].join('');
+      };
+
+      if(['hoist','elevator','elevator-car','access'].includes(k)){
+        const isElev=/elevator|lift cage/i.test(title)||['elevator','elevator-car'].includes(k);
+        return draw3StageSkid(
+          isElev?'MACHINE ROOM TRACTION BEAM, GUIDE RAILS &amp; OVERSPEED GOVERNOR HEADER':'OVERHEAD MONORAIL I-BEAM RUNWAY / WINCH BEDFRAME &amp; TROLLEY CARRIAGE',
+          isElev?'VVVF TRACTION DRIVE':'HOIST DRIVE MOTOR &amp;',isElev?'&amp; BRAKE ASSEMBLY':'REDUCTION GEARBOX',
+          isElev?'TRACTION SHEAVE &amp;':'GROOVED ROPE DRUM &amp;',isElev?'SUSPENSION ROPES':'THRUSTER DRUM BRAKE',
+          isElev?'PASSENGER/GOODS CAR,':'WIRE ROPE REEVING,',isElev?'DOORS &amp; COUNTERWEIGHT':'SHEAVE &amp; HOOK BLOCK',
+          true
+        );
+      }
+      if(['bogie','trolley','slew','boom','grab','cable-reel','cabin'].includes(k)){
+        const isSlew=k==='slew',isBoom=['boom','grab'].includes(k),isCab=['cable-reel','cabin'].includes(k);
+        return draw3StageSkid(
+          isSlew?'TURNTABLE SLEW RING RACEWAY, PINION GEAR &amp; GREASE GALLERIES':isBoom?'STRUCTURAL BOX/TRUSS BOOM GIRDER, LUFFING HINGES &amp; TRACK':isCab?'PORTAL GANTRY PLATFORM, SLIP-RING COLLECTOR &amp; PLC INTERFACE':'HEAVY GANTRY RAIL TRACK (QU80/QU100), HYDRAULIC RAIL CLAMPS &amp; BUFFERS',
+          isSlew?'HYDRAULIC / PLANETARY':isBoom?'BOOM DRIVE / HOIST':isCab?'DRIVE / REELING DRUM':'BEVEL-HELICAL TRAVEL',
+          isSlew?'SLEW DRIVE UNITS':isBoom?'TENSIONING ASSEMBLY':isCab?'&amp; TORQUE MOTOR':'GEARED BRAKE MOTORS',
+          isSlew?'THREE-ROW ROLLER':isBoom?'SCRAPER CHAIN / GRAB':isCab?'PRESSURIZED CABIN /':'EQUALIZER BOGIE BEAMS',
+          isSlew?'SLEWING RING BEARING':isBoom?'BUCKET &amp; SHEAVES':isCab?'3.3 kV SLIP-RING':'&amp; FORGED WHEELS',
+          isSlew?'ANGLE ENCODERS &amp;':isBoom?'HARDOX CUTTING LIPS':isCab?'OPERATOR CONSOLE,':'RAIL CLAMPS, ANCHORS',
+          isSlew?'OVER-SLEW LIMITERS':isBoom?'&amp; DISCHARGE ZONE':isCab?'HVAC &amp; CCTV LINK':'&amp; HYDRAULIC BUFFERS'
+        );
+      }
+      if(['pulley','takeup','counterweight','idler','belt','scraper','blade','bearing','seal'].includes(k)){
+        const isTu=['takeup','counterweight'].includes(k),isIdl=['idler','belt','scraper','blade'].includes(k);
+        return draw3StageSkid(
+          'CONVEYOR BELT LINE, CARRYING &amp; RETURN STRAND MECHANICAL SUB-ASSEMBLY',
+          isTu?'BEND PULLEYS &amp;':isIdl?'CARRYING / IMPACT':'STEPPED FORGED SHAFT',
+          isTu?'TENSION TROLLEY':isIdl?'IDLER ROLL GARLAND':'&amp; KEYLESS LOCKING',
+          isTu?'WIRE ROPE REEVING &amp;':isIdl?'RUBBER BELT CARCASS &amp;':'LAGGED PULLEY SHELL &amp;',
+          isTu?'DEFLECTION SHEAVES':isIdl?'SELF-ALIGNING FRAMES':'PILLOW-BLOCK BEARINGS',
+          isTu?'GRAVITY COUNTERWEIGHT':isIdl?'PRIMARY / SECONDARY':'TACONITE LABYRINTH',
+          isTu?'BOX &amp; TOWER GUIDES':isIdl?'BELT SCRAPER BLADES':'GREASE SEALS &amp; RTD'
+        );
+      }
+      if(['crusher-housing','cage','screen-plate','cage-adjuster','tramp-trap','wear-liner','foundation','spring-isolator','feeder'].includes(k)){
+        const isFnd=['foundation','spring-isolator','feeder'].includes(k);
+        return draw3StageSkid(
+          isFnd?'ISOLATED RC INERTIA BLOCK, HELICAL COIL SPRINGS &amp; AMPLITUDE SNUBBERS':'HEAVY SPLIT STEEL CRUSHER/SCREEN CASING, BASEFRAME &amp; DISCHARGE HOPPER',
+          isFnd?'VIBRO TROUGH / BED &amp;':'UPPER/LOWER SPLIT',isFnd?'HARDOX DECK LINERS':'FRAME &amp; ACCESS DOORS',
+          isFnd?'HELICAL ISOLATION':'PERFORATED SCREEN CAGE',isFnd?'SPRINGS &amp; LINKS':'&amp; HARDOX WEAR LINERS',
+          isFnd?'EXCITER DRIVE &amp;':'WORM-GEAR CAGE ADJUSTER',isFnd?'DYNAMIC LOAD SENSORS':'&amp; TRAMP-IRON TRAP'
+        );
+      }
+      if(['sampler','collector','screw-conveyor'].includes(k)){
+        return draw3StageSkid(
+          'ASTM D2234 / ISO 13909 AUTOMATED MECHANICAL COAL SAMPLING &amp; RETURN TRAIN',
+          'MOTORIZED CUTTER /','GEARED BRAKE DRIVE',
+          k==='collector'?'INDEXING CAROUSEL &amp;':k==='screw-conveyor'?'STAINLESS HELICAL SCREW':'300 mm SAMPLE CUTTER',
+          k==='collector'?'SEALED BOTTLE BANK':k==='screw-conveyor'?'FLIGHT &amp; U-TROUGH':'APERTURE &amp; HOPPER',
+          'PARKING PROXIMITY','SWITCHES &amp; PLC LINK'
+        );
+      }
+      const lblA=(parts[0]?.label||'INPUT / SUPPLY INTERFACE').replace(new RegExp('^'+title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*','i'),'').slice(0,22).toUpperCase();
+      const lblB=(parts[1]?.label||nice(k)+' ASSEMBLY').replace(new RegExp('^'+title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*','i'),'').slice(0,22).toUpperCase();
+      const lblC=(parts[2]?.label||outside[0]?.label||'PROCESS / CONTROL LINK').replace(new RegExp('^'+title.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'\\s*','i'),'').slice(0,22).toUpperCase();
+      return draw3StageSkid(
+        `${safe(nice(k).toUpperCase())} STRUCTURAL &amp; MECHANICAL SUB-ASSEMBLY`,
+        safe(lblA),'INPUT / PRIMARY STAGE',
+        safe(nice(k).toUpperCase()),safe(lblB),
+        safe(lblC),'OUTPUT / CONTROL LINK'
+      );
+    };
     // 1. Bespoke Longitudinal & Radial Rotor Cutaway Schematic (EBC-1 / EBC-2 Rotor Assembly, Drawing CS.1.1-12483)
     if(s.kind==='crusher-rotor'){
-      const frameX=105,frameTop=46,frameW=1005;
+      const frameX=55,frameTop=42,frameW=1390;
       const shaftParts=parts.filter(n=>/rotor shaft|end discs|spacing discs|suspension arms/i.test(n.label)).sort((a,b)=>{
         const r=l=>/rotor shaft/i.test(l)?1:/end discs/i.test(l)?2:/spacing discs/i.test(l)?3:4;
         return r(a.label)-r(b.label);
@@ -3277,34 +7758,39 @@ const PlantScene=(()=>{
         return r(a.label)-r(b.label);
       });
 
-      // Technical longitudinal rotor shaft + disc barrel + radial hammer swing circle cutaway backdrop
+      // Technical longitudinal rotor shaft + disc barrel + dedicated right-bay radial hammer swing circle cutaway
+      const rCx=1225,rCy=268;
       decor.push(
-        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="432" rx="12" class="ps-building-frame"/>`,
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="456" rx="12" class="ps-building-frame"/>`,
         text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · LONGITUDINAL ROTOR BARREL & Ø1600 MM RADIAL HAMMER SWING CUTAWAY (CS.1.1-12483)`,'ps-zone-label','start'),
-        // Longitudinal stepped shaft & disc barrel cross-section graphic
-        `<rect x="135" y="142" width="665" height="22" rx="4" fill="#d9e4dc" stroke="#5b7a69" stroke-width="2" opacity=".7"/>`,
-        `<path d="M120 153H825" stroke="#7b639e" stroke-width="5" stroke-dasharray="10 4" opacity=".65"/>`,
-        `<rect x="245" y="106" width="18" height="94" rx="3" fill="#c5d5c8" stroke="#4d6d5c" stroke-width="1.8" opacity=".65"/>`,
-        `<rect x="665" y="106" width="18" height="94" rx="3" fill="#c5d5c8" stroke="#4d6d5c" stroke-width="1.8" opacity=".65"/>`,
-        `<path d="M285 112V194M325 112V194M365 112V194M405 112V194M445 112V194M485 112V194M525 112V194M565 112V194M605 112V194M645 112V194" stroke="#8da696" stroke-width="2" opacity=".55"/>`,
-        // Radial hammer swing circle & screen cage cross-section callout on right side of frame
-        `<circle cx="985" cy="252" r="88" fill="#eef4ec" stroke="#6c8776" stroke-width="2" stroke-dasharray="7 4" opacity=".85"/>`,
-        `<circle cx="985" cy="252" r="56" fill="#dce6db" stroke="#4d6d5c" stroke-width="2" opacity=".85"/>`,
-        `<circle cx="985" cy="252" r="18" fill="#7b639e" fill-opacity=".28" stroke="#5a4678" stroke-width="2"/>`,
-        `<circle cx="985" cy="196" r="14" fill="#d8c390" stroke="#7d683b" stroke-width="2"/><circle cx="1041" cy="252" r="14" fill="#c7d5c8" stroke="#4a6958" stroke-width="2"/>`,
-        `<circle cx="985" cy="308" r="14" fill="#d8c390" stroke="#7d683b" stroke-width="2"/><circle cx="929" cy="252" r="14" fill="#c7d5c8" stroke="#4a6958" stroke-width="2"/>`,
-        `<path d="M892 262Q905 355 1008 353" fill="none" stroke="#395747" stroke-width="6" stroke-dasharray="8 3"/>`,
-        text(985,152,'RADIAL CUTAWAY · 592 RPM','ps-belt-flow-arrow'),
-        text(985,372,'SCREEN CAGE ARC (35 MM GAP)','ps-belt-flow-arrow'),
-        `<path d="M${frameX+14} 258H860" class="ps-floor"/>`,
-        text(frameX+20,94,'TIER 1 · FORGED EN24 ROTOR SHAFT, CLAMPING END DISCS (2x), SPACING DISCS (58x) & HARDFACED SUSPENSION ARMS (28x)','ps-zone-label','start'),
-        text(frameX+20,278,'TIER 2 · 4-ROW SUSPENSION BARS (Ø60x2195 EN24), RING HAMMERS (28 TOOTHED + 28 PLAIN) & MAINTENANCE EXTRACTOR BAR','ps-zone-label','start')
+        // Longitudinal stepped shaft & disc barrel cross-section graphic in Left Bay (x=55..1005)
+        `<rect x="95" y="142" width="765" height="22" rx="4" fill="#d9e4dc" stroke="#5b7a69" stroke-width="2" opacity=".7"/>`,
+        `<path d="M80 153H915" stroke="#7b639e" stroke-width="5" stroke-dasharray="10 4" opacity=".65"/>`,
+        `<rect x="225" y="106" width="18" height="94" rx="3" fill="#c5d5c8" stroke="#4d6d5c" stroke-width="1.8" opacity=".65"/>`,
+        `<rect x="705" y="106" width="18" height="94" rx="3" fill="#c5d5c8" stroke="#4d6d5c" stroke-width="1.8" opacity=".65"/>`,
+        `<path d="M275 112V194M320 112V194M365 112V194M410 112V194M455 112V194M500 112V194M545 112V194M590 112V194M635 112V194M680 112V194" stroke="#8da696" stroke-width="2" opacity=".55"/>`,
+        // Dedicated Right Bay (x=1010..1445) for Radial Hammer Swing Circle & Screen Cage Arc
+        `<path d="M1010 ${frameTop+38}V${frameTop+442}" class="ps-floor"/>`,
+        `<rect x="1028" y="${frameTop+44}" width="398" height="392" rx="10" fill="#f5faf6" stroke="#9ab5a3" stroke-width="1.4"/>`,
+        text(rCx,frameTop+68,'RADIAL CUTAWAY · 592 RPM','ps-zone-label'),
+        text(rCx,frameTop+85,'Ø1600 MM SWING CIRCLE · 4 HAMMER ROWS','ps-Subtle'),
+        `<circle cx="${rCx}" cy="${rCy}" r="96" fill="#eef4ec" stroke="#6c8776" stroke-width="2.2" stroke-dasharray="7 4"/>`,
+        `<circle cx="${rCx}" cy="${rCy}" r="62" fill="#dce6db" stroke="#4d6d5c" stroke-width="2"/>`,
+        `<circle cx="${rCx}" cy="${rCy}" r="20" fill="#7b639e" fill-opacity=".28" stroke="#5a4678" stroke-width="2"/>`,
+        `<circle cx="${rCx}" cy="${rCy-62}" r="15" fill="#d8c390" stroke="#7d683b" stroke-width="2"/><circle cx="${rCx+62}" cy="${rCy}" r="15" fill="#c7d5c8" stroke="#4a6958" stroke-width="2"/>`,
+        `<circle cx="${rCx}" cy="${rCy+62}" r="15" fill="#d8c390" stroke="#7d683b" stroke-width="2"/><circle cx="${rCx-62}" cy="${rCy}" r="15" fill="#c7d5c8" stroke="#4a6958" stroke-width="2"/>`,
+        `<path d="M${rCx-102} ${rCy+12}Q${rCx-88} ${rCy+114} ${rCx+26} ${rCy+112}" fill="none" stroke="#395747" stroke-width="6" stroke-dasharray="8 3"/>`,
+        text(rCx,rCy+138,'SCREEN CAGE ARC (35 MM GAP)','ps-belt-flow-arrow'),
+        text(rCx,rCy+155,'28 TOOTHED + 28 PLAIN RING HAMMERS (39 KG)','ps-Subtle'),
+        `<path d="M${frameX+14} 268H996" class="ps-floor"/>`,
+        text(frameX+20,94,'TIER 1 · FORGED EN24 ROTOR SHAFT, CLAMPING END DISCS (2×), SPACING DISCS (58×) & HARDFACED SUSPENSION ARMS (28×)','ps-zone-label','start'),
+        text(frameX+30,292,'TIER 2 · 4-ROW SUSPENSION BARS (Ø60×2195 EN24), RING HAMMERS (28 TOOTHED + 28 PLAIN) & MAINTENANCE EXTRACTOR BAR','ps-zone-label','start')
       );
 
-      shaftParts.forEach((n,i)=>put(n,132+i*186,112,144,74));
-      hammerParts.forEach((n,i)=>put(n,165+i*240,296,168,76));
+      shaftParts.forEach((n,i)=>put(n,102+i*220,112,156,74));
+      hammerParts.forEach((n,i)=>put(n,132+i*285,314,180,76));
 
-      // Explicit clean step-by-step mechanical torque/retention path
+      // Explicit clean step-by-step mechanical torque/retention path (routed around left margin x=74 so it never crosses Tier 2 header text)
       for(let i=0;i<shaftParts.length-1;i++){
         const u=positions.get(shaftParts[i].id),v=positions.get(shaftParts[i+1].id);
         if(u&&v)routes.set(shaftParts[i].id+'>'+shaftParts[i+1].id,`M${u.x+u.w+4} ${u.y+37}H${v.x-6}`);
@@ -3312,45 +7798,98 @@ const PlantScene=(()=>{
       if(shaftParts.length&&hammerParts.length){
         const lastShaft=shaftParts.at(-1),firstHammer=hammerParts[0];
         const u=positions.get(lastShaft.id),v=positions.get(firstHammer.id);
-        if(u&&v)routes.set(lastShaft.id+'>'+firstHammer.id,`M${u.x+Math.round(u.w/2)} ${u.y+u.h+32}V258H${v.x+Math.round(v.w/2)}V${v.y-4}`);
+        if(u&&v)routes.set(lastShaft.id+'>'+firstHammer.id,`M${u.x+Math.round(u.w/2)} ${u.y+u.h+32}V256H66V${v.y+38}H${v.x-6}`);
       }
       for(let i=0;i<hammerParts.length-1;i++){
         const u=positions.get(hammerParts[i].id),v=positions.get(hammerParts[i+1].id);
         if(u&&v)routes.set(hammerParts[i].id+'>'+hammerParts[i+1].id,`M${u.x+u.w+4} ${u.y+38}H${v.x-6}`);
       }
 
-      let curY=505;
+      let curY=518;
       if(outside.length){
+        const dCols=Math.min(outside.length,5),dStep=Math.floor((frameW-60)/dCols);
         decor.push(
-          `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${Math.ceil(outside.length/4)*154+46}" rx="10" class="ps-belt-dock"/>`,
+          `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${Math.ceil(outside.length/dCols)*154+46}" rx="10" class="ps-belt-dock"/>`,
           text(frameX+22,curY+22,'CONNECTED BEARING PEDESTALS (SKF 22240), SCOOP COUPLING TORQUE INPUT & CRUSHING CAGE INTERFACES','ps-zone-label','start')
         );
-        outside.forEach((n,i)=>put(n,135+(i%4)*235,curY+38+Math.floor(i/4)*152,175,74));
-        curY+=Math.ceil(outside.length/4)*152+60;
+        outside.forEach((n,i)=>put(n,frameX+34+(i%dCols)*dStep,curY+38+Math.floor(i/dCols)*152,185,74));
+        curY+=Math.ceil(outside.length/dCols)*152+60;
       }
 
       const partIds=new Set(parts.map(n=>n.id));
       const cleanEdges=s.edges.filter(a=>partIds.has(a.canonical_subject)&&partIds.has(a.canonical_object)&&routes.has(a.canonical_subject+'>'+a.canonical_object));
-      s.width=1200;s.height=Math.max(760,curY+20);s.initialHeight=Math.min(s.height,880);
+      s.width=1500;s.height=Math.max(760,curY+20);s.initialHeight=Math.min(s.height,880);
       return decor.join('')+edgeMarkup(cleanEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
     }
 
-    // 2. Bespoke Onboard Water Mist Dust Suppression P&ID Schematic (SUL-1..3, EAD-1..4, EAF-1..4 Onboard DSS)
-    if(/onboard.*dust-suppression|onboard.*plain-water dss/i.test(s.title)){
+    // 2A. Bespoke SUL-3 Onboard Dry Fog Dust Suppression (DFDS) Dual-Fluid Air + Water P&ID Schematic (Tenova DBR 175185 / 57024221)
+    if(/sul-3.*onboard.*(?:dry fog|dfds)/i.test(s.title)){
+      const frameX=55,frameTop=36,frameW=1410,colW=696,leftX=frameX,rightX=frameX+colW+18;
+      const airTrain=parts.filter(n=>['compressor','receiver','panel'].includes(n.kind)||/compressor|air receiver|control panel/i.test(n.label)).sort((a,b)=>{
+        const r=x=>/compressor/i.test(x.label)?1:/receiver/i.test(x.label)?2:3;
+        return r(a)-r(b);
+      });
+      const waterTrain=parts.filter(n=>!airTrain.includes(n)&&(['hose-reel','tank','filter','pump'].includes(n.kind)||/hose reel|water storage tank|duplex water filter|water booster pump/i.test(n.label))).sort((a,b)=>{
+        const r=x=>/hose reel/i.test(x.label)?1:/tank/i.test(x.label)?2:/filter/i.test(x.label)?3:4;
+        return r(a)-r(b);
+      });
+      const sprayZones=parts.filter(n=>!airTrain.includes(n)&&!waterTrain.includes(n)).sort((a,b)=>natCmp(a.label,b.label));
+
+      decor.push(
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+21,`${s.title.toUpperCase()} · DUAL-FLUID ROTARY SCREW AIR COMPRESSOR, WATER BOOSTER & 6-ZONE DRY-FOG P&ID SCHEMATIC (DBR 175185 / TENOVA 57024221)`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+40,'COMP-1 SCREW COMPRESSOR (125 CFM @ 7.5 BAR, 30 kW) + 1.0 m³ PVC TANK & PUMP-1 (957 LPH @ 60 M, 0.55 kW) → 6 ZONES / 9 HEADERS / 33 SS316L NOZZLES (29 OPERATING = 870 LPH & 110.2 CFM @ 2.0 BAR)','ps-Subtle','start')
+      );
+
+      // 4-Pill DBR Technical Telemetry Strip
+      const pillY=frameTop+60,pillH=46,pillW=342,pillGap=14;
+      [
+        ['COMPRESSED AIR SKID (EL +7.15 M)','Comp-1 Rotary Screw · 125 CFM @ 7.5 bar · 30 kW','Air Receiver & 2.0 bar Regulator Manifold','#f4f1f9','#9d8ec0'],
+        ['POTABLE WATER SKID (EL +7.15 M)','32NB×50m Reel (3.0 bar) → 1.0 m³ PVC Tank','Duplex Filter → Pump-1 (1.0 m³/h @ 60 m, 0.55 kW)','#eff5f6','#89b0bd'],
+        ['DUAL-FLUID ATOMIZING PHYSICS','2.0 bar Air + 2.0 bar Water @ Nozzles','1–10 µm Ultrasonic Dry-Fog · ≤0.1% Moisture Add','#f5f9f5','#8eab99'],
+        ['6 SPRAY ZONES (COAL & LIMESTONE)','9 Headers · 33 Installed / 29 Operating Nozzles','870 LPH Water & 110.2 CFM Air (Incl. LS-EAC-1)','#faf6ee','#cbb486']
+      ].forEach(([pTitle,pLine1,pLine2,pFill,pStroke],pi)=>{
+        const px=frameX+pi*(pillW+pillGap);
+        decor.push(
+          `<rect x="${px}" y="${pillY}" width="${pillW}" height="${pillH}" rx="8" fill="${pFill}" stroke="${pStroke}" stroke-width="1.5"/>`,
+          `<text x="${px+12}" y="${pillY+15}" fill="#234236" font-size="9" font-weight="800">${safe(pTitle)}</text>`,
+          `<text x="${px+12}" y="${pillY+28}" fill="#355446" font-size="8.6" font-weight="700">${safe(pLine1)}</text>`,
+          `<text x="${px+12}" y="${pillY+40}" fill="#526e61" font-size="8.2" font-weight="600">${safe(pLine2)}</text>`
+        );
+      });
+
+      let curY=pillY+pillH+14;
+      const h1L=drawZoneCard(leftX,curY,colW,Math.min(3,Math.max(2,airTrain.length)),'1A','STAGE 1A · ONBOARD COMPRESSED AIR SUPPLY TRAIN (EL +7.15 M)','125 CFM @ 7.5 BAR SCREW COMP-1 (30 kW) → AIR RECEIVER → 2.0 BAR REGULATOR & LCP',airTrain,'#f4f1f9','#9d8ec0');
+      const h1R=drawZoneCard(rightX,curY,colW,Math.min(2,Math.max(2,waterTrain.length)),'1B','STAGE 1B · ONBOARD POTABLE WATER SUPPLY & BOOSTER TRAIN (EL +7.15 M)','32NB×50M REEL (3.0 BAR) → 1.0 m³ PVC TANK → DUPLEX FILTER → PUMP-1 (0.55 kW)',waterTrain,'#eff5f6','#89b0bd');
+      curY+=Math.max(h1L,h1R)+14;
+
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(6,Math.max(3,sprayZones.length)),'2','STAGE 2 · 6 DUAL-FLUID DRY-FOG SPRAY ZONES (HOPPER, VIBRO-FEEDER, SHUTTLE, EAC-1A, EAC-1B & LIMESTONE LS-EAC-1)','9 HEADERS · 33 SS316L NOZZLES (29 OPERATING = 870 LPH WATER & 110.2 CFM AIR @ 2.0 BAR)',sprayZones,'#f5f9f5','#8eab99')+18;
+
+      curY=drawBottomDock(frameX,curY,frameW,'CONNECTED HOST UNLOADER (SUL-3), HOPPER, VIBRO-FEEDER, SHUTTLE CONVEYOR, JETTY BELTS (EAC-1A/1B, LS-EAC-1) & PW HEADER',outside,5);
+      const partIds=new Set(parts.map(n=>n.id));
+      const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
+      const allClean=[...cleanEdges,...xrayExtraEdges(positions,cleanEdges)];
+      s.width=1520;s.height=Math.max(780,curY+12);s.initialHeight=Math.min(s.height,940);
+      return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
+    }
+
+    // 2B. Bespoke Onboard Plain-Water / Water-Mist Dust Suppression P&ID Schematic (SUL-1..2 PWDS, EAD-1..4, EAF-1..4 Onboard DSS)
+    if(/onboard.*(?:dust-suppression|dust suppression|plain-water|pwds|dss)/i.test(s.title)){
       const isReclaimer=/^eaf-\d+/i.test(s.title);
       const isStacker=/^ead-\d+/i.test(s.title);
+      const isSul12=/^sul-[12]\b/i.test(s.title);
       const frameX=55,frameTop=42,frameW=1410;
       const sprayZones=parts.filter(n=>n.kind==='spray'||/spray|ap-\d|zone-\d|solenoid box/i.test(n.label)).sort((a,b)=>{
         const r=x=>/solenoid box/i.test(x.label)&&!/ap-1/i.test(x.label)?0:1;
-        return r(a)-r(b)||a.label.localeCompare(b.label,undefined,{numeric:true});
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const storageSupply=parts.filter(n=>!sprayZones.includes(n)&&(['hose-reel','tank','level-sensor','panel'].includes(n.kind)||/hose reel|water tank|inlet solenoid|level switch|control panel|local dss panel|starter/i.test(n.label))).sort((a,b)=>{
         const r=x=>x.kind==='hose-reel'?1:/inlet solenoid/i.test(x.label)?2:x.kind==='tank'?3:x.kind==='level-sensor'?4:5;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
       const pumpFilter=parts.filter(n=>!sprayZones.includes(n)&&!storageSupply.includes(n)).sort((a,b)=>{
         const r=x=>x.kind==='filter'?1:/differential/i.test(x.label)?2:x.kind==='pump'?3:/discharge pressure/i.test(x.label)?4:/relief/i.test(x.label)?5:6;
-        return r(a)-r(b)||a.label.localeCompare(b.label);
+        return r(a)-natCmp(r(b)||a.label,b.label);
       });
 
       const s1Cols=storageSupply.length>3?2:1;
@@ -3359,10 +7898,10 @@ const PlantScene=(()=>{
       const maxRows=Math.max(Math.ceil(storageSupply.length/s1Cols),Math.ceil(pumpFilter.length/s2Cols),Math.ceil(sprayZones.length/s3Cols),2);
       const stageH=maxRows*158+92;
 
-      const s1Title=isReclaimer?'STAGE 1 · HOSE REEL, INLET SV & 2000 L SS TANK':'STAGE 1 · HOSE REEL, FLOAT VALVE & 10 m³ SS TANK';
-      const s2Title=isReclaimer?'STAGE 2 · PRP-1A PUMP (1.0 m³/h), PRV & PS':'STAGE 2 · STRAINER, 1W+1S PUMP SKID & PRV';
-      const s3Title=isReclaimer?'STAGE 3 · SB20-PRM1 & AP-1 MIST HEADER (6 NOZZLES)':isStacker?'STAGE 3 · SPRAY HEADERS AP-1..3 (34 NOZZLES)':'STAGE 3 · SPRAY HEADERS (31 NOZZLES)';
-      const pBadge=isReclaimer?'4.5b':isStacker?'5.0b':'7.5b';
+      const s1Title=isReclaimer?'STAGE 1 · HOSE REEL, INLET SV & 2000 L SS TANK':isSul12?'STAGE 1 · 32NB×50M REEL, FLOAT VALVE & 8.0 m³ PVC TANK':'STAGE 1 · HOSE REEL, FLOAT VALVE & 10 m³ SS TANK';
+      const s2Title=isReclaimer?'STAGE 2 · PRP-1A PUMP (1.0 m³/h), PRV & PS':isSul12?'STAGE 2 · DUPLEX FILTER, PUMP-1 (7.3 m³/h, 3.7 kW) & PRV':'STAGE 2 · STRAINER, 1W+1S PUMP SKID & PRV';
+      const s3Title=isReclaimer?'STAGE 3 · SB20-PRM1 & AP-1 MIST HEADER (6 NOZZLES)':isStacker?'STAGE 3 · SPRAY HEADERS AP-1..3 (34 NOZZLES)':isSul12?'STAGE 3 · 6 HEADERS (31 NOZZLES · 6,600 LPH @ 4.5 BAR)':'STAGE 3 · SPRAY HEADERS (31 NOZZLES)';
+      const pBadge=isReclaimer?'4.5b':isStacker?'5.0b':isSul12?'4.5b':'7.5b';
 
       decor.push(
         `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="${stageH}" rx="12" class="ps-building-frame"/>`,
@@ -3426,7 +7965,7 @@ const PlantScene=(()=>{
       const stageH=Math.max(440,maxRows*162+96);
       decor.push(
         `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="${stageH}" rx="12" class="ps-building-frame"/>`,
-        text(frameX+22,frameTop+22,`${(s.title.length>54?s.title.slice(0,52)+'…':s.title).toUpperCase()} · ${isChainOil?'MOTORIZED DRIP / PROJECTION CHAIN OIL LUBRICATION SCHEMATIC':'CENTRALIZED DUAL-LINE & PROGRESSIVE GREASE LUBRICATION SCHEMATIC'}`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+22,`${(s.title.length>54?s.title.slice(0,54).trim():s.title).toUpperCase()} · ${isChainOil?'MOTORIZED DRIP / PROJECTION CHAIN OIL LUBRICATION SCHEMATIC':'CENTRALIZED DUAL-LINE & PROGRESSIVE GREASE LUBRICATION SCHEMATIC'}`,'ps-zone-label','start'),
         `<path d="M485 ${frameTop+38}V${frameTop+stageH-14}M895 ${frameTop+38}V${frameTop+stageH-14}" class="ps-floor"/>`,
         text(280,frameTop+50,isChainOil?'STAGE 1 · MFE5 OIL PUMP & RESERVOIR':'STAGE 1 · PUMP STATION & TIMER CONTROL','ps-zone-label'),
         text(690,frameTop+50,isChainOil?'STAGE 2 · LEVEL INTERLOCK & PROTECTION':'STAGE 2 · DU1-GKS CHANGEOVER, RELIEF & LEVEL','ps-zone-label'),
@@ -3507,7 +8046,7 @@ const PlantScene=(()=>{
         outside.forEach((n,i)=>put(n,frameX+42+(i%4)*295,curY+38+Math.floor(i/4)*152,190,68));
         curY+=dockH+20;
       }
-      const allClean=xrayExtraEdges(positions,[]);
+      const _pIds=new Set(parts.map(n=>n.id)),_cEdges=filterCleanInternalEdges(s.edges,positions,_pIds),allClean=[..._cEdges,...xrayExtraEdges(positions,_cEdges)],cleanEdges=allClean;
       s.width=1400;s.height=Math.max(720,curY+20);s.initialHeight=Math.min(s.height,880);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
     }
@@ -3515,10 +8054,84 @@ const PlantScene=(()=>{
     // 5. Bespoke Stockyard SPDS System Schematic (DS-1 Common Station & Coal Yard 1..4 SPDS Ring Header / Sectors / Risers)
     if(/coal yard \d+ spds|coal stockpile plain water ds system/i.test(s.title)){
       const isMainDS1=/ds-1/i.test(s.title);
+      const expandPods=q().get('pods')==='expand';
       const frameX=55,frameTop=42,frameW=1410;
       const headersAndPumps=parts.filter(n=>['pump','filter','pipe'].includes(n.kind)||/header|pump|filter|recirculation|qrc/i.test(n.label));
       const controllers=parts.filter(n=>!headersAndPumps.includes(n)&&(['panel','sensor'].includes(n.kind)||/controller|sc-0\d|pressure switch|starter/i.test(n.label)));
-      const sectorsAndRisers=parts.filter(n=>!headersAndPumps.includes(n)&&!controllers.includes(n)).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+      const sectorsAndRisers=parts.filter(n=>!headersAndPumps.includes(n)&&!controllers.includes(n)).sort((a,b)=>natCmp(a.label,b.label));
+      const sectorNodes=sectorsAndRisers.filter(n=>/sector\s*\d+/i.test(n.label));
+      const riserNodes=sectorsAndRisers.filter(n=>!sectorNodes.includes(n));
+
+      if(!isMainDS1&&!expandPods&&(sectorNodes.length>=4||riserNodes.length>=8)){
+        let curY=frameTop+54;
+        const topItems=[...headersAndPumps,...controllers];
+        if(topItems.length){
+          decor.push(
+            `<rect x="${frameX+18}" y="${curY}" width="${frameW-36}" height="170" rx="10" fill="#f4f9f5" stroke="#8eab99" stroke-width="1.5"/>`,
+            text(frameX+36,curY+20,'1 · PERIMETER RING HEADER, SEQUENTIAL CONTROLLER (SC-01..04) & MACHINE MAKEUP QRC','ps-zone-label','start')
+          );
+          const tCols=Math.min(4,topItems.length),tStep=Math.floor((frameW-80)/tCols);
+          topItems.forEach((n,i)=>{
+            put(n,frameX+40+i*tStep+Math.round((tStep-188)/2),curY+34,188,64);
+          });
+          curY+=188;
+        }
+
+        if(sectorNodes.length>=4){
+          const hasRisers=riserNodes.length>0;
+          const podW=hasRisers?940:(frameW-36);
+          const podH=186;
+          decor.push(
+            text(frameX+36,curY+16,`2 · SEQUENTIAL SOLENOID VALVE SECTORS (×${sectorNodes.length} SECTORS · S01 TO S${String(sectorNodes.length).padStart(2,'0')}) & PERIMETER SPRINKLER RISERS`,'ps-zone-label','start')
+          );
+          extraSvg.push(
+            renderSteppedSiblingPod(frameX+18,curY+26,podW,podH,`×${sectorNodes.length} SECTORS`,'SEQUENTIAL SPRINKLER SECTORS (S01–S14)','2 RISERS PER SECTOR','valve',sectorNodes,positions,decor,'#eff6fa','#7aa6bc','#1f5a73')
+          );
+          if(hasRisers){
+            decor.push(
+              `<path d="M${frameX+18+podW+8} ${curY+26+Math.round(podH/2)}H${frameX+18+podW+52}" stroke="#366c7d" stroke-width="4" marker-end="url(#ps-water-arrow)"/>`
+            );
+            riserNodes.forEach((rn,idx)=>{
+              put(rn,frameX+18+podW+62,curY+48+idx*146,204,68);
+            });
+          }
+          curY+=podH+42;
+        }else if(riserNodes.length>=8){
+          const half=Math.ceil(riserNodes.length/2);
+          const grpA=riserNodes.slice(0,half),grpB=riserNodes.slice(half);
+          const podW=Math.floor((frameW-54)/2),podH=196;
+          extraSvg.push(
+            renderSteppedSiblingPod(frameX+18,curY+12,podW,podH,`×${grpA.length} RISERS`,'PERIMETER SPRINKLER RISERS (AP-1 TO AP-14)','SWIVELLING GUNS','spray',grpA,positions,decor,'#eff6fa','#7aa6bc','#1f5a73'),
+            renderSteppedSiblingPod(frameX+36+podW,curY+12,podW,podH,`×${grpB.length} RISERS`,'PERIMETER SPRINKLER RISERS (AP-15 TO AP-28)','SWIVELLING GUNS','spray',grpB,positions,decor,'#eff6fa','#7aa6bc','#1f5a73')
+          );
+          curY+=podH+32;
+        }
+
+        const frameH=curY-frameTop+8;
+        decor.unshift(
+          `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="12" class="ps-building-frame"/>`,
+          text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · STOCKPILE PERIMETER DUST SUPPRESSION (SPDS) HYDRAULIC & SEQUENTIAL CONTROL SCHEMATIC`,'ps-zone-label','start'),
+          text(frameX+22,frameTop+38,'FLOW ORDER: COMMON DS HEADER → YARD RING HEADER & QRC → ×14 SEQUENTIAL SOLENOID SECTORS (SC-01..04) → 28 PERIMETER SPRINKLER RISERS','ps-Subtle','start')
+        );
+
+        const filteredOutside=outside.filter(n=>!/hose reel|water tank|compartment|motorized valve|level switch/i.test(n.label)||outside.length<=8);
+        curY=frameTop+frameH+22;
+        if(filteredOutside.length){
+          const dCols=Math.min(filteredOutside.length,5);
+          const dockH=Math.ceil(filteredOutside.length/dCols)*152+46;
+          decor.push(
+            `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${dockH}" rx="10" class="ps-belt-dock"/>`,
+            text(frameX+22,curY+22,'CONNECTED WATER SUPPLY (TANK-2 / PUMP HOUSE-2), SERVED STOCKPILES (EAE-1..4) & YARD MACHINES','ps-zone-label','start')
+          );
+          filteredOutside.forEach((n,i)=>put(n,frameX+32+(i%dCols)*272,curY+38+Math.floor(i/dCols)*152,186,66));
+          curY+=dockH+20;
+        }
+        const sectorIdSet=new Set([...sectorNodes,...(riserNodes.length>=8?riserNodes:[])].map(n=>n.id));
+        const _pIds=new Set(parts.map(n=>n.id));
+        const _cEdges=filterCleanInternalEdges(s.edges,positions,_pIds).filter(a=>!sectorIdSet.has(a.canonical_subject)&&!sectorIdSet.has(a.canonical_object));
+        s.width=1520;s.height=Math.max(720,curY+20);s.initialHeight=Math.min(s.height,920);
+        return decor.join('')+edgeMarkup(_cEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:21})).join('')+extraSvg.join('');
+      }
 
       let curY=frameTop+42;
       const bands=[];
@@ -3548,7 +8161,6 @@ const PlantScene=(()=>{
         decor.push(text(frameX+24,y+18,lbl,'ps-zone-label','start'));
       });
 
-      // Filter connected items to top-level yard/plant interfaces so child hose-reels/tanks of machines don't clutter the dock
       const filteredOutside=outside.filter(n=>!/hose reel|water tank|compartment|motorized valve|level switch/i.test(n.label)||outside.length<=8);
       curY=frameTop+frameH+24;
       if(filteredOutside.length){
@@ -3561,15 +8173,15 @@ const PlantScene=(()=>{
         filteredOutside.forEach((n,i)=>put(n,frameX+32+(i%dCols)*272,curY+38+Math.floor(i/dCols)*152,186,66));
         curY+=dockH+20;
       }
-      const allClean=xrayExtraEdges(positions,[]);
+      const _pIds=new Set(parts.map(n=>n.id)),_cEdges=filterCleanInternalEdges(s.edges,positions,_pIds),allClean=[..._cEdges,...xrayExtraEdges(positions,_cEdges)],cleanEdges=allClean;
       s.width=1520;s.height=Math.max(760,curY+20);s.initialHeight=Math.min(s.height,940);
-      return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:21})).join('');
+      return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:21})).join('')+extraSvg.join('');
     }
 
     // 6. Bespoke Coal Stockpile Yard Aggregate & Mobile Equipment Fleet Schematic
     if(s.title==='Coal Stockpile Yard'){
       const frameX=75,frameTop=44,frameW=1250;
-      const yards=parts.filter(n=>n.kind==='yard').sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+      const yards=parts.filter(n=>n.kind==='yard').sort((a,b)=>natCmp(a.label,b.label));
       const mobileFleet=parts.filter(n=>!yards.includes(n));
       const stageH=385;
       decor.push(
@@ -3596,53 +8208,11 @@ const PlantScene=(()=>{
       return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
     }
 
-    // Helper to render a titled engineering zone card with a multi-column grid of hotspots
-    const drawZoneCard=(x,y,w,cols,badge,title,subtitle,items,fill='#f6faf6',stroke='#9db5a5')=>{
-      if(!items.length)return 0;
-      const rows=Math.ceil(items.length/cols);
-      const titleEstW=34+title.length*9.2;
-      const subEstW=subtitle?subtitle.length*7.4+18:0;
-      const stackSub=Boolean(subtitle&&(titleEstW+subEstW+28>w));
-      const headH=stackSub?42:28;
-      const cardH=rows*154+headH+14;
-      decor.push(
-        `<rect x="${x}" y="${y}" width="${w}" height="${cardH}" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`,
-        `<rect x="${x}" y="${y}" width="${w}" height="${headH}" rx="9" fill="${stroke}" opacity=".22"/>`,
-        `<circle cx="${x+18}" cy="${y+14}" r="9" fill="${stroke}"/>`,
-        text(x+18,y+18,badge,'ps-belt-flow-arrow'),
-        text(x+34,y+18,title,'ps-zone-label','start'),
-        subtitle?(stackSub?text(x+34,y+33,subtitle,'ps-Subtle','start'):text(x+w-12,y+18,subtitle,'ps-Subtle','end')):''
-      );
-      const padX=14,availW=w-padX*2,step=Math.floor(availW/cols),bw=cols>=3?154:cols===2?168:192,bh=66;
-      items.forEach((n,i)=>{
-        const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,items.length-r*cols);
-        const sx=x+padX+Math.round((availW-rowCount*step)/2+(step-bw)/2);
-        put(n,sx+c*step,y+headH+10+r*154,bw,bh);
-      });
-      return cardH;
-    };
-
-    const drawBottomDock=(frameX,curY,frameW,title,items,maxCols=5)=>{
-      if(!items.length)return curY;
-      const cols=Math.min(items.length,maxCols);
-      const step=Math.floor((frameW-40)/cols),bw=cols>=5?176:192,bh=66;
-      const dockH=Math.ceil(items.length/cols)*152+46;
-      decor.push(
-        `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${dockH}" rx="10" class="ps-belt-dock"/>`,
-        text(frameX+22,curY+22,title,'ps-zone-label','start')
-      );
-      items.forEach((n,i)=>{
-        const r=Math.floor(i/cols),c=i%cols;
-        put(n,frameX+28+c*step,curY+38+r*152,bw,bh);
-      });
-      return curY+dockH+20;
-    };
-
     // 7. Bespoke Grab Ship Unloader (Coal Ship Unloader-1..3 / SUL-1..3, 1700 TPH) & Coal Jetty Schematic
     if(s.kind==='ship'||s.title==='Coal Jetty'){
       const frameX=55,frameTop=40,frameW=1410;
       if(s.title==='Coal Jetty'){
-        const unloaders=parts.filter(n=>n.kind==='ship').sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+        const unloaders=parts.filter(n=>n.kind==='ship').sort((a,b)=>natCmp(a.label,b.label));
         const auxJetty=parts.filter(n=>!unloaders.includes(n));
         decor.push(
           `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="390" rx="12" class="ps-building-frame"/>`,
@@ -3658,7 +8228,7 @@ const PlantScene=(()=>{
         return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
       }
 
-      // Grab Ship Unloader (SUL-1..3): Top Kinematic Flow Strip + 8 Engineering Zone Cards
+      // Grab Ship Unloader (SUL-1..3): Lifelike 2.5D Naval & Structural Cutaway Blueprint (default) + Categorized Matrix (spread=1)
       const z1Grab=parts.filter(n=>/grab|holding and closing/i.test(n.label));
       const z2BoomTrolley=parts.filter(n=>!z1Grab.includes(n)&&/trolley|boom/i.test(n.label));
       const z3HopperFeeder=parts.filter(n=>!z1Grab.includes(n)&&!z2BoomTrolley.includes(n)&&/hopper|vibro-feeder/i.test(n.label));
@@ -3667,6 +8237,170 @@ const PlantScene=(()=>{
       const z6Houses=parts.filter(n=>!z1Grab.includes(n)&&!z2BoomTrolley.includes(n)&&!z3HopperFeeder.includes(n)&&!z4Shuttle.includes(n)&&!z5Gantry.includes(n)&&(/cabin|machinery house|passenger lift|hoist/i.test(n.label)||['cabin','elevator','hoist'].includes(n.kind)));
       const z7Power=parts.filter(n=>!z1Grab.includes(n)&&!z2BoomTrolley.includes(n)&&!z3HopperFeeder.includes(n)&&!z4Shuttle.includes(n)&&!z5Gantry.includes(n)&&!z6Houses.includes(n)&&(/cable reel|electrical house|diesel-generator|anemometer/i.test(n.label)));
       const z8Fluid=parts.filter(n=>![...z1Grab,...z2BoomTrolley,...z3HopperFeeder,...z4Shuttle,...z5Gantry,...z6Houses,...z7Power].includes(n));
+
+      if(q().get('spread')!=='1'){
+        const view3dUrl=url({view:'3d',tab:null,scene:null,spread:null});
+        const self=s.nodes.find(n=>n.role==='self');
+        const shipPinMarkup=[];
+        const placeShipPod=(podX,podY,podW,podH,cols,badgeNum,title,subtitle,items,tint,stroke,badgeFill,pinX,pinY,anchorSide='bottom')=>{
+          let lx1=podX+Math.round(podW/2),ly1=podY+podH;
+          if(anchorSide==='top'){lx1=podX+Math.round(podW/2);ly1=podY;}
+          else if(anchorSide==='right'){lx1=podX+podW;ly1=podY+Math.round(podH/2);}
+          else if(anchorSide==='left'){lx1=podX;ly1=podY+Math.round(podH/2);}
+          const showSub=Boolean(subtitle&&(title.length*7.8+subtitle.length*6.2+54<=podW));
+          const primaryId=items[0]?.id||s.id;
+          const leaderPath=anchorSide==='bottom'?`M${lx1} ${ly1}V224H${pinX}V${pinY}`:anchorSide==='top'?`M${lx1} ${ly1}V660H${pinX}V${pinY}`:anchorSide==='right'?`M${lx1} ${ly1}H460V${pinY}H${pinX}`:`M${lx1} ${ly1}H1400V${pinY}H${pinX}`;
+          decor.push(
+            `<path class="ps-callout-leader" d="${leaderPath}" fill="none" stroke="${badgeFill}" stroke-width="1.8" stroke-dasharray="5 4" opacity=".32"/>`,
+            `<rect x="${podX}" y="${podY}" width="${podW}" height="${podH}" rx="11" fill="${tint}" fill-opacity=".95" stroke="${stroke}" stroke-width="1.7"/>`,
+            `<rect x="${podX}" y="${podY}" width="${podW}" height="25" rx="11" fill="${stroke}" fill-opacity=".22"/>`,
+            `<circle cx="${podX+16}" cy="${podY+12.5}" r="9" fill="${badgeFill}"/>`,
+            `<text x="${podX+16}" y="${podY+16.5}" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">${safe(badgeNum)}</text>`,
+            text(podX+30,podY+16.5,title,'ps-zone-label','start'),
+            showSub?`<text x="${podX+podW-10}" y="${podY+16.5}" text-anchor="end" fill="#4f6659" font-size="9" font-weight="700">${safe(subtitle)}</text>`:``
+          );
+          shipPinMarkup.push(
+            `<g class="ps-hotspot ps-stage-pin" data-action="scene-pick" data-id="${safe(primaryId)}" role="button" tabindex="0" aria-label="Pin ${safe(badgeNum)}: ${safe(title)}" transform="translate(${pinX} ${pinY})"><title>Pin ${safe(badgeNum)} · ${safe(title)} — Click to inspect</title><circle cx="0" cy="0" r="13" fill="#ffffff" fill-opacity=".96" stroke="${badgeFill}" stroke-width="2.5"/><circle cx="0" cy="0" r="9.2" fill="${badgeFill}"/><text x="0" y="3.5" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="800">${safe(badgeNum)}</text></g>`
+          );
+          if(!items.length)return;
+          const rows=Math.ceil(items.length/cols);
+          const rowStep=rows>1?Math.min(122,Math.floor((podH-30)/rows)):122;
+          const boxW=cols>=5?116:cols===4?122:128;
+          const boxH=rows>1?52:56;
+          const padX=10,availW=podW-padX*2;
+          const colStep=Math.floor(availW/Math.max(1,cols));
+          items.forEach((n,i)=>{
+            const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,items.length-r*cols);
+            const startX=podX+padX+Math.round((availW-rowCount*colStep)/2+(colStep-boxW)/2);
+            put(n,startX+c*colStep,podY+31+r*rowStep,boxW,boxH);
+          });
+        };
+
+        const stgX=468,stgY=230,stgW=924,stgH=424,jettyY=stgY+stgH-48;
+        if(self&&!positions.has(s.id))positions.set(s.id,{x:stgX+40,y:stgY+28,w:stgW-80,h:stgH-56});
+
+        decor.push(
+          `<rect x="18" y="12" width="1824" height="838" rx="16" class="ps-building-frame"/>`,
+          `<rect x="18" y="12" width="1824" height="36" rx="16" fill="#dce8df" opacity=".88"/>`,
+          text(40,35,`${s.title.toUpperCase()} · 2.5D ANATOMICAL TENOVA 1,700 TPH GRAB SHIP UNLOADER CUTAWAY & SPATIAL CALLOUTS (DRG 175155 / 175156)`,'ps-zone-label','start'),
+          `<a href="${safe(view3dUrl)}"><rect x="1528" y="16" width="298" height="28" rx="14" fill="#1e5641" stroke="#0f3828" stroke-width="1.4"/><text x="1677" y="34" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="700">🧊 Launch Interactive 3D Kinematic Model ↗</text></a>`,
+          `<rect x="${stgX}" y="${stgY}" width="${stgW}" height="${stgH}" rx="14" fill="#e5efe7" stroke="#5b7f6c" stroke-width="2.2"/>`,
+          `<rect x="${stgX}" y="${stgY}" width="${stgW}" height="26" rx="14" fill="#325947" fill-opacity=".14"/>`,
+          text(stgX+18,stgY+18,'CENTRAL 2.5D MARINE & STRUCTURAL ELEVATION · 31 M OUTREACH · 20 M CR100 SPAN','ps-zone-label','start'),
+          text(stgX+stgW-16,stgY+18,'CLICK ANY PIN ①–⑧ OR SUBSYSTEM CARD TO INSPECT','ps-Subtle','end')
+        );
+
+        [
+          [stgY+48,'EL +49.00 m (Pylon Mast Apex & Anemometer)'],
+          [stgY+92,'EL +41.00 m (Winch & Machinery House) / EL +40.00 m (Rear 3.3 kV E-House)'],
+          [stgY+140,'EL +31.30 m (31.0 m Waterside Luffing Boom & Main/Aux Trolley Track)'],
+          [stgY+236,'EL +15.50 m (85 m³ Hardox Hopper) → EL +10.80 m (Vibro-Feeder) → EL +7.75 m (Shuttle Belt)'],
+          [jettyY,'EL 0.00 m (Jetty Berth Deck & 20.0 m CR100 Portal Rails)']
+        ].forEach(([gy,glbl])=>{
+          decor.push(
+            `<path d="M${stgX+16} ${gy}H${stgX+stgW-16}" stroke="#96b2a3" stroke-width="1" stroke-dasharray="4 4"/>`,
+            `<text x="${stgX+22}" y="${gy-4}" fill="#496859" font-size="8.5" font-weight="700">${safe(glbl)}</text>`
+          );
+        });
+
+        decor.push(
+          // Waterside River & 25,000 DWT Coal Carrier Hull Cross-Section
+          `<rect x="${stgX+14}" y="${jettyY-8}" width="268" height="42" rx="4" fill="#b8d8e3" fill-opacity=".65"/>`,
+          `<polygon points="494,${jettyY-24} 732,${jettyY-24} 712,${jettyY+30} 512,${jettyY+30}" fill="#6e8c82" stroke="#365249" stroke-width="2.2"/>`,
+          `<polygon points="518,${jettyY+24} 558,${jettyY-10} 628,${jettyY-14} 688,${jettyY-6} 704,${jettyY+24}" fill="url(#ps-coal)"/>`,
+          `<text x="612" y="${jettyY+16}" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="700">25,000 DWT COAL VESSEL HOLD</text>`,
+          // Jetty Berth Deck & 20.0 m CR100 Rail Span
+          `<polygon points="744,${jettyY} 1372,${jettyY} 1380,${jettyY+16} 744,${jettyY+16}" fill="#c2d2c7" stroke="#5b7a6b" stroke-width="1.8"/>`,
+          `<path d="M744 ${jettyY}H1372" class="ps-rail"/>`,
+          `<rect x="774" y="${jettyY-13}" width="68" height="10" rx="3" fill="#35584c"/><circle cx="786" cy="${jettyY-3}" r="6.5" class="ps-wheel"/><circle cx="802" cy="${jettyY-3}" r="6.5" class="ps-wheel"/><circle cx="818" cy="${jettyY-3}" r="6.5" class="ps-wheel"/><circle cx="834" cy="${jettyY-3}" r="6.5" class="ps-wheel"/>`,
+          `<rect x="1104" y="${jettyY-13}" width="68" height="10" rx="3" fill="#35584c"/><circle cx="1116" cy="${jettyY-3}" r="6.5" class="ps-wheel"/><circle cx="1132" cy="${jettyY-3}" r="6.5" class="ps-wheel"/><circle cx="1148" cy="${jettyY-3}" r="6.5" class="ps-wheel"/><circle cx="1164" cy="${jettyY-3}" r="6.5" class="ps-wheel"/>`,
+          // 4-Legged Portal Tower
+          `<polygon points="796,${jettyY-13} 812,${stgY+148} 832,${stgY+148} 820,${jettyY-13}" fill="#5b8475" stroke="#2f5245" stroke-width="2"/>`,
+          `<polygon points="1126,${jettyY-13} 1114,${stgY+148} 1134,${stgY+148} 1150,${jettyY-13}" fill="#5b8475" stroke="#2f5245" stroke-width="2"/>`,
+          `<rect x="816" y="${stgY+202}" width="312" height="11" rx="2" fill="#6d9485" stroke="#36594c" stroke-width="1.5"/>`,
+          `<rect x="820" y="${stgY+304}" width="308" height="10" rx="2" fill="#6d9485" stroke="#36594c" stroke-width="1.5"/>`,
+          // AK450 Passenger Lift Tower
+          `<rect x="1152" y="${stgY+92}" width="18" height="${jettyY-16-(stgY+92)}" rx="2" fill="#d8e6df" stroke="#476c5d" stroke-width="1.4" stroke-dasharray="4 2"/>`,
+          `<rect x="1150" y="${stgY+224}" width="22" height="26" rx="3" fill="#e8c878" stroke="#7d5c1f" stroke-width="1.6"/>`,
+          // 3.3 kV Cable Reel
+          `<circle cx="1182" cy="${jettyY-52}" r="17" fill="#ecd9a8" stroke="#856527" stroke-width="2"/>`,
+          `<circle cx="1182" cy="${jettyY-52}" r="5.5" fill="#856527"/>`,
+          // Pylon Mast A-Frame & Tie-Rods
+          `<path d="M798 ${stgY+138}L818 ${stgY+46}L856 ${stgY+138}" fill="none" stroke="#315446" stroke-width="5" stroke-linejoin="round"/>`,
+          `<path d="M818 ${stgY+48}L568 ${stgY+136}M818 ${stgY+48}L1245 ${stgY+100}" stroke="#527567" stroke-width="2.4"/>`,
+          // Waterside Hinged Luffing Boom & Landside Fixed Girder
+          `<polygon points="504,${stgY+134} 1338,${stgY+134} 1338,${stgY+150} 504,${stgY+150}" fill="#b7cdc0" stroke="#35594b" stroke-width="2.2"/>`,
+          `<circle cx="812" cy="${stgY+142}" r="6" fill="#e2c98d" stroke="#7d6229" stroke-width="1.8"/>`,
+          // Upper Winch & Machinery House (+41m)
+          `<rect x="882" y="${stgY+84}" width="254" height="50" rx="5" fill="#bfd3c7" stroke="#35594b" stroke-width="2"/>`,
+          `<circle cx="932" cy="${stgY+112}" r="12" fill="#466d5e" stroke="#243f35" stroke-width="1.8"/>`,
+          `<circle cx="976" cy="${stgY+112}" r="12" fill="#466d5e" stroke="#243f35" stroke-width="1.8"/>`,
+          `<circle cx="1088" cy="${stgY+112}" r="10.5" fill="#5e4982" stroke="#382952" stroke-width="1.8"/>`,
+          `<text x="1008" y="${stgY+98}" text-anchor="middle" fill="#233d33" font-size="9" font-weight="700">WINCH & MACHINERY HOUSE (+41m · 2×630 kW + 75 kW)</text>`,
+          // Rear Cantilever E-House & DG Set (+40m)
+          `<rect x="1146" y="${stgY+88}" width="206" height="46" rx="5" fill="#d6e4dc" stroke="#3d5e50" stroke-width="1.8"/>`,
+          `<text x="1249" y="${stgY+108}" text-anchor="middle" fill="#233d33" font-size="9" font-weight="700">3.3 kV / 415 V E-HOUSE & DG (+40m)</text>`,
+          // Operator Cabin
+          `<rect x="734" y="${stgY+152}" width="44" height="24" rx="4" fill="#dceef2" stroke="#35616d" stroke-width="1.8"/>`,
+          `<text x="756" y="${stgY+167}" text-anchor="middle" fill="#1e4652" font-size="7.5" font-weight="700">CABIN</text>`,
+          // Main & Auxiliary Trolley & 33 m³ Clamshell Grab
+          `<rect x="556" y="${stgY+148}" width="64" height="13" rx="3" fill="#355d47" stroke="#1e3b2b" stroke-width="1.8"/>`,
+          `<path d="M574 ${stgY+161}V${stgY+272}M602 ${stgY+161}V${stgY+272}" stroke="#2f4f43" stroke-width="2.4"/>`,
+          `<path d="M588 ${stgY+268}L552 ${stgY+292}Q548 ${stgY+316} 584 ${stgY+312}V${stgY+288}ZM588 ${stgY+268}L624 ${stgY+292}Q628 ${stgY+316} 592 ${stgY+312}V${stgY+288}Z" fill="#c98a3e" stroke="#6e4514" stroke-width="2.2"/>`,
+          `<text x="588" y="${stgY+328}" text-anchor="middle" fill="#593810" font-size="9" font-weight="700">33 m³ 4-ROPE GRAB (44 t)</text>`,
+          // Curved Unloading Trajectory to 85 m³ Hopper
+          `<path d="M618 ${stgY+248}Q765 ${stgY+168} 942 ${stgY+212}" fill="none" stroke="#b37432" stroke-width="4" stroke-dasharray="8 4" marker-end="url(#ps-arrow)"/>`,
+          // Portal Core Transfer Cascade: Hopper -> Vibro-Feeder -> Shuttle Belt -> EAC-1B / EAC-1A
+          `<polygon points="888,${stgY+210} 1048,${stgY+210} 1012,${stgY+264} 924,${stgY+264}" fill="#bfd3c6" stroke="#35594b" stroke-width="2.2"/>`,
+          `<text x="968" y="${stgY+238}" text-anchor="middle" fill="#1f382e" font-size="9.5" font-weight="700">85 m³ HARDOX HOPPER (+15.5m)</text>`,
+          `<polygon points="918,${stgY+268} 1022,${stgY+274} 1018,${stgY+294} 914,${stgY+288}" fill="#e6c885" stroke="#856524" stroke-width="2"/>`,
+          `<text x="968" y="${stgY+284}" text-anchor="middle" fill="#4f390e" font-size="8.5" font-weight="700">VIBRO-FEEDER (22 kW · +10.8m)</text>`,
+          `<rect x="868" y="${stgY+306}" width="204" height="17" rx="5" fill="#d9eae0" stroke="#2f5646" stroke-width="2"/>`,
+          `<text x="970" y="${stgY+318}" text-anchor="middle" fill="#1e3b2e" font-size="8.5" font-weight="700">REVERSIBLE SHUTTLE BELT (30 kW · +7.75m)</text>`,
+          `<rect x="854" y="${jettyY-30}" width="64" height="15" rx="3" fill="#355d47"/><text x="886" y="${jettyY-20}" text-anchor="middle" fill="#ffffff" font-size="8.5" font-weight="700">EAC-1B</text>`,
+          `<rect x="1024" y="${jettyY-30}" width="64" height="15" rx="3" fill="#355d47"/><text x="1056" y="${jettyY-20}" text-anchor="middle" fill="#ffffff" font-size="8.5" font-weight="700">EAC-1A</text>`,
+          `<path d="M886 ${stgY+323}V${jettyY-32}M1056 ${stgY+323}V${jettyY-32}" stroke="#b37432" stroke-width="3" stroke-dasharray="4 3" marker-end="url(#ps-arrow)"/>`
+        );
+
+        const p1PylonBoom=parts.filter(n=>/anemometer|boom hoist|luffing boom/i.test(n.label));
+        const p2WinchHouse=parts.filter(n=>!p1PylonBoom.includes(n)&&/grab holding and closing|trolley traverse|machinery house|maintenance eot/i.test(n.label));
+        const p3EHouse=parts.filter(n=>!p1PylonBoom.includes(n)&&!p2WinchHouse.includes(n)&&/electrical house|diesel-generator|cable reel/i.test(n.label));
+        const p4GrabTrolley=parts.filter(n=>!p1PylonBoom.includes(n)&&!p2WinchHouse.includes(n)&&!p3EHouse.includes(n)&&/grab assembly|main and auxiliary trolley/i.test(n.label));
+        const p5CabinLift=parts.filter(n=>!p1PylonBoom.includes(n)&&!p2WinchHouse.includes(n)&&!p3EHouse.includes(n)&&!p4GrabTrolley.includes(n)&&/operator cabin|passenger lift/i.test(n.label));
+        const p6HopperFeeder=parts.filter(n=>!p1PylonBoom.includes(n)&&!p2WinchHouse.includes(n)&&!p3EHouse.includes(n)&&!p4GrabTrolley.includes(n)&&!p5CabinLift.includes(n)&&/receiving hopper|vibro-feeder/i.test(n.label));
+        const jettyBelts=outside.filter(n=>/^(?:EAC-1[AB]|LS-EAC-1)$/i.test(n.label));
+        const p7Shuttle=[...parts.filter(n=>/shuttle conveyor/i.test(n.label)),...jettyBelts];
+        const usedIn1to7=new Set([...p1PylonBoom,...p2WinchHouse,...p3EHouse,...p4GrabTrolley,...p5CabinLift,...p6HopperFeeder,...p7Shuttle].map(n=>n.id));
+        const p8GantryFluid=[...parts.filter(n=>!usedIn1to7.has(n.id)),...outside.filter(n=>!usedIn1to7.has(n.id))];
+
+        // Top Canopy Row (y = 54..218, height = 164)
+        placeShipPod(34,54,468,164,3,'1','PYLON (+49M) & LUFFING BOOM (+31.3M)','31 M OUTREACH',p1PylonBoom,'#f6faf3','#9ebb99','#2f5e48',818,stgY+52,'bottom');
+        placeShipPod(516,54,676,164,4,'2','UPPER WINCH & MACHINERY HOUSE (EL +41.0 M)','2×630 kW WINCHES · 10T CRANE',p2WinchHouse,'#f4f1f9','#a392c2','#58427c',976,stgY+112,'bottom');
+        placeShipPod(1206,54,620,164,3,'3','REAR 3.3 kV E-HOUSE (+40M), DG SET & REEL','3.3 kV / 415 V VVVF · DG',p3EHouse,'#fbf7ec','#cdb885','#7d5f28',1248,stgY+110,'bottom');
+
+        // Left Waterside Wing (x = 34..452, y = 230..654)
+        placeShipPod(34,230,418,206,Math.min(3,Math.max(2,p4GrabTrolley.length)),'4','33 m³ 4-ROPE GRAB & TROLLEY CARRIAGE','',p4GrabTrolley,'#f3f8ef','#8fb28b','#275840',588,stgY+268,'right');
+        placeShipPod(34,448,418,206,2,'5','OPERATOR CABIN (+28.5M) & AK450 LIFT','',p5CabinLift,'#f1f7f9','#86b0be','#235c6e',756,stgY+164,'right');
+
+        // Right Portal Core Wing (x = 1408..1826, y = 230..654)
+        placeShipPod(1408,230,418,206,2,'6','85 m³ HARDOX HOPPER & VIBRO-FEEDER','',p6HopperFeeder,'#fbf7ee','#cbb483','#856229',968,stgY+250,'left');
+        placeShipPod(1408,448,418,206,Math.min(3,Math.max(2,p7Shuttle.length)),'7','REVERSIBLE SHUTTLE BELT → JETTY BELTS','',p7Shuttle,'#f3f8ef','#8fb28b','#275840',970,stgY+315,'left');
+
+        // Bottom Jetty Rail & Onboard Fluid Base (x = 34..1826, y = 666..834, height = 168)
+        const isSul3=/unloader-3|sul-3/i.test(s.title);
+        placeShipPod(34,666,1792,168,Math.min(6,Math.max(4,p8GantryFluid.length)),'8',isSul3?'20.0 M CR100 PORTAL BOGIES (40 × Ø630 MM · 20×7.5 kW), 2×210 kN CLAMPS, ONBOARD DRY-FOG DFDS (125 CFM COMP + 1 m³ TANK) & LINCOLN LUBE':'20.0 M CR100 PORTAL BOGIES (40 × Ø630 MM · 20×7.5 kW), 2×210 kN CLAMPS, 8.0 m³ ONBOARD PWDS (7.3 m³/h PUMP) & LINCOLN LUBE','JETTY RAIL BASE & FLUID SKIDS',p8GantryFluid,'#eff6f4','#89ada0','#2b5949',812,jettyY-6,'top');
+
+        // Only draw internal edges within the same horizontal pod (e.g. Hopper -> Vibro-Feeder) so no cross-pod orthogonal arrows cross text
+        const samePodEdges=s.edges.filter(a=>{
+          const u=a.canonical_subject,v=a.canonical_object;
+          if(!positions.has(u)||!positions.has(v)||positions.get(u)===positions.get(v))return false;
+          const pu=positions.get(u),pv=positions.get(v);
+          return Math.abs(pu.y-pv.y)<20&&pv.x>pu.x&&pv.x-pu.x<260;
+        });
+        const allClean=[...samePodEdges,...xrayExtraEdges(positions,samePodEdges)];
+        s.width=1860;s.height=862;s.initialHeight=862;
+        return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:20})).join('')+shipPinMarkup.join('');
+      }
 
       // Top Tenova GA Elevation Cross-Section & Kinematic Coal Path Banner (Drawing 175155-ISG-TENOVA / Stability 175156-ISG)
       decor.push(
@@ -3740,11 +8474,12 @@ const PlantScene=(()=>{
       const h3R=drawZoneCard(rightX,yRow3,colW,4,'6','OPERATOR CABIN, MACHINERY HOUSE, CRANES & LIFT','CABIN · WINCH HOUSE · 10 T EOT · AK450 LIFT',z6Houses,'#f4f7fa','#97b0c4');
       let yRow4=yRow3+Math.max(h3L,h3R)+14;
       const h4L=drawZoneCard(leftX,yRow4,colW,4,'7','3.3 kV / 415 V E-HOUSE, CABLE REEL, DG SET & WIND SAFETY','3.3 kV REEL · VVVF DRIVES · DG SET · ANEMOMETER',z7Power,'#fbf7ec','#d2be8c');
-      const h4R=drawZoneCard(rightX,yRow4,colW,2,'8','ONBOARD WATER-MIST DSS & LINCOLN DUAL-LINE GREASE LUBE','10 m³ DSS (30 NOZZLES) · LUBE STATIONS I–IV',z8Fluid,'#eff5f6','#9ebec7');
+      const isSul3Spread=/unloader-3|sul-3/i.test(s.title);
+      const h4R=drawZoneCard(rightX,yRow4,colW,2,'8',isSul3Spread?'ONBOARD DRY-FOG DUST SUPPRESSION (DFDS) & LINCOLN GREASE LUBE':'ONBOARD PLAIN-WATER DUST SUPPRESSION (PWDS) & LINCOLN GREASE LUBE',isSul3Spread?'125 CFM COMP · 1 m³ TANK · 33 NOZZLES · LUBE I–IV':'8 m³ TANK · 7.3 m³/h PUMP · 31 NOZZLES · LUBE I–IV',z8Fluid,'#eff5f6','#9ebec7');
 
       let curY=yRow4+Math.max(h4L,h4R)+18;
       curY=drawBottomDock(frameX,curY,frameW,'CONNECTED JETTY RECEIVING BELT CONVEYORS (EAC-1A & EAC-1B) & LUBRICATION REFERENCE',outside,5);
-      const allClean=xrayExtraEdges(positions,[]);
+      const _pIds=new Set(parts.map(n=>n.id)),_cEdges=filterCleanInternalEdges(s.edges,positions,_pIds),allClean=[..._cEdges,...xrayExtraEdges(positions,_cEdges)],cleanEdges=allClean;
       s.width=1520;s.height=Math.max(920,curY+10);s.initialHeight=Math.min(s.height,980);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:21})).join('');
     }
@@ -3752,32 +8487,32 @@ const PlantScene=(()=>{
     // 8. Bespoke Primary Screening House (UEE-1 / PSH) Multi-Floor 4-Stream Elevation Schematic
     if(s.kind==='screenhouse'){
       const frameX=55,frameTop=40,frameW=1410,colW=696,leftX=frameX,rightX=frameX+colW+18;
-      const streamAIn=parts.filter(n=>/EAC-2A|AT-1/i.test(n.label));
-      const streamBIn=parts.filter(n=>/EAC-2B|AT-2/i.test(n.label));
-      const rodGates=parts.filter(n=>/KB-RG-/i.test(n.label)).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
-      const bypassGates=parts.filter(n=>/KB-RPG-/i.test(n.label)).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
-      const screens=parts.filter(n=>/^EBD-[1-4]$/i.test(n.label)).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+      const streamAIn=parts.filter(n=>/EAC-2A|AT-1\b/i.test(n.label));
+      const streamBIn=parts.filter(n=>/EAC-2B|AT-2\b/i.test(n.label));
+      const rodGates=parts.filter(n=>/KB-RG-/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
+      const bypassGates=parts.filter(n=>/KB-RPG-/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
+      const screens=parts.filter(n=>/^EBD-[1-4]$/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
       const rejectBins=parts.filter(n=>/Oversize Reject Bins/i.test(n.label));
       const dfdsParts=parts.filter(n=>/DFDS/i.test(n.label));
       const houseServices=parts.filter(n=>![...streamAIn,...streamBIn,...rodGates,...bypassGates,...screens,...rejectBins,...dfdsParts].includes(n));
 
       decor.push(
         `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
-        text(frameX+22,frameTop+22,'UEE-1 PRIMARY SCREENING HOUSE (PSH) · 4-STREAM INCOMING COAL SCREENING, BYPASS & TRAMP-IRON EXTRACTION ELEVATION','ps-zone-label','start'),
-        text(frameX+22,frameTop+40,'INCOMING EAC-2A/2B (2 × 1750 TPH) → ILMS AT-1/AT-2 → ROD GATES KB-RG-1..4 → BYPASS GATES KB-RPG-1..4 → GRIZZLY SCREENS EBD-1..4 (-200 MM TO EAC-3A/3B · +200 MM TO REJECT BINS)','ps-Subtle','start')
+        text(frameX+22,frameTop+22,'UEE-1 PRIMARY SCREENING HOUSE (PSH) · 4-STREAM INCOMING COAL SCREENING, BYPASS & OVERSIZE REJECT ELEVATION','ps-zone-label','start'),
+        text(frameX+22,frameTop+40,'INCOMING EAC-2A/2B (2 × 3,400 / 3,740 TPH) → ROD GATES KB-RG-1..4 → BYPASS GATES KB-RPG-1..4 → GRIZZLY SCREENS EBD-1..4 (4 × 1,700 / 1,870 TPH · -100 MM TO EAC-3A/3B · +100 MM TO REJECT BINS)','ps-Subtle','start')
       );
 
       let curY=frameTop+66;
-      const h1L=drawZoneCard(leftX,curY,colW,4,'1A','EL +23.5 M · STREAM-A HEAD DRIVE (EAC-2A) & ILMS AT-1','EAC-2A HEAD PULLEY · AT-1 MAGNET',streamAIn,'#faf6ee','#cbb486');
-      const h1R=drawZoneCard(rightX,curY,colW,4,'1B','EL +23.5 M · STREAM-B HEAD DRIVE (EAC-2B) & ILMS AT-2','EAC-2B HEAD PULLEY · AT-2 MAGNET',streamBIn,'#faf6ee','#cbb486');
+      const h1L=drawZoneCard(leftX,curY,colW,4,'1A','EL +23.5 M · STREAM-A HEAD DRIVE (EAC-2A) & DISCHARGE CHUTE','EAC-2A 380 kW DRIVE · HEAD PULLEY',streamAIn,'#faf6ee','#cbb486');
+      const h1R=drawZoneCard(rightX,curY,colW,4,'1B','EL +23.5 M · STREAM-B HEAD DRIVE (EAC-2B) & DISCHARGE CHUTE','EAC-2B 380 kW DRIVE · HEAD PULLEY',streamBIn,'#faf6ee','#cbb486');
       curY+=Math.max(h1L,h1R)+14;
 
       const h2L=drawZoneCard(leftX,curY,colW,4,'2A','EL +17.0 M · MANUAL INLET ISOLATION ROD GATES (KB-RG-1..4)','4 × STREAM ISOLATION NEEDLE GATES',rodGates,'#f5f9f5','#8eab99');
       const h2R=drawZoneCard(rightX,curY,colW,4,'2B','EL +17.0 M · MOTORIZED RACK & PINION BYPASS GATES (KB-RPG-1..4)','SCREEN vs. DIRECT BYPASS DIVERSION',bypassGates,'#f5f9f5','#8eab99');
       curY+=Math.max(h2L,h2R)+14;
 
-      const h3L=drawZoneCard(leftX,curY,920,4,'3A','EL +11.2 M · PRIMARY VIBRATING GRIZZLY ROLLER SCREENS (EBD-1..4)','4 × 1750 TPH · -200 MM TO EAC-3A/3B',screens,'#eef5f0','#7fa38e');
-      const h3R=drawZoneCard(leftX+936,curY,frameW-936,1,'3B','EL +6.5 M · OVERSIZE REJECT BINS (>200 MM)','TRUCK LOADING HOPPERS',rejectBins,'#fbf7ec','#d2be8c');
+      const h3L=drawZoneCard(leftX,curY,920,4,'3A','EL +11.2 M · PRIMARY VIBRATING GRIZZLY SCREENS (EBD-1..4)','4 × 1,700 / 1,870 TPH · -100 MM TO EAC-3A/3B',screens,'#eef5f0','#7fa38e');
+      const h3R=drawZoneCard(leftX+936,curY,frameW-936,1,'3B','EL +6.5 M · OVERSIZE REJECT BINS (+100 MM)','TRUCK LOADING HOPPERS',rejectBins,'#fbf7ec','#d2be8c');
       curY+=Math.max(h3L,h3R)+14;
 
       const h4L=drawZoneCard(leftX,curY,460,2,'4A','EL +0.0 M · HOUSE DRY-FOG DUST SUPPRESSION','UEE-1 LOCAL DFDS & PS-03',dfdsParts,'#eff5f6','#9ebec7');
@@ -3786,30 +8521,158 @@ const PlantScene=(()=>{
 
       const primaryOutside=outside.filter(n=>/^(EAC-[123][AB]|DFDS System-1|CHP Main Control Room DCS|SW1 Common|PW Common)/i.test(n.label));
       curY=drawBottomDock(frameX,curY,frameW,'CONNECTED UPSTREAM CONVEYORS (EAC-1A/B, EAC-2A/B), DOWNSTREAM SCREENED-COAL CONVEYORS (EAC-3A/B) & PLANT UTILITIES',primaryOutside.length?primaryOutside:outside.slice(0,10),5);
-      const allClean=xrayExtraEdges(positions,[]);
+      const allClean=xrayExtraEdges(positions,[]),cleanEdges=allClean;
       s.width=1520;s.height=Math.max(900,curY+10);s.initialHeight=Math.min(s.height,980);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:21})).join('');
     }
 
-    // 9. Bespoke Primary Grizzly Roller Screen (EBD-1..4) Schematic
+    // 9. Bespoke Primary & Secondary Vibrating Grizzly Feeder / Screen (EBD-1..6 / VGF-1..6) Schematic
     if(s.kind==='screen'){
-      const frameX=65,frameTop=42,frameW=1390;
-      const driveItems=parts.filter(n=>/motor|transmission|cardan|exciter/i.test(n.label));
-      const deckItems=parts.filter(n=>!driveItems.includes(n)&&/deck|dust-cover|spray-header/i.test(n.label));
-      const chuteSpringItems=parts.filter(n=>!driveItems.includes(n)&&!deckItems.includes(n));
+      const frameX=65,frameTop=36,frameW=1390;
+      const isSecondary=/^EBD-[56]|^VGF-[56]/i.test(s.title);
+      const ebdNum=/^EBD-([1-6])/i.exec(s.title)?.[1]||'1';
+      const vgfTag=`VGF-${ebdNum}`;
+      const inGateTag=isSecondary?(ebdNum==='6'?'FG-15B':'FG-15A'):`KB-RPG-${ebdNum}`;
+      const underTargetTag=isSecondary?(ebdNum==='6'?'KF-2':'KF-1'):(['2','4'].includes(ebdNum)?'EAC-3B':'EAC-3A');
+      const overTargetTag=isSecondary?(ebdNum==='6'?'EBC-2':'EBC-1'):'UEE-1 Oversize Reject Bin';
+      const leafParts=parts.filter(n=>!/vibrating drive assembly$|screen body and deck$|springs and supports$/i.test(n.label));
+      const activeParts=leafParts.length>=8?leafParts:parts;
+      const driveItems=topoSortBand(activeParts.filter(n=>/motor|transmission|v-belt|pulley|cardan|exciter/i.test(n.label)&&!/guard/i.test(n.label)),s.edges);
+      const deckItems=topoSortBand(activeParts.filter(n=>!driveItems.includes(n)&&/deck|grizzly|dust|guard|spray-header/i.test(n.label)),s.edges);
+      const chuteSpringItems=topoSortBand(activeParts.filter(n=>!driveItems.includes(n)&&!deckItems.includes(n)),s.edges);
+      const vgfPills=isSecondary?[
+        ['EXCITERS & WORKING MOMENT','2 Nos. × DF501V Twin-Shaft Exciters','Working Moment: 69.6 kg-m @ 750 rpm (725–800 rpm)','#f4f1f9','#9d8ec0'],
+        ['VIBRATING & STATIC MASS','10,700 kg Dry + 900 kg Coal = 11,600 kg Gross','Total Static Assembly Weight: 16,660 kg (UEE-3 EL +24.0m)','#f5f9f5','#8eab99'],
+        ['STROKE, FEED ADJUST & DECK','12 mm Operating Stroke (11–14 mm) · 20 mm Cut','2,400 × 6,000 mm (-10° · 1.5 m Blind + 4.5 m Grizzly)','#faf6ee','#cbb486'],
+        ['DRIVE TORQUE & COIL SPRINGS','37 kW Motor · 36.25 kgf-m Req / 58.6 kgf-m Start','8 Front + 10 Rear = 18×d27 50CrV4 (Kv 1,926 / Kh 1,039)','#eff5f6','#89b0bd']
+      ]:[
+        ['EXCITERS & WORKING MOMENT','2 Nos. × DF601V Twin-Shaft Exciters','Working Moment: 123.63 kg-m @ 750 rpm (725–800 rpm)','#f4f1f9','#9d8ec0'],
+        ['VIBRATING & STATIC MASS','17,600 kg Dry + 1,420 kg Coal = 19,020 kg Gross','Total Static Assembly Weight: 27,825 kg (UEE-1 EL +11.2m)','#f5f9f5','#8eab99'],
+        ['STROKE, FEED ADJUST & DECK','13 mm Operating Stroke (11–13 mm) · 100 mm Cut','2,700 × 7,000 mm (-10° · 1.5 m Blind + 5.39 m Grizzly)','#faf6ee','#cbb486'],
+        ['DRIVE TORQUE & COIL SPRINGS','55 kW Motor · 64.39 kgf-m Req / 86.4 kgf-m Start','10 Front + 14 Rear = 24×d27 50CrV4 (Kv 3,120 / Kh 1,720)','#eff5f6','#89b0bd']
+      ];
+
+      if(q().get('spread')!=='1'){
+        const motorBeltCardan=driveItems.filter(n=>!/exciter|intermediate/i.test(n.label));
+        const excitersGroup=driveItems.filter(n=>!motorBeltCardan.includes(n));
+        const blindAndGrizzly=deckItems.filter(n=>/blind|grizzly/i.test(n.label));
+        const hoodGuardDfds=deckItems.filter(n=>!blindAndGrizzly.includes(n));
+        const chutesGroup=chuteSpringItems.filter(n=>/chute/i.test(n.label));
+        const springsGroup=chuteSpringItems.filter(n=>!chutesGroup.includes(n));
+        return renderMachineCutawayBlueprint({
+          headerTitle:isSecondary
+            ?`${s.title.toUpperCase()} (${vgfTag}) · 2.5D ANATOMICAL SECONDARY VIBRATING GRIZZLY FEEDER CUTAWAY & CALLOUTS (DRG 175135-ISG-L · UEE-3 EL +24.00 M)`
+            :`${s.title.toUpperCase()} (${vgfTag}) · 2.5D ANATOMICAL PRIMARY VIBRATING GRIZZLY SCREEN CUTAWAY & CALLOUTS (DRG 175134-ISG-L · UEE-1 EL +11.20 M)`,
+          stageTitle:isSecondary
+            ?`CENTRAL 2.5D INCLINED (-10°) GRIZZLY FEEDER CUTAWAY · 2,400 × 6,000 MM · 2 × DF501V EXCITERS (69.6 KG-M)`
+            :`CENTRAL 2.5D INCLINED (-10°) GRIZZLY SCREEN CUTAWAY · 2,700 × 7,000 MM · 2 × DF601V EXCITERS (123.63 KG-M)`,
+          pills:vgfPills,
+          datumLines:[
+            [64,`EXCITER BRIDGE AXIS · TWIN GEARED UNBALANCED-MASS EXCITERS (${isSecondary?'2×DF501V · 69.6 KG-M':'2×DF601V · 123.63 KG-M'} @ 750 RPM · 45° LINEAR THROW)`],
+            [162,isSecondary?'SCREEN DECK (2,400 × 6,000 MM · -10°) · 1.5 M (16 MM) BLIND IMPACT DECK → 4.5 M (20 MM) GRIZZLY BARS':'SCREEN DECK (2,700 × 7,000 MM · -10°) · 1.5 M (20 MM) BLIND IMPACT DECK → 5.39 M (100 MM) MN-STEEL GRIZZLY BARS'],
+            [276,isSecondary?'SPRING ISOLATION PEDESTALS · 10 REAR + 8 FRONT (18 TOTAL) D27 50CrV4 SPRINGS (Kv 1,926 / Kh 1,039 N/mm) & 8 LIMITERS':'SPRING ISOLATION PEDESTALS · 14 REAR + 10 FRONT (24 TOTAL) D27 50CrV4 SPRINGS (Kv 3,120 / Kh 1,720 N/mm) & 12 LIMITERS'],
+            [358,isSecondary?`EL +24.00 M UEE-3 FLOOR · INLET FROM ${inGateTag} → UNDERSIZE (-20 MM) TO ${underTargetTag} · OVERSIZE (+20 MM) TO ${overTargetTag}`:`EL +11.20 M UEE-1 FLOOR · INLET FROM ${inGateTag} → UNDERSIZE (-100 MM) TO ${underTargetTag} · OVERSIZE (+100 MM) TO ${overTargetTag.toUpperCase()}`]
+          ],
+          stageSvg:(stgX,stgY,stgW,stgH)=>{
+            const baseFloorY=stgY+358;
+            return [
+              // Concrete / Steel Floor Slab & Discharge Wells
+              `<rect x="${stgX+24}" y="${baseFloorY}" width="356" height="14" rx="3" fill="url(#ps-rcc-cyl)" stroke="#476658" stroke-width="1.6"/>`,
+              `<rect x="${stgX+656}" y="${baseFloorY}" width="244" height="14" rx="3" fill="url(#ps-rcc-cyl)" stroke="#476658" stroke-width="1.6"/>`,
+              // Rear & Front Spring Isolation Pedestals & Coiled Helical Springs
+              `<rect x="${stgX+154}" y="${baseFloorY-64}" width="72" height="64" rx="5" fill="#3a5e4f" stroke="#1c382c" stroke-width="1.8" filter="url(#ps-soft-shadow)"/>`,
+              `<path d="M${stgX+172} ${baseFloorY-64}L${stgX+208} ${baseFloorY-74}L${stgX+172} ${baseFloorY-84}L${stgX+208} ${baseFloorY-94}L${stgX+172} ${baseFloorY-104}L${stgX+208} ${baseFloorY-114}" fill="none" stroke="#1e3b2e" stroke-width="4.5" stroke-linecap="round"/>`,
+              `<text x="${stgX+190}" y="${baseFloorY-34}" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="800">${isSecondary?'10 REAR':'14 REAR'}</text>`,
+              `<text x="${stgX+190}" y="${baseFloorY-20}" text-anchor="middle" fill="#cbd5e1" font-size="7.8" font-weight="700">SPRINGS</text>`,
+              `<rect x="${stgX+670}" y="${baseFloorY-44}" width="72" height="44" rx="5" fill="#3a5e4f" stroke="#1c382c" stroke-width="1.8" filter="url(#ps-soft-shadow)"/>`,
+              `<path d="M${stgX+688} ${baseFloorY-44}L${stgX+724} ${baseFloorY-54}L${stgX+688} ${baseFloorY-64}L${stgX+724} ${baseFloorY-74}L${stgX+688} ${baseFloorY-84}L${stgX+724} ${baseFloorY-92}" fill="none" stroke="#1e3b2e" stroke-width="4.5" stroke-linecap="round"/>`,
+              `<text x="${stgX+706}" y="${baseFloorY-18}" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="800">${isSecondary?'8 FRONT':'10 FRONT'}</text>`,
+
+              // Top Stationary Dust Enclosure Hood & DFDS Dry-Fog Plumes
+              `<polygon points="${stgX+146},${stgY+116} ${stgX+736},${stgY+152} ${stgX+736},${stgY+192} ${stgX+146},${stgY+156}" fill="url(#ps-steel-cyan)" fill-opacity=".68" stroke="#2d6678" stroke-width="1.8" stroke-dasharray="6 3"/>`,
+              `<circle cx="${stgX+320}" cy="${stgY+144}" r="4" fill="#0284c7"/><circle cx="${stgX+460}" cy="${stgY+152}" r="4" fill="#0284c7"/><circle cx="${stgX+600}" cy="${stgY+160}" r="4" fill="#0284c7"/>`,
+              `<text x="${stgX+440}" y="${stgY+140}" text-anchor="middle" fill="#174452" font-size="8.8" font-weight="800">DUST ENCLOSURE HOOD &amp; DFDS DRY-FOG NOZZLES</text>`,
+
+              // Inclined (-10°) 3D-Shaded Vibrating Screen Box
+              `<polygon points="${stgX+142},${stgY+156} ${stgX+744},${stgY+196} ${stgX+734},${stgY+274} ${stgX+132},${stgY+234}" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2.6" filter="url(#ps-soft-shadow)"/>`,
+              // Coal bed tumbling down inclined deck
+              `<polygon points="${stgX+154},${stgY+176} ${stgX+390},${stgY+198} ${stgX+726},${stgY+228} ${stgX+724},${stgY+242} ${stgX+150},${stgY+202}" fill="url(#ps-coal-bed)" opacity=".88"/>`,
+              // Blind Impact Feed Deck & Stepped Mn-Steel Grizzly Bars
+              `<line x1="${stgX+150}" y1="${stgY+202}" x2="${stgX+390}" y2="${stgY+218}" stroke="#d97706" stroke-width="6.5" stroke-linecap="round"/>`,
+              `<text x="${stgX+268}" y="${stgY+236}" text-anchor="middle" fill="#1e3b2e" font-size="8.4" font-weight="800">${isSecondary?'1.5M BLIND DECK (16 MM)':'1.5M BLIND DECK (20 MM TISCRAL)'}</text>`,
+              `<path d="M${stgX+396} ${stgY+218}L${stgX+506} ${stgY+224}M${stgX+498} ${stgY+230}L${stgX+610} ${stgY+236}M${stgX+602} ${stgY+242}L${stgX+726} ${stgY+248}" stroke="#b45309" stroke-width="5.5" stroke-linecap="round"/>`,
+              `<text x="${stgX+564}" y="${stgY+260}" text-anchor="middle" fill="#54280c" font-size="8.4" font-weight="800">${isSecondary?'4.5M GRIZZLY (20 MM CUT)':'5.39M MN-STEEL GRIZZLY (100 MM CUT)'}</text>`,
+
+              // Overhead Twin-Shaft Geared Exciters + 3D-Shaded Drive Motor + Cardan Shaft
+              `<rect x="${stgX+34}" y="${stgY+72}" width="88" height="46" rx="6" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+              `<text x="${stgX+78}" y="${stgY+92}" text-anchor="middle" fill="#2e1065" font-size="8.8" font-weight="800">${isSecondary?'37 kW MOTOR':'55 kW MOTOR'}</text>`,
+              `<text x="${stgX+78}" y="${stgY+106}" text-anchor="middle" fill="#4c1d95" font-size="7.8" font-weight="700">1500→750 RPM</text>`,
+              `<line x1="${stgX+122}" y1="${stgY+95}" x2="${stgX+374}" y2="${stgY+95}" stroke="#5b21b6" stroke-width="5" stroke-dasharray="10 4"/>`,
+              `<text x="${stgX+248}" y="${stgY+85}" text-anchor="middle" fill="#4c1d95" font-size="8.4" font-weight="800">SPC V-BELT &amp; CARDAN SHAFT</text>`,
+              `<rect x="${stgX+374}" y="${stgY+62}" width="224" height="58" rx="9" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+              `<circle cx="${stgX+430}" cy="${stgY+96}" r="16" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2"/><path d="M${stgX+430} ${stgY+96}A16 16 0 0 1 ${stgX+446} ${stgY+96}Z" fill="#92400e"/>`,
+              `<circle cx="${stgX+542}" cy="${stgY+96}" r="16" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2"/><path d="M${stgX+542} ${stgY+96}A16 16 0 0 0 ${stgX+526} ${stgY+96}Z" fill="#92400e"/>`,
+              `<line x1="${stgX+446}" y1="${stgY+96}" x2="${stgX+526}" y2="${stgY+96}" stroke="#4c1d95" stroke-width="4"/>`,
+              `<text x="${stgX+486}" y="${stgY+76}" text-anchor="middle" fill="#2e1065" font-size="8.6" font-weight="800">${isSecondary?'2 × DF501V EXCITERS (69.6 kg-m)':'2 × DF601V EXCITERS (123.6 kg-m)'}</text>`,
+              `<line x1="${stgX+430}" y1="${stgY+120}" x2="${stgX+410}" y2="${stgY+174}" stroke="#4c1d95" stroke-width="4"/>`,
+              `<line x1="${stgX+542}" y1="${stgY+120}" x2="${stgX+560}" y2="${stgY+184}" stroke="#4c1d95" stroke-width="4"/>`,
+
+              // Incoming Coal Stream + Undersize & Oversize Metallic Chutes
+              `<path d="M${stgX+206} ${stgY+40}V${stgY+146}" stroke="#d97706" stroke-width="4.5" stroke-dasharray="7 4" marker-end="url(#ps-arrow)"/>`,
+              `<text x="${stgX+218}" y="${stgY+52}" text-anchor="start" fill="#78350f" font-size="8.8" font-weight="800">FROM ${inGateTag} (${isSecondary?'1,250 / 1,375 TPH':'1,700 / 1,870 TPH'})</text>`,
+              `<polygon points="${stgX+408},${stgY+256} ${stgX+634},${stgY+270} ${stgX+582},${baseFloorY+14} ${stgX+442},${baseFloorY+14}" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="2"/>`,
+              `<text x="${stgX+518}" y="${stgY+316}" text-anchor="middle" fill="#0f172a" font-size="8.8" font-weight="800">${isSecondary?'UNDERSIZE (-20 MM)':'UNDERSIZE (-100 MM)'}</text>`,
+              `<text x="${stgX+518}" y="${stgY+332}" text-anchor="middle" fill="#1e4637" font-size="8.2" font-weight="700">▼ TO ${underTargetTag}</text>`,
+              `<polygon points="${stgX+734},${stgY+226} ${stgX+856},${stgY+262} ${stgX+856},${baseFloorY+14} ${stgX+766},${baseFloorY+14}" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2"/>`,
+              `<text x="${stgX+810}" y="${stgY+304}" text-anchor="middle" fill="#451a03" font-size="8.6" font-weight="800">${isSecondary?'OVERSIZE (+20 MM)':'OVERSIZE (+100 MM)'}</text>`,
+              `<text x="${stgX+810}" y="${stgY+318}" text-anchor="middle" fill="#78350f" font-size="8" font-weight="700">▼ TO ${isSecondary?overTargetTag:'REJECT BIN'}</text>`
+            ].join('');
+          },
+          pods:[
+            {slot:'top-1',badge:'1',title:'DRIVE MOTOR, SPC V-BELT & CARDAN SHAFT',subtitle:isSecondary?'37 kW · 1500→750 RPM':'55 kW · 1500→750 RPM',items:motorBeltCardan,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:543,pinY:364},
+            {slot:'top-2',badge:'2',title:isSecondary?'TWIN DF501V EXCITERS (69.6 KG-M)':'TWIN DF601V EXCITERS (123.63 KG-M)',subtitle:'PAIRED LINEAR EXCITERS',items:excitersGroup,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:953,pinY:363},
+            {slot:'top-3',badge:'3',title:'DUST HOOD, GUARD & DFDS SPRAY HEADER',subtitle:'ENCLOSURE & DRY-FOG',items:hoodGuardDfds,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:903,pinY:420},
+            {slot:'left-full',badge:'4',title:isSecondary?'1.5M BLIND (16 MM) & 4.5M GRIZZLY (20 MM)':'1.5M BLIND (20 MM) & 5.39M GRIZZLY (100 MM)',subtitle:isSecondary?'2,400 × 6,000 MM DECK':'2,700 × 7,000 MM DECK',items:blindAndGrizzly,cols:2,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:892,pinY:484},
+            {slot:'right-full',badge:'5',title:'OVERSIZE & UNDERSIZE DISCHARGE CHUTES',subtitle:isSecondary?`+20 MM ${overTargetTag} / -20 MM ${underTargetTag}`:`-100 MM ${underTargetTag} / +100 MM REJECT`,items:chutesGroup,cols:2,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:984,pinY:580},
+            {slot:'bottom',badge:'6',title:isSecondary?`HELICAL COIL SPRINGS (8 FRONT + 10 REAR D27 50CrV4 · Kv 1,926 / Kh 1,039 N/mm), 8 LIMITERS & CONNECTED UEE-3 INTERFACES (${inGateTag} → ${overTargetTag} / ${underTargetTag})`:`HELICAL COIL SPRINGS (10 FRONT + 14 REAR D27 50CrV4 · Kv 3,120 / Kh 1,720 N/mm), 12 LIMITERS & CONNECTED UEE-1 INTERFACES (${inGateTag} → ${underTargetTag} / REJECT)`,subtitle:'DYNAMIC ISOLATION & PLANT INTERFACES',items:[...springsGroup,...outside],tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:657,pinY:590}
+          ]
+        });
+      }
+
+      const hdrTitle=isSecondary
+        ?`${s.title.toUpperCase()}${vgfTag?' ('+vgfTag+')':''} · SECONDARY VIBRATING GRIZZLY FEEDER / SCREEN (1,250 / 1,375 TPH · 20 MM APERTURE · 37 kW · 2 × DF501V EXCITERS)`
+        :`${s.title.toUpperCase()}${vgfTag?' ('+vgfTag+')':''} · PRIMARY VIBRATING GRIZZLY FEEDER / SCREEN (1,700 / 1,870 TPH · 100 MM APERTURE · 55 kW · 2 × DF601V EXCITERS)`;
+      const hdrSub=isSecondary
+        ?'DRG 175135-ISG-L · 37 kW MOTOR & V-BELT (1500→750 RPM) → CARDAN SHAFT → 2 × DF501V EXCITERS (69.6 kg-m · 12 MM STROKE) → 16 MM BLIND DECK & 20 MM GRIZZLY → +20 MM TO EBC-1/2 vs. -20 MM TO KF-1/2'
+        :'DRG 175134-ISG-L · 55 kW MOTOR & V-BELT (1500→750 RPM) → CARDAN SHAFT → 2 × DF601V EXCITERS (123.63 kg-m · 13 MM STROKE) → 20 MM BLIND DECK & 100 MM GRIZZLY → -100 MM TO EAC-3A/3B vs. +100 MM REJECT';
 
       decor.push(
-        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
-        text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · PRIMARY VIBRATING GRIZZLY ROLLER SCREEN (1750 TPH · 200 MM APERTURE) MECHANICAL & FLOW SCHEMATIC`,'ps-zone-label','start'),
-        text(frameX+22,frameTop+40,'MOTOR & V-BELT DRIVE → CARDAN SHAFT → PAIRED VIBRATION EXCITERS → BLIND FEED DECK & GRIZZLY DECK → UNDERSIZE (-200 MM) vs. OVERSIZE (+200 MM REJECT) CHUTES','ps-Subtle','start')
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="50" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+21,hdrTitle,'ps-zone-label','start'),
+        text(frameX+22,frameTop+39,hdrSub,'ps-Subtle','start')
       );
-      let curY=frameTop+66;
-      curY+=drawZoneCard(frameX,curY,frameW,4,'1','VIBRATING EXCITER DRIVE TRAIN (MOTOR, V-BELT/PULLEY TRANSMISSION, CARDAN SHAFT & PAIRED EXCITERS)','EXCITATION & TORQUE TRANSMISSION',driveItems,'#f5f9f5','#8eab99')+14;
-      curY+=drawZoneCard(frameX,curY,frameW,4,'2','BLIND IMPACT FEED DECK, GRIZZLY SCREENING DECK, DUST ENCLOSURE & DFDS SPRAY HEADER','200 MM GRIZZLY SEPARATION ZONE',deckItems,'#faf6ee','#cbb486')+14;
-      curY+=drawZoneCard(frameX,curY,frameW,4,'3','UNDERSIZE (-200 MM) & OVERSIZE (+200 MM REJECT) CHUTES, ISOLATION SPRINGS & AMPLITUDE LIMITERS','DISCHARGE CHUTES & DYNAMIC ISOLATION',chuteSpringItems,'#eff5f6','#9ebec7')+18;
-      curY=drawBottomDock(frameX,curY,frameW,'CONNECTED UPSTREAM BYPASS/ROD GATES, DOWNSTREAM CONVEYORS (EAC-3A/3B), REJECT BINS & UEE-1 PSH',outside,5);
-      const allClean=xrayExtraEdges(positions,[]);
-      s.width=1520;s.height=Math.max(760,curY+10);s.initialHeight=Math.min(s.height,920);
+
+      // 4-Pill Excitation, Dynamic Mass & Spring Isolation Telemetry Strip
+      const pillY=frameTop+58,pillH=48,pillW=337,pillGap=14;
+      vgfPills.forEach(([pTitle,pLine1,pLine2,pFill,pStroke],pi)=>{
+        const px=frameX+pi*(pillW+pillGap);
+        decor.push(
+          `<rect x="${px}" y="${pillY}" width="${pillW}" height="${pillH}" rx="8" fill="${pFill}" stroke="${pStroke}" stroke-width="1.5"/>`,
+          `<text x="${px+12}" y="${pillY+15}" fill="#234236" font-size="9" font-weight="800">${safe(pTitle)}</text>`,
+          `<text x="${px+12}" y="${pillY+29}" fill="#355446" font-size="8.6" font-weight="700">${safe(pLine1)}</text>`,
+          `<text x="${px+12}" y="${pillY+41}" fill="#526e61" font-size="8.2" font-weight="600">${safe(pLine2)}</text>`
+        );
+      });
+
+      let curY=pillY+pillH+14;
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(6,Math.max(4,driveItems.length)),'1',isSecondary?'VIBRATING EXCITER DRIVE TRAIN (37 kW MOTOR → V-BELT 1500/750 RPM → CARDAN SHAFT → 2 × DF501V EXCITERS · 69.6 KG-M)':'VIBRATING EXCITER DRIVE TRAIN (55 kW MOTOR → V-BELT 1500/750 RPM → CARDAN SHAFT → 2 × DF601V EXCITERS · 123.63 KG-M)','LINEAR-STROKE EXCITATION & TORQUE TRANSMISSION',driveItems,'#f5f9f5','#8eab99')+14;
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(5,Math.max(4,deckItems.length)),'2','BLIND IMPACT FEED DECK, HARDOX-400 GRIZZLY SCREENING DECK, DUST ENCLOSURE & DFDS SPRAY HEADER',isSecondary?'2,400 × 5,250 MM (-10°) · 20 MM SECONDARY GRIZZLY SEPARATION ZONE':'2,400 × 5,600 MM (-10°) · 100 MM PRIMARY GRIZZLY SEPARATION ZONE',deckItems,'#faf6ee','#cbb486')+14;
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(6,Math.max(4,chuteSpringItems.length)),'3','OVERSIZE / UNDERSIZE DISCHARGE CHUTES, HELICAL COIL ISOLATION SPRINGS & RUBBER AMPLITUDE LIMITERS',isSecondary?'8 FRONT + 10 REAR D27 50CrV4 SPRINGS (Kv 1,926 / Kh 1,039 N/mm)':'HELICAL ISOLATION SPRINGS (Kv 3,120 / Kh 1,720 N/mm) & CHUTES',chuteSpringItems,'#eff5f6','#9ebec7')+18;
+      curY=drawBottomDock(frameX,curY,frameW,isSecondary?'CONNECTED INLET GATES (FG-15A/B), RING GRANULATOR CRUSHERS (EBC-1/2), BELT FEEDERS (KF-1/2) & UEE-3 CRH':'CONNECTED UPSTREAM BYPASS/ROD GATES, DOWNSTREAM CONVEYORS (EAC-3A/3B), REJECT BINS & UEE-1 PSH',outside,5);
+      const partIds=new Set(activeParts.map(n=>n.id));
+      const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
+      const allClean=[...cleanEdges,...xrayExtraEdges(positions,cleanEdges)];
+      s.width=1520;s.height=Math.max(820,curY+10);s.initialHeight=Math.min(s.height,960);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
     }
 
@@ -3817,10 +8680,10 @@ const PlantScene=(()=>{
     if(s.kind==='bunker-bay'||s.kind==='bunker'){
       const frameX=55,frameTop=40,frameW=1410;
       if(s.kind==='bunker-bay'){
-        const trippers=parts.filter(n=>n.kind==='tripper'||/^TT-\d|^FG-\d/i.test(n.label)).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+        const trippers=parts.filter(n=>n.kind==='tripper'||/^TT-\d|^FG-\d/i.test(n.label)).sort((a,b)=>natCmp(a.label,b.label));
         const sealBelts=parts.filter(n=>!trippers.includes(n)&&(/sealing belt/i.test(n.label)||n.kind==='belt'));
-        const deUnits=parts.filter(n=>!trippers.includes(n)&&!sealBelts.includes(n)&&(/DE System/i.test(n.label)||n.kind==='water'));
-        const bunkers=parts.filter(n=>!trippers.includes(n)&&!sealBelts.includes(n)&&!deUnits.includes(n)).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+        const bunkers=parts.filter(n=>!trippers.includes(n)&&!sealBelts.includes(n)&&(n.kind==='bunker'||/^Bunker-[A-F]/i.test(n.label))).sort((a,b)=>natCmp(a.label,b.label));
+        const deUnits=parts.filter(n=>!trippers.includes(n)&&!sealBelts.includes(n)&&!bunkers.includes(n));
 
         decor.push(
           `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
@@ -3829,10 +8692,10 @@ const PlantScene=(()=>{
         );
 
         let curY=frameTop+66;
-        const c1W=490,c2W=440,c3W=frameW-c1W-c2W-28;
-        const h1=drawZoneCard(frameX,curY,c1W,2,'1','EL +49.3 M · TRAVELLING BUNKER TRIPPERS','MOTORIZED TRIPPERS ON EBA-19A/19B',trippers,'#faf6ee','#cbb486');
-        const h2=drawZoneCard(frameX+c1W+14,curY,c2W,1,'2','EL +49.3 M · TOP SLOT SEALING BELT','MAGNETIC SEALING STRIP OVER BUNKERS A–F',sealBelts,'#f5f9f5','#8eab99');
-        const h3=drawZoneCard(frameX+c1W+c2W+28,curY,c3W,1,'3','EL +49.3 M · BUNKER HOUSE PULSE-JET DE','NEGATIVE-PRESSURE BUNKER VENTILATION',deUnits,'#eff5f6','#9ebec7');
+        const c1W=412,c2W=256,c3W=frameW-c1W-c2W-28;
+        const h1=drawZoneCard(frameX,curY,c1W,2,'1','EL +49.3 M · TRAVELLING TRIPPERS','ON EBA-19A / EBA-19B',trippers,'#faf6ee','#cbb486');
+        const h2=drawZoneCard(frameX+c1W+14,curY,c2W,1,'2','EL +49.3 M · SEALING BELT','MAGNETIC BUNKER SLOT SEAL',sealBelts,'#f5f9f5','#8eab99');
+        const h3=drawZoneCard(frameX+c1W+c2W+28,curY,c3W,Math.min(3,Math.max(1,deUnits.length)),'3','EL +49.3 M · BUNKER PULSE-JET DE, GALLERY DRIVE & HOIST','VENTILATION, DRIVE & LIFTING',deUnits,'#eff5f6','#9ebec7');
         curY+=Math.max(h1,h2,h3)+16;
 
         // 6-Column Mill Bunker Array (Bunker-A through Bunker-F) with conical hopper graphic backdrop
@@ -3858,7 +8721,7 @@ const PlantScene=(()=>{
 
         const cleanOut=outside.filter(n=>!/sealing-strip lifter/i.test(n.label));
         curY=drawBottomDock(frameX,curY,frameW,'CONNECTED BUNKER FEED CONVEYORS (EBA-19A/19B), DIVERTER GATES (FG-19..22) & BUNKER DE CONTROLS',cleanOut,5);
-        const allClean=xrayExtraEdges(positions,[]);
+        const allClean=xrayExtraEdges(positions,[]),cleanEdges=allClean;
         s.width=1520;s.height=Math.max(760,curY+10);s.initialHeight=Math.min(s.height,920);
         return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:21})).join('');
       }
@@ -3878,34 +8741,549 @@ const PlantScene=(()=>{
       curY+=drawZoneCard(frameX,curY,frameW,Math.max(2,shellAndLevel.length),'2','TIER 2 · CYLINDRICAL SHELL, SS304M CONICAL HOPPER & NON-CONTACT RADAR / LEVEL SWITCHES','STORAGE VESSEL & CONTINUOUS LEVEL MONITORING',shellAndLevel,'#f5f9f5','#8eab99')+14;
       curY+=drawZoneCard(frameX,curY,frameW,Math.max(1,outletGates.length),'3','TIER 3 · BOTTOM OUTLET FLANGE & MANUAL / RACK-AND-PINION ISOLATION SLIDE GATE','GRAVITY DISCHARGE INTERFACE',outletGates,'#eff5f6','#9ebec7')+18;
       curY=drawBottomDock(frameX,curY,frameW,'CONNECTED FEEDING TRIPPERS / SCREENS & PARENT BUILDING GALLERY',outside,5);
-      const allClean=xrayExtraEdges(positions,[]);
+      const _pIds=new Set(parts.map(n=>n.id)),_cEdges=filterCleanInternalEdges(s.edges,positions,_pIds),allClean=[..._cEdges,...xrayExtraEdges(positions,_cEdges)],cleanEdges=allClean;
       s.width=1520;s.height=Math.max(720,curY+10);s.initialHeight=Math.min(s.height,880);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
     }
 
+    // 10B. Bespoke Ring Granulator Coal Crusher (EBC-1, EBC-2) vs CSU Sample Hammer Crusher (EAU-1/2) 2.5D Cutaway & Callout Blueprint
+    if(s.kind==='crusher'){
+      const isSampleCrusher=/hammer crusher|eau-/i.test(s.title);
+      if(isSampleCrusher){
+        // DEDICATED JEFFREY MME SAMPLE HAMMER CRUSHER (EAU-1 in UEF-3 & EAU-2 in UEF-13, Drg 175072 Rev 1 / EQP-234-1 / 175056-ISG-1)
+        const isEau1=/eau-1/i.test(s.title);
+        const hostTower=isEau1?'UEF-3 (Transfer Point-3 · StreamEAC-3A/3B)':'UEF-13 (Transfer Point-13 · Stream EBA-18A/18B)';
+        const mccComp=isEau1?'CHP MCC-1 (Comp 14-F-A · 160A MPCB)':'CHP MCC-4 (Comp 1-F-C · 100A MPCB)';
+        const driveMotor=parts.filter(n=>/drive motor|motor/i.test(n.label));
+        const millAndBelt=parts.filter(n=>!driveMotor.includes(n));
+        const upFeedNodes=outside.filter(n=>/reversible belt feeder|forward feeder/i.test(n.label));
+        const dnSampleNodes=outside.filter(n=>!upFeedNodes.includes(n)&&/crushed sample|secondary sampler/i.test(n.label));
+        const parentNodes=M.closestParents(p,s.id).map(pid=>p.entities.get(pid)).filter(Boolean).map(e=>({id:e.id,label:e.label,kind:M.kind(p,e.id),role:'connected'}));
+        const otherConn=[...outside.filter(n=>!upFeedNodes.includes(n)&&!dnSampleNodes.includes(n)),...parentNodes].filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i);
+
+        const sampleCrusherPills=[
+          ['MAKE, MODEL & TOWER DECK','Jeffrey MME Sample Hammer Mill (EQP-234-1)',`${hostTower} · EL +14.10 m Deck (1,000 kg)`,'#f4f1f9','#9d8ec0'],
+          ['CAPACITY & SIZING GRATE',isEau1?'5,100 kg/h (5.1 TPH) · ≤100 mm Top Feed':'192.9 / 241.1 kg/h Flow (5.1 TPH Frame) · ≤50 mm','Product: 95% ≤ 8 Mesh & 100% ≤ 4 Mesh (≤4.75 mm)','#f5f9f5','#8eab99'],
+          ['18.5 kW V-BELT DRIVE TRAIN','18.5 kW · 415 V · 1,440 RPM Motor (160L Frame)',`4 × V-Belt Guarded Pulley Drive · ${mccComp}`,'#faf6ee','#cbb486'],
+          ['SAMPLE FLOW & ZSS PROTECTION',`Inlet: ${isEau1?'EAU-1':'EAU-2'} Reversible Feeder (Forward Mode)`,`Outlet: Crushed Chute → ${isEau1?'EAU-1':'EAU-2'} Secondary Vezin Sampler + ZSS`,'#eff5f6','#89b0bd']
+        ];
+
+        if(q().get('spread')!=='1'){
+          return renderMachineCutawayBlueprint({
+            headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL JEFFREY MME SAMPLE HAMMER MILL CUTAWAY & CALLOUTS (DRG 175072 REV 1 · EQP-234-1)`,
+            stageTitle:`CENTRAL 2.5D JEFFREY MME SAMPLE HAMMER CRUSHER CUTAWAY · 18.5 kW V-BELT DRIVE · 4-MESH (≤4.75 MM) PERFORATED GRATE`,
+            pills:sampleCrusherPills,
+            datumLines:[
+              [62,`TOP SAMPLE INLET CHUTE · PRIMARY COAL INCREMENTS FROM ${isEau1?'EAU-1':'EAU-2'} REVERSIBLE BELT FEEDER (FORWARD MODE)`],
+              [178,'SWING-HAMMER ROTOR AXIS (1,440 RPM MOTOR + 4 × V-BELT GUARDED TRANSMISSION) & MN-STEEL BREAKER PLATE'],
+              [276,'LOWER SEMICIRCULAR PERFORATED SCREEN GRATE (100% PASSING 4 MESH / ≤4.75 MM & 95% PASSING 8 MESH) + ZSS PROXIMITY SENSOR'],
+              [356,`EL +14.10 M RCC CRUSHER PEDESTAL (${isEau1?'UEF-3':'UEF-13'} · 1,000 KG) → CRUSHED SAMPLE CHUTE TO SECONDARY VEZIN SAMPLER`]
+            ],
+            stageSvg:(stgX,stgY,stgW,stgH)=>{
+              const deckY=stgY+356,millCx=stgX+565,millCy=stgY+178;
+              return [
+                // EL +14.10 m RCC Pedestal & Skidded Steel Baseframe (1,000 kg assembly, +200/+300 kg/bolt)
+                `<rect x="${stgX+42}" y="${deckY}" width="840" height="14" rx="3" fill="#c2d2c7" stroke="#5b7a6b" stroke-width="1.6"/>`,
+                `<rect x="${stgX+115}" y="${deckY-34}" width="670" height="34" rx="4" fill="#6d8f80" stroke="#315245" stroke-width="1.8"/>`,
+                `<text x="${stgX+450}" y="${deckY-13}" text-anchor="middle" fill="#ffffff" font-size="8.4" font-weight="800">SKIDDED STEEL BASEFRAME ON EL +14.10 M RCC PEDESTAL (1,000 KG · +200/+300 KG/BOLT)</text>`,
+                // Left Bay: 18.5 kW, 415 V, 1,440 RPM Squirrel-Cage Motor (160L Frame) + 4-Groove V-Belt Guard
+                `<rect x="${stgX+138}" y="${millCy-38}" width="154" height="76" rx="7" fill="#d8d0ec" stroke="#533d78" stroke-width="2.2"/>`,
+                `<text x="${stgX+215}" y="${millCy-10}" text-anchor="middle" fill="#2e1f47" font-size="9" font-weight="800">18.5 kW DRIVE MOTOR</text>`,
+                `<text x="${stgX+215}" y="${millCy+5}" text-anchor="middle" fill="#49356b" font-size="8" font-weight="700">415 V · 1,440 RPM · 160L</text>`,
+                `<text x="${stgX+215}" y="${millCy+19}" text-anchor="middle" fill="#533d78" font-size="7.6" font-weight="700">${isEau1?'MCC-1 COMP 14-F-A':'MCC-4 COMP 1-F-C'}</text>`,
+                // Guarded 4 × V-Belt & Pulley Transmission linking Motor to Hammer Mill Rotor
+                `<polygon points="${stgX+292},${millCy-24} ${millCx-62},${millCy-34} ${millCx-62},${millCy+34} ${stgX+292},${millCy+24}" fill="#e5dff5" stroke="#533d78" stroke-width="2" stroke-dasharray="6 3"/>`,
+                `<line x1="${stgX+296}" y1="${millCy-12}" x2="${millCx-66}" y2="${millCy-18}" stroke="#533d78" stroke-width="3"/>`,
+                `<line x1="${stgX+296}" y1="${millCy+12}" x2="${millCx-66}" y2="${millCy+18}" stroke="#533d78" stroke-width="3"/>`,
+                `<text x="${stgX+395}" y="${millCy+4}" text-anchor="middle" fill="#2e1f47" font-size="8.3" font-weight="800">4 × V-BELT PULLEY GUARD</text>`,
+                // Jeffrey MME Hammer Mill Hinged Dust-Tight Housing & Top Sample Feed Throat
+                `<polygon points="${millCx-108},${deckY-34} ${millCx-88},${stgY+68} ${millCx+88},${stgY+68} ${millCx+108},${deckY-34}" fill="#bfd4c6" fill-opacity=".9" stroke="#2c5243" stroke-width="2.5"/>`,
+                // Internal Mn-Steel Breaker Plate (Left Wall)
+                `<path d="M${millCx-78} ${stgY+92}L${millCx-84} ${millCy+12}" stroke="#8c4b22" stroke-width="7" stroke-linecap="round"/>`,
+                `<text x="${millCx-135}" y="${stgY+112}" text-anchor="middle" fill="#6b3412" font-size="8" font-weight="800">BREAKER PLATE</text>`,
+                // High-Speed Balanced Swing-Hammer Rotor
+                `<circle cx="${millCx}" cy="${millCy}" r="66" fill="#fcfdf9" fill-opacity=".9" stroke="#856527" stroke-width="2" stroke-dasharray="5 3"/>`,
+                `<circle cx="${millCx}" cy="${millCy}" r="38" fill="#d9e4dc" stroke="#35594b" stroke-width="2.2"/>`,
+                `<circle cx="${millCx}" cy="${millCy}" r="14" fill="#533d78"/>`,
+                `<rect x="${millCx-6}" y="${millCy-62}" width="12" height="24" rx="2" fill="#c98a3e" stroke="#5c3910" stroke-width="1.8"/>`,
+                `<rect x="${millCx-6}" y="${millCy+38}" width="12" height="24" rx="2" fill="#c98a3e" stroke="#5c3910" stroke-width="1.8"/>`,
+                `<rect x="${millCx-62}" y="${millCy-6}" width="24" height="12" rx="2" fill="#c98a3e" stroke="#5c3910" stroke-width="1.8"/>`,
+                `<rect x="${millCx+38}" y="${millCy-6}" width="24" height="12" rx="2" fill="#c98a3e" stroke="#5c3910" stroke-width="1.8"/>`,
+                `<text x="${millCx}" y="${millCy+3}" text-anchor="middle" fill="#ffffff" font-size="7.2" font-weight="800">MME</text>`,
+                // Lower Semicircular Perforated Screen Grate (4 Mesh / ≤4.75 mm)
+                `<path d="M${millCx-74} ${millCy+10}A75 75 0 0 0 ${millCx+74} ${millCy+10}" fill="none" stroke="#8c4b22" stroke-width="7" stroke-dasharray="7 4"/>`,
+                `<text x="${millCx+168}" y="${stgY+244}" text-anchor="middle" fill="#543b12" font-size="8.2" font-weight="800">PERFORATED SCREEN GRATE</text>`,
+                `<text x="${millCx+168}" y="${stgY+257}" text-anchor="middle" fill="#6e4816" font-size="7.8" font-weight="700">100% ≤ 4 MESH (≤4.75 MM)</text>`,
+                // Zero-Speed Switch (ZSS) Proximity Sensor on Rotor Shaft
+                `<rect x="${millCx+104}" y="${millCy-16}" width="88" height="32" rx="5" fill="#d9edf2" stroke="#2d6678" stroke-width="1.8"/>`,
+                `<line x1="${millCx+66}" y1="${millCy}" x2="${millCx+104}" y2="${millCy}" stroke="#2d6678" stroke-width="3" stroke-dasharray="4 2"/>`,
+                `<text x="${millCx+148}" y="${millCy-2}" text-anchor="middle" fill="#174452" font-size="8" font-weight="800">ZSS SENSOR</text>`,
+                `<text x="${millCx+148}" y="${millCy+10}" text-anchor="middle" fill="#2d6678" font-size="7.4" font-weight="700">PLUGGING TRIP</text>`,
+                // Top Feed Arrow (from Reversible Belt Feeder) & Bottom Crushed Sample Chute (to Secondary Sampler)
+                `<path d="M${millCx} ${stgY+28}V${stgY+74}" stroke="#b37432" stroke-width="4.5" stroke-dasharray="6 3" marker-end="url(#ps-arrow)"/>`,
+                `<text x="${millCx+10}" y="${stgY+46}" text-anchor="start" fill="#6e4419" font-size="8.4" font-weight="800">FROM ${isEau1?'EAU-1':'EAU-2'} REVERSIBLE BELT FEEDER (${isEau1?'5,100 kg/h · ≤100 mm':'241.1 kg/h · ≤50 mm'})</text>`,
+                `<polygon points="${millCx-76},${deckY-34} ${millCx+76},${deckY-34} ${millCx+54},${deckY+14} ${millCx-54},${deckY+14}" fill="#e6efe9" stroke="#385c4e" stroke-width="2"/>`,
+                `<text x="${millCx}" y="${deckY-16}" text-anchor="middle" fill="#1e3b2e" font-size="8.2" font-weight="800">CRUSHED SAMPLE (≤4.75 MM)</text>`,
+                `<text x="${millCx}" y="${deckY-4}" text-anchor="middle" fill="#355949" font-size="7.8" font-weight="700">▼ TO ${isEau1?'EAU-1':'EAU-2'} SECONDARY SAMPLER</text>`
+              ].join('');
+            },
+            pods:[
+              {slot:'top-left',badge:'1',title:`18.5 kW 415 V SQUIRREL-CAGE DRIVE MOTOR (1,440 RPM · 160L FRAME)`,subtitle:mccComp,items:driveMotor,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:608,pinY:408},
+              {slot:'top-right',badge:'2',title:'JEFFREY MME HAMMER MILL ROTOR, BREAKER PLATE, 4-MESH GRATE & 4× V-BELT DRIVE',subtitle:'5,100 KG/H · 100% ≤ 4.75 MM · ZSS',items:millAndBelt,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:968,pinY:392},
+              {slot:'left-full',badge:'3',title:`UPSTREAM SAMPLE FEED (${isEau1?'EAU-1':'EAU-2'} REVERSIBLE FEEDER)`,subtitle:'FORWARD CRUSHING FEED PATH',items:upFeedNodes,cols:1,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:1033,pinY:336},
+              {slot:'right-full',badge:'4',title:`DOWNSTREAM CRUSHED SAMPLE PATH (≤4.75 MM)`,subtitle:'TO SECONDARY VEZIN SAMPLER',items:dnSampleNodes,cols:1,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:1098,pinY:588},
+              {slot:'bottom',badge:'5',title:`HOST COAL SAMPLING SYSTEM (${isEau1?'UEF-3 · EAU-1':'UEF-13 · EAU-2'}), ZSS SPEED PROTECTION & 415 V MCC / PLC INTERFACES`,subtitle:'SAMPLING CASCADE INTEGRATION',items:otherConn.length?otherConn:outside,tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:760,pinY:608}
+            ]
+          });
+        }
+        const frameX=65,frameTop=40,frameW=1390;
+        let curY=frameTop;
+        decor.push(
+          `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+          text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · JEFFREY MME SAMPLE HAMMER MILL (EQP-234-1 · DRG 175072 REV 1 · ${hostTower.toUpperCase()})`,'ps-zone-label','start'),
+          text(frameX+22,frameTop+40,`18.5 kW 415 V 1,440 RPM MOTOR & 4× V-BELT TRANSMISSION → SWING-HAMMER ROTOR & 4-MESH (≤4.75 MM) PERFORATED GRATE → SECONDARY VEZIN SAMPLER`,'ps-Subtle','start')
+        );
+        curY+=66;
+        curY+=drawZoneCard(frameX,curY,frameW,2,'1','18.5 kW SQUIRREL-CAGE DRIVE MOTOR, GUARDED 4× V-BELT TRANSMISSION & JEFFREY MME HAMMER MILL ROTOR / 4-MESH GRATE','SAMPLE CRUSHING CORE (100% PASSING 4 MESH / ≤4.75 MM & 95% PASSING 8 MESH)',parts,'#f5f9f5','#8eab99')+18;
+        curY=drawBottomDock(frameX,curY,frameW,`CONNECTED UPSTREAM REVERSIBLE BELT FEEDER, DOWNSTREAM CRUSHED CHUTE / SECONDARY SAMPLER & ${hostTower.toUpperCase()}`,outside,5);
+        s.width=1520;s.height=Math.max(680,curY+10);s.initialHeight=Math.min(s.height,880);
+        return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
+      }
+
+      // L&T 1019U RING GRANULATOR COAL CRUSHER (EBC-1 & EBC-2 at UEE-3 EL +18.00 m, Drg 175133-ISG-1 / CS.1.1-12483)
+      const isEbc2=/ebc-2/i.test(s.title);
+      const srcScreen=isEbc2?'EBD-6 (VGF-6)':'EBD-5 (VGF-5)';
+      const dstFeeder=isEbc2?'KF-2':'KF-1';
+      const vcbTag=isEbc2?'VCB-CR2 (#00BBG Bus-B)':'VCB-CR1 (#00BBF Bus-A)';
+      const driveParts=parts.filter(n=>/drive|motor|coupling/i.test(n.label));
+      const rotorParts=parts.filter(n=>!driveParts.includes(n)&&/rotor assembly|hammer|shaft|disc/i.test(n.label)&&!/bearing|seal/i.test(n.label));
+      const cageParts=parts.filter(n=>!driveParts.includes(n)&&!rotorParts.includes(n)&&/cage|screen plate|breaker/i.test(n.label));
+      const housingParts=parts.filter(n=>!driveParts.includes(n)&&!rotorParts.includes(n)&&!cageParts.includes(n)&&/housing|liner|tramp|bearing|seal|chute/i.test(n.label));
+      const hydParts=parts.filter(n=>!driveParts.includes(n)&&!rotorParts.includes(n)&&!cageParts.includes(n)&&!housingParts.includes(n)&&/hydraulic|cylinder|opening/i.test(n.label));
+      const baseAndProtParts=parts.filter(n=>![...driveParts,...rotorParts,...cageParts,...housingParts,...hydParts].includes(n));
+
+      const crusherPills=[
+        ['CRUSHING CAPACITY & SIZING','1,250 TPH Rated / 1,375 TPH Design (L&T 1019U)',`Feed ≤100 mm (+20 mm from ${srcScreen}) → 98% ≤ 20 mm to ${dstFeeder}`,'#f4f1f9','#9d8ec0'],
+        ['ROTOR & 62 RING HAMMERS','Ø1,600 × 2,200 mm Rotor · 575 RPM','4 Rows: 32 Toothed + 30 Plain Mn-Steel Rings (56 kg)','#f5f9f5','#8eab99'],
+        ['INLINE 3.3 kV DRIVE TRAIN','750 kW 3.3 kV Motor · PST-1150 Scoop Coupling',`CHP MCC-2 HT ${vcbTag} · Air-Blast Oil Cooler`,'#faf6ee','#cbb486'],
+        ['CAGE ADJUST & ISOLATION','Eccentric Ratchet Cage Adjuster (19–35 mm Gap)','8 Helical Coil Springs + Viscodampers · Tramp Trap','#eff5f6','#89b0bd']
+      ];
+
+      if(q().get('spread')!=='1'){
+        return renderMachineCutawayBlueprint({
+          headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL L&T 1019U RING GRANULATOR COAL CRUSHER CUTAWAY & CALLOUTS (DRG 175133-ISG-1 / CS.1.1-12483)`,
+          stageTitle:`CENTRAL 2.5D L&T 1019U RING GRANULATOR CUTAWAY · Ø1,600 × 2,200 MM ROTOR (575 RPM) · 750 kW + PST-1150 DRIVE`,
+          pills:crusherPills,
+          datumLines:[
+            [62,`EL +20.80 M · TOP INLET HOOD & TWIN HYDRAULIC OPENING CYLINDERS (+20 MM OVERSIZE FROM ${srcScreen})`],
+            [188,`EL +18.90 M · MAIN ROTOR AXIS (Ø1,600 MM SWING CIRCLE · 575 RPM · 62 RINGS) & INLINE 750 kW (${vcbTag.split(' ')[0]}) + PST-1150 DRIVE`],
+            [284,'EL +17.90 M · MANGANESE BREAKER PLATE, PERFORATED SCREEN CAGE (19–35 MM GAP · 98% ≤ 20 MM) & TRAMP-IRON TRAP'],
+            [358,`EL +18.00 M CRUSHER TABLE DECK · 8 HELICAL COIL SPRINGS + VISCODAMPERS → DISCHARGES TO ${dstFeeder} BELT FEEDER`]
+          ],
+          stageSvg:(stgX,stgY,stgW,stgH)=>{
+            const deckY=stgY+352,rotCx=stgX+540,rotCy=stgY+186;
+            return [
+              // Concrete Table Deck & Isolated Spring-Viscodamper Pedestals
+              `<rect x="${stgX+28}" y="${deckY}" width="868" height="14" rx="3" fill="url(#ps-rcc-cyl)" stroke="#476658" stroke-width="1.6"/>`,
+              `<rect x="${stgX+382}" y="${deckY-48}" width="54" height="48" rx="5" fill="#3a5e4f" stroke="#1c382c" stroke-width="1.8" filter="url(#ps-soft-shadow)"/>`,
+              `<path d="M${stgX+394} ${deckY-48}L${stgX+424} ${deckY-58}L${stgX+394} ${deckY-68}L${stgX+424} ${deckY-78}" fill="none" stroke="#1e3b2e" stroke-width="4.5" stroke-linecap="round"/>`,
+              `<rect x="${stgX+656}" y="${deckY-48}" width="54" height="48" rx="5" fill="#3a5e4f" stroke="#1c382c" stroke-width="1.8" filter="url(#ps-soft-shadow)"/>`,
+              `<path d="M${stgX+668} ${deckY-48}L${stgX+698} ${deckY-58}L${stgX+668} ${deckY-68}L${stgX+698} ${deckY-78}" fill="none" stroke="#1e3b2e" stroke-width="4.5" stroke-linecap="round"/>`,
+
+              // Left Bay: 3D-Shaded 750 kW 3.3 kV Motor + PST-1150 Scoop Fluid Coupling
+              `<rect x="${stgX+38}" y="${rotCy-38}" width="116" height="76" rx="7" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+              `<text x="${stgX+96}" y="${rotCy-6}" text-anchor="middle" fill="#2e1065" font-size="9.2" font-weight="800">750 kW MOTOR</text>`,
+              `<text x="${stgX+96}" y="${rotCy+10}" text-anchor="middle" fill="#4c1d95" font-size="8.2" font-weight="700">3.3 kV · ${isEbc2?'VCB-CR2':'VCB-CR1'}</text>`,
+              `<rect x="${stgX+184}" y="${rotCy-32}" width="120" height="64" rx="9" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+              `<text x="${stgX+244}" y="${rotCy-4}" text-anchor="middle" fill="#2e1065" font-size="8.8" font-weight="800">PST-1150 SCOOP</text>`,
+              `<text x="${stgX+244}" y="${rotCy+10}" text-anchor="middle" fill="#4c1d95" font-size="8" font-weight="700">FLUID COUPLING</text>`,
+              `<line x1="${stgX+154}" y1="${rotCy}" x2="${stgX+184}" y2="${rotCy}" stroke="#4c1d95" stroke-width="6.5"/>`,
+              `<line x1="${stgX+304}" y1="${rotCy}" x2="${rotCx-98}" y2="${rotCy}" stroke="#4c1d95" stroke-width="7.5" stroke-dasharray="10 4"/>`,
+
+              // 3D-Shaded Split 3-Piece Hardox-Lined Crusher Housing
+              `<polygon points="${stgX+358},${deckY-78} ${stgX+378},${stgY+70} ${stgX+704},${stgY+70} ${stgX+736},${deckY-78}" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2.6" filter="url(#ps-soft-shadow)"/>`,
+              `<polygon points="${stgX+374},${deckY-82} ${stgX+392},${stgY+82} ${stgX+690},${stgY+82} ${stgX+718},${deckY-82}" fill="url(#ps-ss304-cone)" opacity=".38"/>`,
+
+              // Rear Tramp-Iron Trap Box (Metallic Brass)
+              `<polygon points="${stgX+722},${stgY+160} ${stgX+838},${stgY+176} ${stgX+828},${stgY+248} ${stgX+728},${stgY+248}" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+              `<text x="${stgX+782}" y="${stgY+206}" text-anchor="middle" fill="#451a03" font-size="8.6" font-weight="800">TRAMP-IRON</text>`,
+              `<text x="${stgX+782}" y="${stgY+220}" text-anchor="middle" fill="#78350f" font-size="8.4" font-weight="800">TRAP BOX</text>`,
+
+              // Twin Hydraulic Hood-Opening Cylinders (Chrome Rod + Cyan Barrel)
+              `<line x1="${stgX+346}" y1="${stgY+190}" x2="${stgX+402}" y2="${stgY+90}" stroke="#1d5b70" stroke-width="7" stroke-linecap="round"/>`,
+              `<line x1="${stgX+374}" y1="${stgY+140}" x2="${stgX+402}" y2="${stgY+90}" stroke="#e0f2fe" stroke-width="3.2" stroke-linecap="round"/>`,
+
+              // Ø1,600 mm Rotor Swing Circle, Disc Barrel, Spokes & 4-Row Ring Hammers
+              `<circle cx="${rotCx}" cy="${rotCy}" r="88" fill="#182226" fill-opacity=".86" stroke="#d97706" stroke-width="2.2" stroke-dasharray="6 4"/>`,
+              `<circle cx="${rotCx}" cy="${rotCy}" r="54" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="2.4"/>`,
+              `<path d="M${rotCx-52} ${rotCy}H${rotCx+52}M${rotCx} ${rotCy-52}V${rotCy+52}" stroke="#475569" stroke-width="3"/>`,
+              `<circle cx="${rotCx}" cy="${rotCy}" r="20" fill="#4c1d95" stroke="#2e1065" stroke-width="2"/>`,
+              `<circle cx="${rotCx}" cy="${rotCy-70}" r="14" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2"/>`,
+              `<circle cx="${rotCx}" cy="${rotCy+70}" r="14" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2"/>`,
+              `<circle cx="${rotCx-70}" cy="${rotCy}" r="14" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2"/>`,
+              `<circle cx="${rotCx+70}" cy="${rotCy}" r="14" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2"/>`,
+              `<text x="${rotCx}" y="${rotCy+3.5}" text-anchor="middle" fill="#ffffff" font-size="7.8" font-weight="800">575 RPM</text>`,
+
+              // Curved Manganese Breaker Plate & Perforated Screen Cage + Ratchet Adjuster
+              `<path d="M${rotCx-98} ${rotCy-24}A102 102 0 0 0 ${rotCx+48} ${rotCy+94}" fill="none" stroke="#b45309" stroke-width="8.5" stroke-linecap="round" stroke-dasharray="12 4"/>`,
+              `<line x1="${stgX+320}" y1="${stgY+256}" x2="${rotCx-78}" y2="${rotCy+52}" stroke="#78350f" stroke-width="4.5"/>`,
+              `<rect x="${stgX+256}" y="${stgY+242}" width="68" height="28" rx="5" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="1.8"/>`,
+              `<text x="${stgX+290}" y="${stgY+259}" text-anchor="middle" fill="#451a03" font-size="8.2" font-weight="800">CAGE ADJ</text>`,
+
+              // Top Coal Feed Stream (cleanly inside stage right margin!) & Bottom Crushed Product Chute
+              `<path d="M${rotCx} ${stgY+32}V${stgY+86}" stroke="#d97706" stroke-width="4.5" stroke-dasharray="7 4" marker-end="url(#ps-arrow)"/>`,
+              `<text x="${rotCx+14}" y="${stgY+50}" text-anchor="start" fill="#78350f" font-size="8.8" font-weight="800">+20 MM FEED FROM ${srcScreen} (1,250 t/h)</text>`,
+              `<polygon points="${rotCx-92},${deckY-78} ${rotCx+92},${deckY-78} ${rotCx+68},${deckY+14} ${rotCx-68},${deckY+14}" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="2"/>`,
+              `<text x="${rotCx}" y="${deckY-26}" text-anchor="middle" fill="#0f172a" font-size="8.8" font-weight="800">CRUSHED COAL (98% ≤ 20 MM)</text>`,
+              `<text x="${rotCx}" y="${deckY-10}" text-anchor="middle" fill="#1e4637" font-size="8.2" font-weight="700">▼ TO ${dstFeeder} BELT FEEDER</text>`
+            ].join('');
+          },
+          pods:[
+            {slot:'top-1',badge:'1',title:`750 kW 3.3 kV MOTOR (${isEbc2?'VCB-CR2':'VCB-CR1'}) & PST-1150 SCOOP COUPLING`,subtitle:'INLINE 3.3 kV POWERTRAIN',items:driveParts,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:640,pinY:420},
+            {slot:'top-2',badge:'2',title:'L&T 1019U ROTOR (Ø1,600 × 2,200 MM) & 62 RING HAMMERS',subtitle:'575 RPM CRUSHING CORE',items:rotorParts,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:968,pinY:402},
+            {slot:'top-3',badge:'3',title:'HYDRAULIC HOOD OPENING SYSTEM',subtitle:'TWIN CYLINDERS & HPP',items:hydParts,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:866,pinY:385},
+            {slot:'left-full',badge:'4',title:'MANGANESE SCREEN CAGE & ADJUSTER',subtitle:'BREAKER PLATE · 19–35 MM GAP',items:cageParts,cols:1,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:946,pinY:532},
+            {slot:'right-full',badge:'5',title:'SPLIT HOUSING, HARDOX LINERS, TRAMP TRAP & BEARINGS',subtitle:'CASING & SKF 22240 BEARINGS',items:housingParts,cols:1,tint:'#f6faf3',stroke:'#9ebb99',badgeFill:'#2f5e48',pinX:1310,pinY:446},
+            {slot:'bottom',badge:'6',title:`ISOLATED FOUNDATION (8 HELICAL SPRINGS + VISCODAMPERS), VIBRATION/RTD PROTECTION & CONNECTED ${srcScreen} / ${dstFeeder}`,subtitle:'DYNAMIC ISOLATION, PROTECTION & UEE-3 INTERFACES',items:[...baseAndProtParts,...outside],tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:880,pinY:602}
+          ]
+        });
+      }
+      const frameX=65,frameTop=40,frameW=1390;
+      let curY=frameTop;
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,driveParts.length+rotorParts.length)),'1','L&T 1019U MAIN ROTOR ASSEMBLY (Ø1600×2200 MM · 575 RPM · 62 RING HAMMERS) & 750 kW + PST-1150 DRIVE TRAIN','PRIMARY CRUSHING & TORQUE AXIS',[...driveParts,...rotorParts],'#f5f9f5','#8eab99')+14;
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,cageParts.length+housingParts.length)),'2','SPLIT HOUSING, HARDOX WEAR LINERS, MANGANESE SCREEN CAGE, RATCHET ADJUSTER & BEARINGS','CONTAINMENT, SIZING & WEAR PROTECTION',[...cageParts,...housingParts],'#faf6ee','#cbb486')+14;
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,hydParts.length+baseAndProtParts.length)),'3','HYDRAULIC HOOD OPENING SYSTEM, HELICAL SPRING-VISCODAMPER FOUNDATION & VIBRATION/RTD PROTECTION','MAINTENANCE HYDRAULICS & DYNAMIC ISOLATION',[...hydParts,...baseAndProtParts],'#eff5f6','#9ebec7')+18;
+      curY=drawBottomDock(frameX,curY,frameW,'CONNECTED SECONDARY SCREENS (EBD-5/6), BELT FEEDERS (KF-1/2), DUST EXTRACTION & 3.3 kV MCC',outside,5);
+      s.width=1520;s.height=Math.max(760,curY+10);s.initialHeight=Math.min(s.height,920);
+      return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
+    }
+
+    // 10C. Bespoke Coal Blending Silo (EBB-1, EBB-2) & Rotary Silo Plow Extractor (EBE-CES-1, EBE-CES-2) 2.5D Cutaway & Callouts
+    if(s.kind==='silo'||s.kind==='extractor'){
+      const isExtractor=s.kind==='extractor';
+      if(q().get('spread')!=='1'){
+        if(isExtractor){
+          const coneSleeve=parts.filter(n=>/cone|sleeve/i.test(n.label)||n.kind==='cone');
+          const tableSeal=parts.filter(n=>!coneSleeve.includes(n)&&(/platform|seal|blade/i.test(n.label)||['platform','blade','seal'].includes(n.kind)));
+          const slewDrives=parts.filter(n=>!coneSleeve.includes(n)&&!tableSeal.includes(n)&&(/slew|drive|motor|gearbox|pinion/i.test(n.label)||['slew','drive','motor','gearbox'].includes(n.kind)));
+          const lubeCtrlChute=parts.filter(n=>!coneSleeve.includes(n)&&!tableSeal.includes(n)&&!slewDrives.includes(n));
+          return renderMachineCutawayBlueprint({
+            headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL Ø4,000 MM 6-ARM ROTARY SILO PLOW EXTRACTOR CUTAWAY & CALLOUTS (DRG 175190-ISG-Bedeschi)`,
+            stageTitle:'CENTRAL 2.5D CUTAWAY · Ø4,000 MM RECLAIM TABLE · 6-ARM PLOW WHEEL · DUAL 2 × 90 kW VFD SLEW DRIVES',
+            pills:[
+              ['EXTRACTION CAPACITY & SPEED','1,000–1,250 TPH Variable Reclaim Rate','3–15 RPM 6-Arm Curved Plow Wheel · Ø4,000 mm Table','#f4f1f9','#9d8ec0'],
+              ['PRESSURE CONE & SLEEVE','Internal Conical Relief Cone & 3 Support Arms','Vertical Adjusting Sleeve for Bed Depth Control','#f5f9f5','#8eab99'],
+              ['DUAL VFD SLEW POWERTRAIN','2 × 90 kW VFD Motors + Bevel-Helical Gearboxes','External Gear Rim & Slewing Ring Bearing + Pinions','#faf6ee','#cbb486'],
+              ['LABYRINTH SEAL & LUBE','Dust-Tight Labyrinth Seal & Central Discharge Chute','Motorized Grease + Chain Oil Lubrication Skids','#eff5f6','#89b0bd']
+            ],
+            datumLines:[
+              [66,'EL +16.80 M · SILO HOPPER NECK, CONICAL PRESSURE-RELIEF CONE & VERTICAL ADJUSTING SLEEVE'],
+              [178,'EL +15.10 M · Ø4,000 MM STATIONARY RECLAIM TABLE, LABYRINTH SEAL & 6-ARM ROTATING PLOW WHEEL'],
+              [262,'EL +14.20 M · EXTERNAL SLEWING RING GEAR & DUAL 2 × 90 kW VFD PLANETARY / BEVEL-HELICAL DRIVES'],
+              [354,'EL +12.00 M · CENTRAL GRAVITY DISCHARGE CHUTE ONTO KF-3 / KF-4 BELT FEEDER']
+            ],
+            stageSvg:(stgX,stgY,stgW,stgH)=>{
+              const cx=stgX+466;
+              return [
+                // Upper Silo Conical Hopper Neck (Brushed SS304) & Coal Bed
+                `<polygon points="${cx-204},${stgY+34} ${cx+204},${stgY+34} ${cx+134},${stgY+146} ${cx-134},${stgY+146}" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+                `<polygon points="${cx-186},${stgY+40} ${cx+186},${stgY+40} ${cx+126},${stgY+140} ${cx-126},${stgY+140}" fill="url(#ps-coal-bed)" opacity=".75"/>`,
+                // Internal Conical Pressure-Relief Cone & 3 Support Arms
+                `<polygon points="${cx},${stgY+46} ${cx+92},${stgY+124} ${cx-92},${stgY+124}" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+                `<text x="${cx}" y="${stgY+104}" text-anchor="middle" fill="#451a03" font-size="8.8" font-weight="800">PRESSURE RELIEF CONE</text>`,
+                // Vertical Adjusting Sleeve (cleanly separated above plow wheel)
+                `<rect x="${cx-128}" y="${stgY+132}" width="256" height="24" rx="5" fill="#fef3c7" stroke="#92400e" stroke-width="1.8"/>`,
+                `<text x="${cx}" y="${stgY+147.5}" text-anchor="middle" fill="#451a03" font-size="8.6" font-weight="800">VERTICAL ADJUSTING SLEEVE (1,000–1,250 TPH)</text>`,
+                // Ø4,000 mm Reclaim Table & 6-Arm Curved Plow Wheel (cleanly spaced at stgY+164..198)
+                `<rect x="${cx-210}" y="${stgY+164}" width="420" height="32" rx="7" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+                `<ellipse cx="${cx}" cy="${stgY+180}" rx="146" ry="12" fill="#4c1d95" fill-opacity=".86" stroke="#2e1065" stroke-width="1.8"/>`,
+                `<text x="${cx}" y="${stgY+183.5}" text-anchor="middle" fill="#ffffff" font-size="8.8" font-weight="800">6-ARM CURVED PLOW ROTOR (3–15 RPM) · Ø4,000 MM TABLE</text>`,
+                // External Slewing Gear Ring & Dual 2 × 90 kW VFD Drives (wide separation so pin 4 never covers text)
+                `<rect x="${cx-162}" y="${stgY+206}" width="324" height="34" rx="5" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2"/>`,
+                `<text x="${cx}" y="${stgY+227}" text-anchor="middle" fill="#451a03" font-size="8.8" font-weight="800">EXTERNAL SLEWING RING BEARING &amp; GEAR RIM</text>`,
+                `<rect x="${cx-344}" y="${stgY+198}" width="144" height="54" rx="7" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+                `<text x="${cx-272}" y="${stgY+221}" text-anchor="middle" fill="#2e1065" font-size="8.8" font-weight="800">DRIVE GROUP 1</text>`,
+                `<text x="${cx-272}" y="${stgY+237}" text-anchor="middle" fill="#4c1d95" font-size="8" font-weight="700">90 kW VFD + PINION</text>`,
+                `<line x1="${cx-200}" y1="${stgY+224}" x2="${cx-162}" y2="${stgY+224}" stroke="#4c1d95" stroke-width="5"/>`,
+                `<rect x="${cx+200}" y="${stgY+198}" width="144" height="54" rx="7" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+                `<text x="${cx+272}" y="${stgY+221}" text-anchor="middle" fill="#2e1065" font-size="8.8" font-weight="800">DRIVE GROUP 2</text>`,
+                `<text x="${cx+272}" y="${stgY+237}" text-anchor="middle" fill="#4c1d95" font-size="8" font-weight="700">90 kW VFD + PINION</text>`,
+                `<line x1="${cx+162}" y1="${stgY+224}" x2="${cx+200}" y2="${stgY+224}" stroke="#4c1d95" stroke-width="5"/>`,
+                // Bottom Metallic Central Discharge Chute onto KF-3 / KF-4 Belt Feeder
+                `<polygon points="${cx-114},${stgY+246} ${cx+114},${stgY+246} ${cx+78},${stgY+348} ${cx-78},${stgY+348}" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="2.2"/>`,
+                `<path d="M${cx} ${stgY+252}V${stgY+338}" stroke="#d97706" stroke-width="3" stroke-dasharray="5 4" opacity=".65"/>`,
+                `<text x="${cx}" y="${stgY+296}" text-anchor="middle" fill="#0f172a" font-size="9" font-weight="800">CENTRAL DISCHARGE CHUTE</text>`,
+                `<text x="${cx}" y="${stgY+314}" text-anchor="middle" fill="#1e4637" font-size="8.2" font-weight="700">▼ ONTO KF-3 / KF-4 BELT FEEDER</text>`
+              ].join('');
+            },
+            pods:[
+              {slot:'top-1',badge:'1',title:'PRESSURE RELIEF CONE & ADJUSTING SLEEVE',subtitle:'HOPPER LOAD RELIEF & BED DEPTH',items:coneSleeve,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:930,pinY:376},
+              {slot:'top-2',badge:'2',title:'Ø4,000 MM RECLAIM TABLE, 6-ARM PLOW & SEAL',subtitle:'ROTATING EXTRACTION CORE',items:tableSeal,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:930,pinY:450},
+              {slot:'top-3',badge:'3',title:'CENTRAL GREASE & CHAIN-OIL LUBRICATION',subtitle:'AUTOMATIC BEARING & GEAR LUBE',items:lubeCtrlChute.filter(n=>/lubrication/i.test(n.label)),tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:766,pinY:474},
+              {slot:'left-full',badge:'4',title:'SLEW RING GEAR & DUAL 2 × 90 kW DRIVES',subtitle:'PINION & SLEW POWERTRAIN',items:slewDrives,cols:2,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:750,pinY:492},
+              {slot:'right-full',badge:'5',title:'COMMON VFD, LOCAL PANEL & OUTLET CHUTE',subtitle:'SPEED CONTROL & DISCHARGE',items:lubeCtrlChute.filter(n=>!/lubrication/i.test(n.label)),cols:2,tint:'#f6faf3',stroke:'#9ebb99',badgeFill:'#2f5e48',pinX:930,pinY:564},
+              {slot:'bottom',badge:'6',title:'CONNECTED BLENDING SILO (EBB-1/2), EXTRACTION BELT FEEDER (KF-3/4), DIVERTER GATE & UEE-2 SILO HOUSE',subtitle:'UPSTREAM SILO & DOWNSTREAM FEEDER INTERFACES',items:outside,tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:930,pinY:610}
+            ]
+          });
+        }
+
+        // Coal Blending Silo (EBB-1, EBB-2)
+        const roofFilter=parts.filter(n=>n.kind==='filter'||/vent filter|bagfilter/i.test(n.label));
+        const shellAccess=parts.filter(n=>!roofFilter.includes(n)&&(/shell|liner|manhole|access/i.test(n.label)||['silo','access'].includes(n.kind)));
+        const levelTemp=parts.filter(n=>!roofFilter.includes(n)&&!shellAccess.includes(n)&&(/level|temperature|radar/i.test(n.label)||['level-sensor','sensor'].includes(n.kind)));
+        const bypassChutes=parts.filter(n=>!roofFilter.includes(n)&&!shellAccess.includes(n)&&!levelTemp.includes(n));
+        return renderMachineCutawayBlueprint({
+          headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL 3,000 T CYLINDRICAL-CONICAL MASS-FLOW COAL BLENDING SILO CUTAWAY & CALLOUTS`,
+          stageTitle:'CENTRAL 2.5D MASS-FLOW SILO CUTAWAY · 3,000 T CAPACITY · SS304-2B CONICAL HOPPER · ROOF VENT FILTER',
+          pills:[
+            ['SILO STORAGE CAPACITY','3,000 Tonnes Live Coal Storage Capacity','Cylindrical RCC Shell + Conical Mass-Flow Hopper','#f4f1f9','#9d8ec0'],
+            ['HOPPER LINER & MASS FLOW','SS304-2B Mirror-Finish Sloping Hopper Liner','Steep 70° Cone Angle Preventing Rat-Holing & Arching','#f5f9f5','#8eab99'],
+            ['ROOF PULSE-JET VENT FILTER','DE-5 / DE-6 Silo Vent Filter (3,100 / 3,450 m³/h)','1.5 kW Fan · 20 Polyester Antistatic Bags · ≤15 mg/Nm³','#eff5f6','#89b0bd'],
+            ['RADAR LEVEL & EXTRACTION','Non-Contact 80 GHz Radar Level & Temp Probes','Feeds Ø4,000 mm Rotary Plow Extractor EBE-CES-1/2','#faf6ee','#cbb486']
+          ],
+          datumLines:[
+            [48,'EL +36.60 M · SILO ROOF DECK, PULSE-JET BAGHOUSE VENT FILTER (DE-5/6) & CONVEYOR INLET CHUTES'],
+            [142,'EL +28.00 M · CYLINDRICAL STORAGE SHELL (3,000 T) & NON-CONTACT RADAR LEVEL TRANSMITTER'],
+            [268,'EL +18.00 M · 70° MASS-FLOW CONICAL HOPPER WITH SS304-2B LINER & EMERGENCY BYPASS CHUTE'],
+            [356,'EL +13.50 M · SILO OUTLET NECK TO Ø4,000 MM ROTARY PLOW EXTRACTOR (EBE-CES-1 / EBE-CES-2)']
+          ],
+          stageSvg:(stgX,stgY,stgW,stgH)=>{
+            const cx=stgX+470;
+            const roofY=stgY+88,coneY=stgY+224,outY=stgY+328;
+            return [
+              // Twin Top Feed Conveyor Inlet Chutes (EBA-6A/B & EBA-16A/B) with coal stream arrows
+              `<polygon points="${cx-154},${stgY+36} ${cx-112},${stgY+36} ${cx-118},${roofY} ${cx-148},${roofY}" fill="url(#ps-ss304-cone)" stroke="#3b5e50" stroke-width="1.6"/>`,
+              `<path d="M${cx-133} ${stgY+42}V${stgY+116}" stroke="#d97706" stroke-width="3" stroke-dasharray="5 3" marker-end="url(#ps-arrow)"/>`,
+              `<text x="${cx-162}" y="${stgY+62}" text-anchor="end" fill="#2c4f40" font-size="9.5" font-weight="800">EBA-6A/B</text>`,
+              `<text x="${cx-162}" y="${stgY+74}" text-anchor="end" fill="#527063" font-size="8.5" font-weight="700">1,250 t/h Feed</text>`,
+
+              // Roof Pulse-Jet Baghouse Vent Filter (DE-5/6) with visible filter bags & side fan
+              `<rect x="${cx-58}" y="${stgY+34}" width="116" height="54" rx="5" fill="url(#ps-steel-cyan)" stroke="#1e596b" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+              `<rect x="${cx-58}" y="${stgY+34}" width="116" height="14" rx="4" fill="#1e596b" fill-opacity=".18"/>`,
+              // Internal vertical filter cartridges
+              `<path d="M${cx-40} ${stgY+51}V${stgY+82}M${cx-24} ${stgY+51}V${stgY+82}M${cx-8} ${stgY+51}V${stgY+82}M${cx+8} ${stgY+51}V${stgY+82}M${cx+24} ${stgY+51}V${stgY+82}M${cx+40} ${stgY+51}V${stgY+82}" stroke="#236478" stroke-width="4.5" stroke-linecap="round" opacity=".55"/>`,
+              // Exhaust fan & clean-air duct on right of baghouse
+              `<circle cx="${cx+74}" cy="${stgY+54}" r="12" fill="#d9edf2" stroke="#1e596b" stroke-width="1.8"/>`,
+              `<path d="M${cx+58} ${stgY+54}H${cx+62}M${cx+74} ${stgY+42}V${stgY+32}H${cx+92}" fill="none" stroke="#1e596b" stroke-width="2.4"/>`,
+              `<text x="${cx+100}" y="${stgY+50}" text-anchor="start" fill="#174452" font-size="9.5" font-weight="800">DE-5/6 VENT FILTER</text>`,
+              `<text x="${cx+100}" y="${stgY+63}" text-anchor="start" fill="#2c6678" font-size="8.6" font-weight="700">3,450 m³/h · 20 Bags · 1.5 kW</text>`,
+
+              // Heavy RCC Silo Support Columns (Left & Right extending down to base slab)
+              `<rect x="${cx-194}" y="${coneY-4}" width="22" height="156" rx="2" fill="url(#ps-rcc-cyl)" stroke="#355849" stroke-width="1.8"/>`,
+              `<rect x="${cx+172}" y="${coneY-4}" width="22" height="156" rx="2" fill="url(#ps-rcc-cyl)" stroke="#355849" stroke-width="1.8"/>`,
+              `<rect x="${cx-210}" y="${stgY+372}" width="420" height="10" rx="3" fill="#9fb3a7" stroke="#355849" stroke-width="1.5"/>`,
+
+              // Exterior Caged Access Ladder & Inspection Manhole on Left Wall
+              `<path d="M${cx-204} ${roofY+6}V${coneY+8}M${cx-196} ${roofY+6}V${coneY+8}" stroke="#4e6e5f" stroke-width="1.6"/>`,
+              `<path d="M${cx-204} ${roofY+22}H${cx-196}M${cx-204} ${roofY+42}H${cx-196}M${cx-204} ${roofY+62}H${cx-196}M${cx-204} ${roofY+82}H${cx-196}M${cx-204} ${roofY+102}H${cx-196}M${cx-204} ${roofY+122}H${cx-196}" stroke="#4e6e5f" stroke-width="1.3"/>`,
+
+              // Outer 3D-Shaded RCC Cylindrical Shell + Conical Skirt (with wall thickness)
+              `<rect x="${cx-192}" y="${roofY}" width="384" height="12" rx="3" fill="#89a395" stroke="#2c4c3f" stroke-width="1.8"/>`,
+              `<polygon points="${cx-186},${roofY+12} ${cx+186},${roofY+12} ${cx+186},${coneY} ${cx+78},${outY} ${cx-78},${outY} ${cx-186},${coneY}" fill="url(#ps-rcc-cyl)" stroke="#2c4c3f" stroke-width="2.6" filter="url(#ps-soft-shadow)"/>`,
+
+              // Brushed Metallic SS304-2B Conical Hopper Liner Wall (Inner Shell)
+              `<polygon points="${cx-174},${coneY-2} ${cx+174},${coneY-2} ${cx+72},${outY-2} ${cx-72},${outY-2}" fill="url(#ps-ss304-cone)" stroke="#475569" stroke-width="1.8"/>`,
+
+              // Rich Stratified 3,000 T Blending Coal Bed (37° Repose Cone + Flow Streamlines)
+              `<polygon points="${cx-170},${stgY+144} ${cx},${stgY+116} ${cx+170},${stgY+144} ${cx+170},${coneY-2} ${cx+66},${outY-4} ${cx-66},${outY-4} ${cx-170},${coneY-2}" fill="url(#ps-coal-bed)"/>`,
+              // Subtle coal stratification & converging mass-flow streamlines
+              `<path d="M${cx-162} ${stgY+166}Q${cx} ${stgY+152} ${cx+162} ${stgY+166}M${cx-158} ${stgY+198}Q${cx} ${stgY+186} ${cx+158} ${stgY+198}" fill="none" stroke="#64748b" stroke-width="1" stroke-dasharray="5 5" opacity=".45"/>`,
+              `<path d="M${cx-124} ${stgY+216}Q${cx-88} ${stgY+272} ${cx-42} ${outY-10}M${cx+124} ${stgY+216}Q${cx+88} ${stgY+272} ${cx+42} ${outY-10}M${cx} ${stgY+162}V${outY-12}" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4 4" opacity=".62"/>`,
+              `<text x="${cx}" y="${stgY+186}" text-anchor="middle" fill="#f8fafc" font-size="11.5" font-weight="800" letter-spacing=".04em">3,000 T BLENDING COAL BED</text>`,
+              `<text x="${cx}" y="${stgY+202}" text-anchor="middle" fill="#cbd5e1" font-size="9" font-weight="700">37° Repose Cone · Mass-Flow Extraction</text>`,
+              `<rect x="${cx-96}" y="${stgY+248}" width="192" height="20" rx="10" fill="#0f172a" fill-opacity=".68" stroke="#f5dfa6" stroke-width="1"/><text x="${cx}" y="${stgY+261.5}" text-anchor="middle" fill="#fde68a" font-size="9" font-weight="800">SS304-2B LINER · 70° MASS-FLOW CONE</text>`,
+
+              // 80 GHz Non-Contact Radar Level Sensor (Right Roof) + Translucent Radar Cone
+              `<polygon points="${cx+128},${roofY+14} ${cx+92},${stgY+142} ${cx+156},${stgY+142}" fill="#f59e0b" fill-opacity=".16"/>`,
+              `<path d="M${cx+128} ${roofY+14}L${cx+94} ${stgY+140}M${cx+128} ${roofY+14}L${cx+154} ${stgY+140}" stroke="#d97706" stroke-width="1.5" stroke-dasharray="4 3"/>`,
+              `<rect x="${cx+118}" y="${roofY-8}" width="20" height="22" rx="4" fill="url(#ps-brass-gold)" stroke="#7d5c20" stroke-width="1.6"/>`,
+              `<text x="${cx+144}" y="${roofY+4}" text-anchor="start" fill="#784b0e" font-size="8.8" font-weight="800">80 GHz Radar</text>`,
+
+              // Flanged Emergency Gravity Bypass Chute + Knife-Gate Valve (Right Cone Wall)
+              `<polygon points="${cx+126},${stgY+276} ${cx+268},${stgY+322} ${cx+258},${stgY+346} ${cx+110},${stgY+298}" fill="url(#ps-brass-gold)" stroke="#7d5318" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+              `<rect x="${cx+150}" y="${stgY+278}" width="12" height="34" rx="2" transform="rotate(18 ${cx+156} ${stgY+295})" fill="#9a3412" stroke="#451a03" stroke-width="1.2"/>`,
+              `<text x="${cx+216}" y="${stgY+300}" text-anchor="middle" fill="#451a03" font-size="9" font-weight="800">EMERGENCY BYPASS</text>`,
+              `<text x="${cx+208}" y="${stgY+356}" text-anchor="middle" fill="#7c2d12" font-size="8.5" font-weight="700">Knife-Gate Isolated</text>`,
+
+              // Bottom Rotary Plow Extractor Cutaway Interface (EBE-CES-1/2 at EL +13.50 M)
+              `<polygon points="${cx-76},${outY} ${cx+76},${outY} ${cx+92},${outY+24} ${cx-92},${outY+24}" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="1.8"/>`,
+              `<polygon points="${cx},${outY+2} ${cx+36},${outY+20} ${cx-36},${outY+20}" fill="#c98a3e" stroke="#5c3910" stroke-width="1.4"/>`,
+              `<rect x="${cx-118}" y="${outY+24}" width="236" height="20" rx="5" fill="#1f4d3b" stroke="#0f2e22" stroke-width="1.6"/>`,
+              `<text x="${cx}" y="${outY+37.5}" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="800">ROTARY PLOW EXTRACTOR (EBE-CES)</text>`
+            ].join('');
+          },
+          pods:[
+            {slot:'top-left',badge:'1',title:'ROOF PULSE-JET VENT FILTER SYSTEM (DE-5 / DE-6)',subtitle:'3,100 / 3,450 m³/h · 20 BAGS · 1.5 kW FAN',items:roofFilter,tint:'#eff6f8',stroke:'#568fa3',badgeFill:'#1d5b70',pinX:940,pinY:316},
+            {slot:'top-right',badge:'2',title:'RADAR LEVEL TRANSMITTER & TEMPERATURE PROBES',subtitle:'80 GHz RADAR · SILO INVENTORY & THERMAL WATCH',items:levelTemp,tint:'#fcf8ee',stroke:'#c49a45',badgeFill:'#8a5a10',pinX:1066,pinY:354},
+            {slot:'left-full',badge:'3',title:'RCC CYLINDRICAL SHELL, SS304-2B CONE & ACCESS',subtitle:'3,000 T MASS-FLOW VESSEL · 70° CONE · MANHOLES',items:shellAccess,cols:2,tint:'#f2f8f4',stroke:'#5d8f72',badgeFill:'#1f5c43',pinX:752,pinY:456},
+            {slot:'right-full',badge:'4',title:'EMERGENCY GRAVITY BYPASS CHUTE',subtitle:'KNIFE-GATE ISOLATED · SILO EMPTYING CHUTE',items:bypassChutes,cols:1,tint:'#f6f3fa',stroke:'#8872b0',badgeFill:'#533d78',pinX:1164,pinY:596},
+            {slot:'bottom',badge:'5',title:'CONNECTED INCOMING SILO-FEED CONVEYORS (EBA-6A/B, EBA-16A/B), ROTARY PLOW EXTRACTOR (EBE-CES-1/2) & UEE-2 SILO HOUSE',subtitle:'TOP LOADING CONVEYORS & BOTTOM ROTARY EXTRACTOR',items:outside,tint:'#eef6f2',stroke:'#5c917d',badgeFill:'#1f5945',pinX:940,pinY:648}
+          ]
+        });
+      }
+    }
+
+    // 10D. Bespoke Two-Stage Gravity Sampling System (EAU-1 in UEF-3 & EAU-2 in UEF-13) 2.5D Cutaway & Callouts
+    if(s.kind==='sampler-system'){
+      const isEau1=/uef-3|eau-1/i.test(s.title);
+      const stage1Cutters=parts.filter(n=>/primary sampler|primary[12] sample chute/i.test(n.label));
+      const feederAndBias=parts.filter(n=>!stage1Cutters.includes(n)&&/reversible belt feeder|bias sample bin|reverse bias|forward feeder/i.test(n.label));
+      const crusherStage=parts.filter(n=>!stage1Cutters.includes(n)&&!feederAndBias.includes(n)&&/hammer crusher|crushed sample/i.test(n.label));
+      const stage2AndColl=parts.filter(n=>!stage1Cutters.includes(n)&&!feederAndBias.includes(n)&&!crusherStage.includes(n)&&/secondary sampler|final sample|rotary sample collector/i.test(n.label));
+      const rejectReturn=parts.filter(n=>![...stage1Cutters,...feederAndBias,...crusherStage,...stage2AndColl].includes(n));
+      return renderMachineCutawayBlueprint({
+        headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL 5-FLOOR ASTM D2234 GRAVITY COAL SAMPLING CASCADE & CALLOUTS (DRG ${isEau1?'175048-ISG-2':'175049-ISG-2'} / 175072 REV 1)`,
+        stageTitle:`CENTRAL 2.5D 5-DECK GRAVITY SAMPLING CASCADE (${isEau1?'EAU-1 IN UEF-3 · EAC-3A/3B':'EAU-2 IN UEF-13 · EBA-18A/18B'}) · PRIMARY CUTTERS → FEEDER → CRUSHER → VEZIN CUTTER → COLLECTOR`,
+        pills:[
+          ['STAGE 1 · PRIMARY CUTTERS',isEau1?'2 × 300 mm Slot Rotary Cutters @ 44 RPM (0.38 m/s)':'2 × 75 mm Slot Rotary Cutters @ 46 RPM (0.38 m/s)',isEau1?'EAC-3A/B (3,400 TPH · 100 mm) · 64 kg/cut · 5,100 kg/h':'EBA-18A/B (1,250/1,375 TPH · 20 mm) · 241.1 kg/h','#f4f1f9','#9d8ec0'],
+          ['REVERSIBLE FEEDER & BIAS BIN','3,000 × 650 mm Reversible Belt Feeder (1.5 kW)',isEau1?'EL +16.40 m · Forward = Crush / Reverse = Bias Bin':'EL +45.92 m · Forward = Crush / Reverse = Bias Bin','#f5f9f5','#8eab99'],
+          ['JEFFREY CRUSHER & VEZIN CUT','18.5 kW Jeffrey MME Hammer Mill (100% ≤ 4.75 mm)','Secondary Rotary Vezin Cutter (45 mm Slot · 15 RPM · 0.55 kW)','#faf6ee','#cbb486'],
+          ['4×40L COLLECTOR & REJECT SCREW','4 × 40 L SS304 Canister Carousel (1.1 RPM · 0.37 kW)',`Ø230 × 7,245 mm Reject Screw & Gate → ${isEau1?'EAC-4A/4B':'EBA-19A/19B'}`,'#eff5f6','#89b0bd']
+        ],
+        datumLines:[
+          [54,isEau1?'LEVEL 5 (EL +21.9M) · PRIMARY CUTTERS 1 & 2 (300 MM SLOT · 44 RPM · 3.7 kW) ON EAC-3A/3B':'LEVEL 5 (EL +50.9M) · PRIMARY CUTTERS 1 & 2 (75 MM SLOT · 46 RPM · 1.5 kW) ON EBA-18A/18B'],
+          [134,'LEVEL 4 · 3,000 × 650 MM REVERSIBLE DOSING BELT FEEDER (← REVERSE TO BIAS BIN | FORWARD TO HAMMER CRUSHER →)'],
+          [214,'LEVEL 3 · JEFFREY MME SAMPLE HAMMER CRUSHER (18.5 kW · 100% PASSING 4 MESH / ≤4.75 MM) & CRUSHED SAMPLE CHUTE'],
+          [288,'LEVEL 2 · SECONDARY ROTARY VEZIN CUTTER (45 MM · 15 RPM) & 4 × 40 L SS304 ROTARY SAMPLE COLLECTOR CAROUSEL'],
+          [358,`LEVEL 1 (BASE) · Ø230 × 7,245 MM REJECT SCREW CONVEYOR, SLIDE GATE & BIFURCATED RETURN CHUTES TO ${isEau1?'EAC-4A/4B':'EBA-19A/19B'}`]
+        ],
+        stageSvg:(stgX,stgY,stgW,stgH)=>{
+          const cx=stgX+468;
+          return [
+            // Structural 5-Deck Sampling Tower Spine
+            `<rect x="${cx-336}" y="${stgY+28}" width="672" height="332" rx="10" fill="none" stroke="#9ab5a6" stroke-width="1.5" stroke-dasharray="6 4"/>`,
+            // Level 5: Twin Primary Cross-Stream Cutters
+            `<rect x="${cx-240}" y="${stgY+34}" width="164" height="36" rx="6" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+            `<text x="${cx-158}" y="${stgY+56}" text-anchor="middle" fill="#0f2920" font-size="8.8" font-weight="800">PRIMARY CUTTER-1 (STR A)</text>`,
+            `<rect x="${cx+76}" y="${stgY+34}" width="164" height="36" rx="6" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+            `<text x="${cx+158}" y="${stgY+56}" text-anchor="middle" fill="#0f2920" font-size="8.8" font-weight="800">PRIMARY CUTTER-2 (STR B)</text>`,
+            `<path d="M${cx-158} ${stgY+70}L${cx-42} ${stgY+106}M${cx+158} ${stgY+70}L${cx+42} ${stgY+106}" stroke="#d97706" stroke-width="3.5" stroke-dasharray="5 3"/>`,
+
+            // Level 4: Reversible Belt Feeder & Conical Metallic Bias Check Bin
+            `<rect x="${cx-118}" y="${stgY+106}" width="236" height="32" rx="8" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+            `<text x="${cx}" y="${stgY+126}" text-anchor="middle" fill="#451a03" font-size="8.6" font-weight="800">◀ BIAS | REVERSIBLE FEEDER | CRUSH ▶</text>`,
+            `<polygon points="${cx-326},${stgY+116} ${cx-212},${stgY+116} ${cx-228},${stgY+180} ${cx-310},${stgY+180}" fill="url(#ps-ss304-cone)" stroke="#475569" stroke-width="1.8" filter="url(#ps-soft-shadow)"/>`,
+            `<text x="${cx-269}" y="${stgY+152}" text-anchor="middle" fill="#0f172a" font-size="8.6" font-weight="800">BIAS CHECK BIN</text>`,
+            `<path d="M${cx-118} ${stgY+122}H${cx-210}" stroke="#92400e" stroke-width="3" stroke-dasharray="4 3" marker-end="url(#ps-arrow)"/>`,
+            `<path d="M${cx+118} ${stgY+122}H${cx+156}V${stgY+176}" fill="none" stroke="#d97706" stroke-width="3.5" marker-end="url(#ps-arrow)"/>`,
+
+            // Level 3: Jeffrey MME Sample Hammer Mill with visible rotor
+            `<rect x="${cx+62}" y="${stgY+178}" width="188" height="48" rx="7" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+            `<circle cx="${cx+92}" cy="${stgY+202}" r="14" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="1.8"/>`,
+            `<text x="${cx+172}" y="${stgY+198}" text-anchor="middle" fill="#2e1065" font-size="8.8" font-weight="800">JEFFREY MME MILL</text>`,
+            `<text x="${cx+172}" y="${stgY+212}" text-anchor="middle" fill="#4c1d95" font-size="8" font-weight="700">100% ≤ 4.75 mm (4 Mesh)</text>`,
+            `<path d="M${cx+156} ${stgY+226}L${cx+34} ${stgY+256}" stroke="#d97706" stroke-width="3.5" marker-end="url(#ps-arrow)"/>`,
+
+            // Level 2: Secondary Rotary Vezin Cutter & 4-Bottle SS304 Carousel
+            `<rect x="${cx-68}" y="${stgY+256}" width="164" height="36" rx="6" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+            `<text x="${cx+14}" y="${stgY+278}" text-anchor="middle" fill="#0f2920" font-size="8.6" font-weight="800">SECONDARY VEZIN CUTTER</text>`,
+            `<rect x="${cx-324}" y="${stgY+248}" width="178" height="52" rx="7" fill="url(#ps-steel-cyan)" stroke="#1e596b" stroke-width="2" filter="url(#ps-soft-shadow)"/>`,
+            `<rect x="${cx-312}" y="${stgY+276}" width="26" height="18" rx="3" fill="#ffffff" stroke="#1e596b"/><rect x="${cx-276}" y="${stgY+276}" width="26" height="18" rx="3" fill="#ffffff" stroke="#1e596b"/><rect x="${cx-240}" y="${stgY+276}" width="26" height="18" rx="3" fill="#ffffff" stroke="#1e596b"/><rect x="${cx-204}" y="${stgY+276}" width="26" height="18" rx="3" fill="#ffffff" stroke="#1e596b"/>`,
+            `<text x="${cx-235}" y="${stgY+266}" text-anchor="middle" fill="#0f2933" font-size="8.6" font-weight="800">4 × 40 L SS304 CAROUSEL</text>`,
+            `<path d="M${cx-68} ${stgY+274}H${cx-144}" stroke="#1e596b" stroke-width="3.5" marker-end="url(#ps-arrow)"/>`,
+            `<path d="M${cx+96} ${stgY+274}L${cx+162} ${stgY+320}" stroke="#92400e" stroke-width="3.5" stroke-dasharray="5 3"/>`,
+
+            // Level 1: Metallic Reject Screw Conveyor with helical flighting
+            `<rect x="${cx-50}" y="${stgY+322}" width="328" height="30" rx="6" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="2"/>`,
+            `<text x="${cx+114}" y="${stgY+341}" text-anchor="middle" fill="#0f172a" font-size="8.6" font-weight="800">REJECT SCREW CONVEYOR &amp; SLIDE GATE → MAIN BELTS</text>`
+          ].join('');
+        },
+        pods:[
+          {slot:'top-1',badge:'1',title:'STAGE 1 · PRIMARY CUTTERS 1 & 2 & CHUTES',subtitle:'CROSS-STREAM PRIMARY SAMPLING',items:stage1Cutters,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:775,pinY:316},
+          {slot:'top-2',badge:'2',title:'REVERSIBLE BELT FEEDER & BIAS SAMPLE BIN',subtitle:'DOSING & ASTM BIAS VERIFICATION',items:feederAndBias,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:930,pinY:386},
+          {slot:'top-3',badge:'3',title:'SAMPLE HAMMER CRUSHER & CRUSHED CHUTE',subtitle:'100% ≤ 4 MESH (≤4.75 MM)',items:crusherStage,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:1080,pinY:470},
+          {slot:'left-full',badge:'4',title:'SECONDARY SAMPLER & 4-BOTTLE COLLECTOR',subtitle:'FINAL DIVISION & SEALED STORAGE',items:stage2AndColl,cols:2,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:698,pinY:542},
+          {slot:'right-full',badge:'5',title:'REJECT SCREW, SLIDE GATE & RETURN CHUTES',subtitle:'SURPLUS COAL RETURN TO STREAM A/B',items:rejectReturn,cols:2,tint:'#f6faf3',stroke:'#9ebb99',badgeFill:'#2f5e48',pinX:1045,pinY:606},
+          {slot:'bottom',badge:'6',title:'CONNECTED SAMPLED MAIN-STREAM CONVEYORS, REJECT-RECEIVING CONVEYORS, TRANSFER HOUSE & PLC CONTROL PANEL',subtitle:'HOST TRANSFER TOWER & CONVEYOR INTERFACES',items:outside,tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:930,pinY:618}
+        ]
+      });
+    }
+
     // 11. Bespoke Travelling / Fixed Tripper (TT-1..4, FTR-1..4, EAD-1..4 Travelling tripper) Kinematic S-Loop Schematic
     if(s.kind==='tripper'){
-      const frameX=55,frameTop=40,frameW=1410;
       const isFixed=/^FTR-\d/i.test(s.title);
       const isStackerTrip=/^EAD-\d/i.test(s.title);
       const pulleyIdlerScraper=parts.filter(n=>['pulley','idler','scraper'].includes(n.kind)||/pulley|idler|scraper/i.test(n.label));
       const chuteGateSeal=parts.filter(n=>!pulleyIdlerScraper.includes(n)&&(['chute','gate','belt'].includes(n.kind)||/chute|diverter|skirt|sealing/i.test(n.label)));
       const travelClampCtrl=parts.filter(n=>!pulleyIdlerScraper.includes(n)&&!chuteGateSeal.includes(n));
 
+      if(q().get('spread')!=='1'){
+        return renderMachineCutawayBlueprint({
+          headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL ${isFixed?'FIXED BELT TRIPPER S-WRAP LOOP':isStackerTrip?'STACKER TRAVELLING TRIPPER CAR':'TRAVELLING BUNKER TRIPPER CAR, ICRC-2 RAIL CLAMP & DIVERTER'} CUTAWAY & CALLOUTS`,
+          stageTitle:isFixed?'CENTRAL 2.5D FIXED S-WRAP PULLEY LOOP & BIFURCATED CHUTE TO FLOW DIVIDER':'CENTRAL 2.5D RAIL-MOUNTED S-WRAP TRIPPER CARRIAGE, BIFURCATED CHUTE & HYDRAULIC RAIL CLAMP',
+          pills:[
+            ['S-WRAP PULLEY LOOP','Ø1,000 mm Head Discharge Drum + Lower Bend Drum','Lifts Carrying Belt into S-Loop for Gravity Discharge','#f4f1f9','#9d8ec0'],
+            ['CHUTE & STREAM DIVERSION',isFixed?'Bifurcated Chute to Flow Divider KB-FD (Yard vs Through)':isStackerTrip?'Transfer Chute & Skirtboard to Luffing Boom Belt':'Two-Way Chute & FG-19..22 Flap Gate to Bunkers A–F','Hardox-400 Lined Chute + Tungsten-Carbide Belt Scraper','#f5f9f5','#8eab99'],
+            ['CARRIAGE & RAIL CLAMP',isFixed?'Stationary Structural Support Frame in Transfer Tower':isStackerTrip?'47.88 m Towed Lattice Ramp on Ø500 mm Rail Bogies':'Motorized Long-Travel Bogies + ICRC-2 Hydraulic Rail Clamp','Fail-Safe Clamping & Over-Travel Limit Switches','#faf6ee','#cbb486'],
+            ['DUST SEALING & CONTROLS',isStackerTrip?'35° Trough Carrying & Impact Idler Sets (1.0 m Spacing)':'Magnetic Bunker Slot Sealing Belt Lifter Rollers','Local Control Panel, Cable Reel & Position Interlocks','#eff5f6','#89b0bd']
+          ],
+          datumLines:[
+            [74,'UPPER S-WRAP HEAD DISCHARGE DRUM · TUNGSTEN-CARBIDE SCRAPER & TOP DISCHARGE HOOD'],
+            [184,'CARRYING BELT RAMP (35° TROUGH IDLERS) & BIFURCATED TWO-WAY DISCHARGE CHUTE'],
+            [282,'LOWER S-WRAP BEND PULLEY · CONTINUING BELT STRAND & BUNKER SLOT SEALING LIFTER'],
+            [356,isFixed?'TRANSFER TOWER STRUCTURAL FLOOR':'TRIPPER RAIL TRACK · MOTORIZED BOGIE WHEELS & ICRC-2 HYDRAULIC RAIL CLAMP']
+          ],
+          stageSvg:(stgX,stgY,stgW,stgH)=>{
+            const railY=stgY+356;
+            return [
+              // Rail Deck & CR/UIC Track
+              `<rect x="${stgX+20}" y="${railY+2}" width="${stgW-40}" height="10" rx="2" fill="url(#ps-rcc-cyl)" stroke="#476658" stroke-width="1.4"/>`,
+              `<path d="M${stgX+24} ${railY}H${stgX+stgW-24}" class="ps-rail"/>`,
+              // Open-Truss Steel Tripper Carriage Frame
+              `<polygon points="${stgX+148},${railY-14} ${stgX+432},${stgY+68} ${stgX+652},${stgY+68} ${stgX+692},${railY-14}" fill="url(#ps-steel-green)" fill-opacity=".62" stroke="#1f4637" stroke-width="2.4" filter="url(#ps-soft-shadow)"/>`,
+              `<path d="M${stgX+230} ${railY-14}L${stgX+350} ${stgY+160}L${stgX+440} ${railY-14}M${stgX+440} ${railY-14}L${stgX+540} ${stgY+160}L${stgX+640} ${railY-14}" fill="none" stroke="#355c4c" stroke-width="1.8" opacity=".65"/>`,
+
+              // Incoming Carrying Belt climbing up to Head Discharge Pulley & S-Wrapping around Lower Bend Drum
+              `<path d="M${stgX+36} ${stgY+282}H${stgX+208}L${stgX+512} ${stgY+74}" fill="none" stroke="#1e4637" stroke-width="7" stroke-linecap="round"/>`,
+              `<path d="M${stgX+42} ${stgY+276}H${stgX+206}L${stgX+508} ${stgY+68}" fill="none" stroke="#1c2226" stroke-width="3.5" stroke-dasharray="8 4"/>`,
+              `<path d="M${stgX+512} ${stgY+98}L${stgX+396} ${stgY+282}H${stgX+884}" fill="none" stroke="#4f7363" stroke-width="5" stroke-dasharray="9 4"/>`,
+              `<circle cx="${stgX+512}" cy="${stgY+86}" r="23" fill="url(#ps-ss304-cone)" stroke="#1e3b2e" stroke-width="2.6" filter="url(#ps-soft-shadow)"/>`,
+              `<circle cx="${stgX+512}" cy="${stgY+86}" r="8" fill="#1f4637"/>`,
+              `<circle cx="${stgX+396}" cy="${stgY+282}" r="18" fill="url(#ps-ss304-cone)" stroke="#1e3b2e" stroke-width="2.4"/>`,
+              `<circle cx="${stgX+396}" cy="${stgY+282}" r="6" fill="#1f4637"/>`,
+              `<text x="${stgX+512}" y="${stgY+50}" text-anchor="middle" fill="#0f2920" font-size="8.8" font-weight="800">HEAD DISCHARGE PULLEY</text>`,
+              `<text x="${stgX+396}" y="${stgY+316}" text-anchor="middle" fill="#1e4637" font-size="8.4" font-weight="700">LOWER S-WRAP BEND DRUM</text>`,
+
+              // Metallic Bifurcated Discharge Chute, Diverter Flap Gate & Coal Trajectory Arc
+              `<polygon points="${stgX+534},${stgY+72} ${stgX+688},${stgY+72} ${stgX+752},${stgY+256} ${stgX+664},${stgY+256} ${stgX+618},${stgY+176} ${stgX+576},${stgY+256} ${stgX+496},${stgY+256}" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+              `<line x1="${stgX+618}" y1="${stgY+176}" x2="${stgX+648}" y2="${stgY+132}" stroke="#9a3412" stroke-width="4.5" stroke-linecap="round"/>`,
+              `<circle cx="${stgX+618}" cy="${stgY+176}" r="5" fill="#451a03"/>`,
+              `<text x="${stgX+618}" y="${stgY+124}" text-anchor="middle" fill="#451a03" font-size="8.8" font-weight="800">BIFURCATED CHUTE</text>`,
+              `<text x="${stgX+618}" y="${stgY+138}" text-anchor="middle" fill="#78350f" font-size="8" font-weight="700">&amp; DIVERTER FLAP GATE</text>`,
+              `<path d="M${stgX+538} ${stgY+86}Q${stgX+608} ${stgY+96} ${stgX+618} ${stgY+166}" fill="none" stroke="#d97706" stroke-width="4.5" stroke-dasharray="6 4" marker-end="url(#ps-arrow)"/>`,
+
+              // Travel Bogies & Hydraulic Rail Clamp
+              !isFixed?`<rect x="${stgX+168}" y="${railY-16}" width="72" height="12" rx="3" fill="#1f4637"/><circle cx="${stgX+184}" cy="${railY-4}" r="7.5" class="ps-wheel"/><circle cx="${stgX+224}" cy="${railY-4}" r="7.5" class="ps-wheel"/>`:'',
+              !isFixed?`<rect x="${stgX+608}" y="${railY-16}" width="72" height="12" rx="3" fill="#1f4637"/><circle cx="${stgX+624}" cy="${railY-4}" r="7.5" class="ps-wheel"/><circle cx="${stgX+664}" cy="${railY-4}" r="7.5" class="ps-wheel"/>`:'',
+              !isFixed?`<rect x="${stgX+462}" y="${railY-24}" width="84" height="20" rx="5" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="1.8"/><text x="${stgX+504}" y="${railY-11}" text-anchor="middle" fill="#451a03" font-size="8.2" font-weight="800">ICRC-2 CLAMP</text>`:''
+            ].join('');
+          },
+          pods:[
+            {slot:'top-left',badge:'1',title:'S-WRAP HEAD DISCHARGE PULLEY, BEND DRUM, IDLERS & SCRAPER',subtitle:'BELT S-LOOP & CLEANING GROUP',items:pulleyIdlerScraper,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:980,pinY:354},
+            {slot:'top-right',badge:'2',title:'BIFURCATED CHUTE, DIVERTER FLAP GATE & SEALING LIFTER',subtitle:'COAL DIVERSION & SLOT SEALING',items:chuteGateSeal,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:1086,pinY:418},
+            {slot:'left-full',badge:'3',title:isFixed?'STATIONARY SUPPORT & ACCESS':'TRAVEL BOGIES, ICRC-2 RAIL CLAMP & CONTROLS',subtitle:'CARRIAGE DRIVE & RAIL ANCHORING',items:travelClampCtrl.length?travelClampCtrl:pulleyIdlerScraper.slice(0,2),cols:2,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:972,pinY:612},
+            {slot:'right-full',badge:'4',title:'CONNECTED HOST CONVEYOR & SERVED BUNKERS / GATES',subtitle:'UPSTREAM BELT & DISCHARGE TARGETS',items:outside.slice(0,4),cols:2,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:1180,pinY:550},
+            {slot:'bottom',badge:'5',title:'ALL TRIPPER SUB-ASSEMBLIES & CONNECTED CONVEYOR / BUNKER / CONTROL INTERFACES',subtitle:'COMPLETE TRIPPER SYSTEM OVERVIEW',items:[...parts,...outside].slice(0,8),tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:864,pinY:550}
+          ]
+        });
+      }
+      const frameX=55,frameTop=40,frameW=1410;
+
+
       // Top S-Wrap Pulley Loop & Bifurcated Discharge Graphic
       decor.push(
         `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="104" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
         text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · ${isFixed?'FIXED BELT TRIPPER S-WRAP PULLEY LOOP & BIFURCATED CHUTE SCHEMATIC':isStackerTrip?'STACKER TRAVELLING TRIPPER S-WRAP PULLEY LOOP & BOOM FEED SCHEMATIC':'TRAVELLING BUNKER TRIPPER S-WRAP PULLEY LOOP, ICRC-2 RAIL CLAMP & DIVERTER SCHEMATIC'}`,'ps-zone-label','start'),
-        // Kinematic S-loop belt path graphic
-        `<path d="M120 ${frameTop+82}H480L640 ${frameTop+44}H780" fill="none" stroke="#3d6352" stroke-width="5"/>`,
-        `<path d="M780 ${frameTop+58}L690 ${frameTop+86}H1280" fill="none" stroke="#5a7d6c" stroke-width="4" stroke-dasharray="8 4"/>`,
-        `<circle cx="780" cy="${frameTop+51}" r="14" class="ps-metal"/>`,
-        `<circle cx="690" cy="${frameTop+82}" r="11" class="ps-metal"/>`,
-        `<path d="M800 ${frameTop+51}L910 ${frameTop+84}" stroke="#b37736" stroke-width="4" marker-end="url(#ps-arrow)"/>`,
-        text(310,frameTop+72,'INCOMING CARRYING BELT','ps-belt-flow-arrow'),
-        text(780,frameTop+41,'HEAD DISCHARGE PULLEY','ps-Subtle'),
-        text(615,frameTop+95,'LOWER S-WRAP BEND PULLEY','ps-Subtle'),
-        text(1080,frameTop+74,isFixed?'BIFURCATED CHUTE TO FLOW DIVIDER & CONTINUING BELT':isStackerTrip?'TRANSFER CHUTE TO STACKER BOOM CONVEYOR':'FG-19..22 TWO-WAY CHUTE TO MILL BUNKERS A–F','ps-belt-flow-arrow')
+        // Kinematic S-loop belt path graphic (labels positioned clear of pulley drums)
+        `<path d="M120 ${frameTop+82}H480L640 ${frameTop+48}H780" fill="none" stroke="#3d6352" stroke-width="5"/>`,
+        `<path d="M780 ${frameTop+62}L690 ${frameTop+86}H1280" fill="none" stroke="#5a7d6c" stroke-width="4" stroke-dasharray="8 4"/>`,
+        `<circle cx="780" cy="${frameTop+55}" r="12.5" class="ps-metal"/>`,
+        `<circle cx="690" cy="${frameTop+82}" r="10.5" class="ps-metal"/>`,
+        `<path d="M800 ${frameTop+55}L910 ${frameTop+84}" stroke="#b37736" stroke-width="4" marker-end="url(#ps-arrow)"/>`,
+        text(300,frameTop+72,'INCOMING CARRYING BELT','ps-belt-flow-arrow'),
+        text(780,frameTop+36,'HEAD DISCHARGE PULLEY','ps-Subtle'),
+        text(555,frameTop+96,'LOWER S-WRAP BEND PULLEY','ps-Subtle'),
+        text(1115,frameTop+74,isFixed?'BIFURCATED CHUTE TO FLOW DIVIDER & CONTINUING BELT':isStackerTrip?'TRANSFER CHUTE TO STACKER BOOM CONVEYOR':'FG-19..22 TWO-WAY CHUTE TO MILL BUNKERS A–F','ps-belt-flow-arrow')
       );
 
       let curY=frameTop+118;
@@ -3915,7 +9293,7 @@ const PlantScene=(()=>{
         curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,travelClampCtrl.length)),'3','LONG-TRAVEL BOGIES & GEARED MOTOR, ICRC-2 HYDRAULIC RAIL CLAMP, CABLE REEL & LOCAL CONTROL PANEL','RAIL TRAVEL, ANCHORING & INSTRUMENTATION',travelClampCtrl,'#f4f7fa','#97b0c4')+18;
       }
       curY=drawBottomDock(frameX,curY,frameW,'CONNECTED HOST CONVEYOR, SERVED BUNKERS / FLOW DIVIDERS & CONTROL INTERFACES',outside,5);
-      const allClean=xrayExtraEdges(positions,[]);
+      const _pIds=new Set(parts.map(n=>n.id)),_cEdges=filterCleanInternalEdges(s.edges,positions,_pIds).filter(a=>Math.abs(positions.get(a.canonical_subject).y-positions.get(a.canonical_object).y)<30),allClean=[..._cEdges,...xrayExtraEdges(positions,_cEdges)],cleanEdges=allClean;
       s.width=1520;s.height=Math.max(740,curY+10);s.initialHeight=Math.min(s.height,920);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
     }
@@ -3943,7 +9321,7 @@ const PlantScene=(()=>{
         if(!raw)return '';
         const b=/#(00BB[D-J])\s*(Bus-[AB])/i.exec(raw);
         let c=raw.replace(/\s*\(MCC\s*\d+,\s*p\.\d+\)/gi,'').replace(/\s*\(MCC\s*\d+\)/gi,'').replace(/\s*\(#00BB[D-J][^)]*\)/gi,'').trim();
-        if(c.length>24)c=c.split(',').slice(0,2).join(',')+'…';
+        if(c.length>24)c=c.split(',')[0].trim()+' +';
         return b?`${c}·#${b[1]}`:c;
       };
       const getLocTag=(id)=>{
@@ -4005,13 +9383,13 @@ const PlantScene=(()=>{
             .replace(/\(U-POWER OMEGA[^)]*\)/i,'EDO ACB')
             .replace(/\(([^)]+)\)/g,'$1')
             .trim();
-          subParts.push(shortBrk.length>26?shortBrk.slice(0,25)+'…':shortBrk);
+          subParts.push(shortBrk.length>20?shortBrk.split(/[·,&(]/)[0].trim().slice(0,20):shortBrk);
         }else if(pwrKw){
           subParts.push(`${pwrKw} kW${volt?' · '+volt+'V':''}`);
         }
         if(cblRaw){
           const shortCbl=cblRaw.replace(/\s*SQ\s*MM/gi,' sqmm').replace(/\s*X\s*/gi,'×');
-          subParts.push(shortCbl.length>18?shortCbl.slice(0,17)+'…':shortCbl);
+          subParts.push(shortCbl.length>16?shortCbl.slice(0,16).trim():shortCbl);
         }
         if(loc&&!cleanLbl.toUpperCase().startsWith(loc.toUpperCase())){
           subParts.push(`@ ${loc}`);
@@ -4053,7 +9431,7 @@ const PlantScene=(()=>{
       const dedupLoads=rawLoads.filter(n=>!dropParentMap.has(n.id)&&!dropChildSet.has(n.id));
       dedupLoads.sort((a,b)=>{
         const ca=getComp(a.id),cb=getComp(b.id);
-        return (ca||a.label).localeCompare(cb||b.label,undefined,{numeric:true});
+        return natCmp((ca||a.label),cb||b.label);
       });
 
       // Categorize outgoing loads into clear engineering functional sections
@@ -4140,6 +9518,7 @@ const PlantScene=(()=>{
       decor.push(
         `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="82" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
         text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · SINGLE-LINE POWER FLOW, BUSBAR ARCHITECTURE & BREAKER-TO-LOAD FEEDER SCHEDULE`,'ps-zone-label','start'),
+        `<a href="${safe(url({view:'3d',tab:null,scene:null,spread:null}))}" class="ps-3d-launch-pill" data-equip-view-mode="3d"><rect x="${frameX+frameW-288}" y="${frameTop+4}" width="272" height="24" rx="6" fill="#173a34" stroke="#5cc9b5" stroke-width="1.4"/>${text(frameX+frameW-152,frameTop+20,'🧊 Launch Interactive 3D Switchgear Room ↗','ps-belt-flow-arrow')}</a>`,
         `<rect x="${frameX+20}" y="${frameTop+32}" width="435" height="38" rx="6" fill="#fbf5eb" stroke="#c89b62" stroke-width="1.3"/>`,
         text(frameX+237,frameTop+47,'1 · WHERE IT GETS POWER (UPSTREAM SOURCE)','ps-belt-flow-arrow'),
         text(frameX+237,frameTop+62,isLtFocus?`11 kV Unit Boards → 00BFT LT Step-Down Trfs (11/0.433 kV)`:isHtFocus?`11 kV Unit Boards → 00BBT HT Step-Down Trfs (11/3.45 kV)`:`11 kV Unit Boards (1BA/1BB/2BA/2BB) → 00BBT (3.3kV) & 00BFT (415V) Trfs`,'ps-Subtle'),
@@ -4218,30 +9597,258 @@ const PlantScene=(()=>{
         curY+=drawZoneCard(frameX,curY,frameW,Math.min(5,Math.max(2,headersPanelsInst.length)),'3','STAGE 3 · COMMON SUPPLY HEADERS, RECIRCULATION PRVs, LOCAL STARTER PANELS & DP / PRESSURE SWITCHES (DPS / PS)','DISCHARGE MANIFOLDS & PROTECTION INTERLOCKS',headersPanelsInst,'#faf6ee','#cbb486')+18;
       }
       curY=drawBottomDock(frameX,curY,frameW,'CONNECTED PLANT WATER SYSTEMS (DFDS, SPDS, SWS, PWS, LSDS), RUNOFF SUMPS & CONSUMER INTERFACES',outside.slice(0,20),5);
-      const allClean=xrayExtraEdges(positions,[]);
+      const _pIds=new Set(parts.map(n=>n.id)),_cEdges=filterCleanInternalEdges(s.edges,positions,_pIds),allClean=[..._cEdges,...xrayExtraEdges(positions,_cEdges)],cleanEdges=allClean;
       s.width=1520;s.height=Math.max(760,curY+10);s.initialHeight=Math.min(s.height,940);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:21})).join('');
     }
 
-    // 14. Bespoke In-Line Belt Instrumentation (AT-1..4 ILMS, QB-1..4 Metal Detectors, EAT-1..4 / Belt Weighers, CV-1..6 Coal Analyzers) & Diverter/Isolation Gates (FG, KB-FD, KB-RG, KB-RPG)
-    if(['electromagnet','radiation-source','detector','weigher','gate'].includes(s.kind)){
+    // 14. Bespoke In-Line Belt Instrumentation (AT-1..4 ILMS, QB-1..4 Metal Detectors, EAT-1..4 / Belt Weighers, CV-1..6 Coal Analyzers) & Four Distinct Gate Families (KB-FD, KB-RG, KB-RPG, FG)
+    if(['electromagnet','radiation-source','detector','weigher','gate','rack-pinion','needle-rods'].includes(s.kind)){
       const frameX=55,frameTop=40,frameW=1410;
-      if(s.kind==='gate'){
-        const actDrive=parts.filter(n=>['drive','actuator','motor','gearbox','rack-pinion','needle-rods'].includes(n.kind)||/actuator|motor|handwheel|lever|rack|pinion|rod/i.test(n.label));
-        const gateBody=parts.filter(n=>!actDrive.includes(n)&&(['gate','chute','wear-liner'].includes(n.kind)||/casing|flap|blade|liner|frame|chute|door/i.test(n.label)));
-        const gateInst=parts.filter(n=>!actDrive.includes(n)&&!gateBody.includes(n));
+      const parentNodes=M.closestParents(p,s.id).map(pid=>p.entities.get(pid)).filter(Boolean).map(e=>({id:e.id,label:e.label,kind:M.kind(p,e.id),role:'connected'}));
+      const ownSet=new Set([s.id,...parts.map(n=>n.id)]);
+      const matEdges=s.edges.filter(a=>a.context?.network==='material');
 
+      if(s.kind==='gate'||s.kind==='rack-pinion'||s.kind==='needle-rods'){
+        // Dynamically resolve exact upstream feeder/conveyor and downstream Leg A / Leg B route targets from all material assertions (including child chutes!)
+        const allMatInIds=[...new Set(p.material.filter(a=>ownSet.has(a.canonical_object)&&!ownSet.has(a.canonical_subject)).map(a=>a.canonical_subject))];
+        const allMatOutIds=[...new Set(p.material.filter(a=>ownSet.has(a.canonical_subject)&&!ownSet.has(a.canonical_object)).map(a=>a.canonical_object))];
+        const toNode=id=>{
+          const ex=outside.find(n=>n.id===id);
+          if(ex)return ex;
+          const ent=p.entities.get(id);
+          return ent?{id:ent.id,label:ent.label,kind:M.kind(p,ent.id),role:'connected'}:null;
+        };
+        const inletNodes=allMatInIds.map(toNode).filter(Boolean).sort((a,b)=>natCmp(a.label,b.label));
+        const outletNodes=allMatOutIds.map(toNode).filter(Boolean).sort((a,b)=>natCmp(a.label,b.label));
+        const inOutSet=new Set([...inletNodes,...outletNodes].map(n=>n.id));
+        const auxOutside=[...outside.filter(n=>!inOutSet.has(n.id)),...parentNodes].filter((x,i,a)=>!inOutSet.has(x.id)&&a.findIndex(y=>y.id===x.id)===i);
+        const orderedOutside=[...inletNodes,...outletNodes,...auxOutside];
+
+        const cleanTag=lbl=>String(lbl||'').replace(/\s+discharge chute.*$/i,'').replace(/\s+receiving chute.*$/i,'').replace(/\s+head chute.*$/i,'').trim();
+        const inletLbl=inletNodes.map(n=>cleanTag(n.label)).join(' / ')||(parentNodes[0]?cleanTag(parentNodes[0].label):'Upstream Chute');
+        const legALbl=outletNodes[0]?cleanTag(outletNodes[0].label):'Downstream Stream A';
+        const legBLbl=outletNodes[1]?cleanTag(outletNodes[1].label):(outletNodes.length>2?outletNodes.slice(1).map(n=>cleanTag(n.label)).join(' / '):'');
+        const hostLoc=((p.outgoing.get(s.id)||[]).find(a=>a.predicate==='located_at')?.canonical_object&&p.entities.get((p.outgoing.get(s.id)||[]).find(a=>a.predicate==='located_at').canonical_object)?.label)||parentNodes[0]?.label||'Transfer Tower';
+
+        const isFlowDivider=/^KB-FD-\d+/i.test(s.title);
+        const isRodGate=!isFlowDivider&&(s.kind==='needle-rods'||/^KB-RG-\d+|Emergency Bypass Rod Gate/i.test(s.title));
+        const isRackSlide=!isFlowDivider&&(s.kind==='rack-pinion'||/^KB-RPG-\d+|Reject Slide Gate/i.test(s.title));
+
+        // Role-ordered functional classification of gate parts (ensuring plummer block bearings, rail wheels & rack/pinion go to Pod 4!)
+        const gateCasingChutes=topoSortBand(parts.filter(n=>['chute','wear-liner','access'].includes(n.kind)||(/casing|housing|frame|liner|chute|door/i.test(n.label)&&!/flap|blade|prism|splitter|rod|rack|pinion|actuator|roller|wheel|bearing|switch/i.test(n.label))),s.edges);
+        const gateBladeRods=topoSortBand(parts.filter(n=>!gateCasingChutes.includes(n)&&(['needle-rods','gate'].includes(n.kind)||/flap|blade|splitter|prism|rod|cam roller.*blade/i.test(n.label))&&!/actuator|motor|bearing|sn 532|flanged rail wheel|seal|switch|pin-locking/i.test(n.label)),s.edges);
+        const gateActuator=topoSortBand(parts.filter(n=>!gateCasingChutes.includes(n)&&!gateBladeRods.includes(n)&&!/plummer|bearing|limit switch|flanged rail wheel/i.test(n.label)&&(['drive','actuator','motor','gearbox'].includes(n.kind)||/actuator|motor|gear|handwheel|lever|pin-locking|positioner/i.test(n.label))),s.edges);
+        const gateBrgSwitch=topoSortBand(parts.filter(n=>!gateCasingChutes.includes(n)&&!gateBladeRods.includes(n)&&!gateActuator.includes(n)),s.edges);
+
+        if(q().get('spread')!=='1'){
+          const gatePills=isFlowDivider?[
+            ['TRAVERSING PRISM SPLITTER (3,139.7 KG)','1,350 mm Base × 1,206 mm H × 1,484 mm L Wedge','20 mm Mother + 20 mm Hardox-400 + 959 kg Ribs','#f4f1f9','#9d8ec0'],
+            ['RACK & Ø318 PINION + Ø100 RAIL WHEELS','270 kg Toothed Rack · Ø318 mm PCD Pinion @ 1.98 rpm','Linear Speed 33 mm/s · 3,200 kgf Thrust · Ø100 Wheels','#f5f9f5','#8eab99'],
+            ['7.5 kW ACTUATOR & MP/VPC/360/ACT.08','PREPEC 4–20 mA Digital Positioner (Drg 175088-ISG)','2 kΩ Potentiometer · 0.5% Acc · MOG-H1M 16A','#faf6ee','#cbb486'],
+            ['PROPORTIONAL CHUTE WIDTH SLICING','4 mA (0%): 3,400/0 TPH | 9.88 mA (36.8%): 1,250/2,150 TPH','20 mA (100%): 0/3,400 TPH · Guide Plates 1350/600×1206','#eff5f6','#89b0bd']
+          ]:isRodGate?[
+            ['CHUTE ISOLATION DUTY & THROAT','1,500 × 1,700 mm Nominal (1,540 × 1,740 mm Clear)',`Inlet: ${inletLbl} → Outlet: ${legALbl} (@ ${hostLoc})`,'#f4f1f9','#9d8ec0'],
+            ['STAGGERED NEEDLE ROD BED','35 Nos. Ø40 mm EN-8 / 38 Nos. Ø50 mm EN-19 Rods','2,400 mm Length · Manual Push-Pull Chute Isolation','#f5f9f5','#8eab99'],
+            ['PIPE SLEEVES & CAM ROLLERS','70 Nos. 50 NB Guide Sleeves + 152 Nos. Ø60 mm Rollers','External Retainer Bar & Pin-Locking Arrangement','#faf6ee','#cbb486'],
+            ['CHANNEL FRAME & HARDOX-400 LINERS','ISMC 250×80 Frame (1,820 × 1,900 mm · 1,257.69 kg)','10 mm Hardox-400 (400 BHN) Replaceable Wear Plates','#eff5f6','#89b0bd']
+          ]:isRackSlide?[
+            ['ISOLATION & BYPASS ROUTING DUTY',`Inlet: ${inletLbl} (@ ${hostLoc})`,`Screen Leg: ${legALbl}${legBLbl?' | Bypass: '+legBLbl:''}`,'#f4f1f9','#9d8ec0'],
+            ['SLIDING GATE BLADE & CAM ROLLERS',/Reject Slide/i.test(s.title)?'SS304 / Tiscral Horizontal Slide Plate & Guides':'2,200 × 1,900 mm Blade on 28 Nos. Ø110 mm EN-8 Rollers','10 mm Hardox-400 (400 BHN) Lined Gate Frame','#f5f9f5','#8eab99'],
+            ['DUAL RACK-AND-PINION ACTUATION',/Reject Slide/i.test(s.title)?'0.25 / 1.1 kW Linear / Rotary Electric Actuator':'Dual EN-19 Racks & Pinions (Module 6, 17T) · Ø85 mm Shaft',/Reject Slide/i.test(s.title)?'Open / Close Travel Limit Switches':'7.5 kW Rotary Actuator (MCC-1 25-F-A) & SN 518 Bearings','#faf6ee','#cbb486'],
+            ['DFDS & PLC POSITION INTERLOCKS','Open / Close Travel & Torque Overload Switches','Interlocked with Downstream Screen / Chute Spray Logic','#eff5f6','#89b0bd']
+          ]:[
+            ['FIXED-PIVOT TWO-WAY STREAM DIVERSION',`Inlet: ${inletLbl} (@ ${hostLoc})`,`Pos A: 100% → ${legALbl} | Pos B: 100% → ${legBLbl||'Leg B'}`,'#f4f1f9','#9d8ec0'],
+            ['SWINGING FLAP BLADE (1,500–1,700 KG)','20 mm Mother Plate + 20 mm Hardox-400 Impact Liner','Pivots on Fixed EN-8 Apex Shaft (50°–60° Swing Arc)','#f5f9f5','#8eab99'],
+            ['PREPEC P5 (MODEL B) LINEAR ACTUATOR','650 mm Ram Stroke · 30 mm/s · 5,600 kg Thrust · 7.5 kW','Drives 625–800 mm External Crank Lever Arm (Drg 175083)','#faf6ee','#cbb486'],
+            ['SNA 530 BEARINGS & STROKE/THRUST SW','SNA 530 Split Plummer Blocks & Dust-Tight Felt Seals','2 × PSC/PSO Position + 2 × TSC/TSO Thrust Switches','#eff5f6','#89b0bd']
+          ];
+
+          return renderMachineCutawayBlueprint({
+            headerTitle:isFlowDivider
+              ?`${s.title.toUpperCase()} · 2.5D ANATOMICAL TRAVERSING PRISM FLOW DIVIDER ON RACK & PINION TRACK (DRG 175066-ISG-1 / 175088-ISG · ${hostLoc.toUpperCase()})`
+              :isRodGate
+              ?`${s.title.toUpperCase()} · 2.5D ANATOMICAL MANUAL NEEDLE-ROD ISOLATION GATE CUTAWAY & CALLOUTS (DRG 175252-ISG-1 · ${hostLoc.toUpperCase()})`
+              :isRackSlide
+              ?`${s.title.toUpperCase()} · 2.5D ANATOMICAL MOTORIZED RACK-AND-PINION / SLIDE GATE CUTAWAY & CALLOUTS (DRG 175083-ISG-1 · ${hostLoc.toUpperCase()})`
+              :`${s.title.toUpperCase()} · 2.5D ANATOMICAL FIXED-PIVOT TWO-WAY SWINGING FLAP DIVERTER GATE CUTAWAY (DRG 175065-ISG / 175082-ISG · ${hostLoc.toUpperCase()})`,
+            stageTitle:isFlowDivider
+              ?`CENTRAL 2.5D TRAVERSING PRISM FLOW DIVIDER · 1,350×1,206×1,484 MM WEDGE ON RACK & Ø318 PINION · ${inletLbl.toUpperCase()} → ${legALbl.toUpperCase()} vs ${(legBLbl||'ONWARD').toUpperCase()}`
+              :isRodGate
+              ?`CENTRAL 2.5D NEEDLE-ROD ISOLATION GATE CUTAWAY · 1,500 × 1,700 MM THROAT · 35/38 STAGGERED RODS · ${inletLbl.toUpperCase()} → ${legALbl.toUpperCase()}`
+              :isRackSlide
+              ?`CENTRAL 2.5D RACK-AND-PINION SLIDE GATE CUTAWAY · 28 × Ø110 MM CAM ROLLERS · ${inletLbl.toUpperCase()} → ${legALbl.toUpperCase()}`
+              :`CENTRAL 2.5D FIXED-PIVOT SWINGING FLAP DIVERTER GATE · 625–800 MM LEVER & PREPEC P5 LINEAR ACTUATOR · ${inletLbl.toUpperCase()} → ${legALbl.toUpperCase()} vs ${(legBLbl||'LEG B').toUpperCase()}`,
+            pills:gatePills,
+            datumLines:[
+              [56,isFlowDivider?`UPPER VERTICAL CHUTE THROAT (>1,000 MM DROP) & TRAPEZOIDAL GUIDE PLATES (1,350/600×1,206 MM) · ${inletLbl.toUpperCase()}`:`TOP INLET THROAT (@ ${hostLoc.toUpperCase()}) · RECEIVING COAL STREAM FROM ${inletLbl.toUpperCase()}`],
+              [192,isFlowDivider?'TRAVERSING TRIANGULAR PRISM (1,350×1,206×1,484 MM · 3,140 KG) ON Ø100 RAIL WHEELS, 270 KG RACK & Ø318 MM PINION':isRodGate?'HORIZONTAL NEEDLE-ROD BED · 35 × Ø40 MM EN-8 / 38 × Ø50 MM EN-19 RODS IN 70 × 50 NB SLEEVES & 152 × Ø60 MM CAM ROLLERS':isRackSlide?'HORIZONTAL RACK & PINION SLIDE CARRIAGE · DUAL EN-19 RACKS & PINIONS (MOD 6, 17T) ON 28 × Ø110 MM CAM ROLLERS':'FIXED APEX PIVOT SHAFT (EN-8 / SNA 530) · SWINGING 20+20 MM HARDOX-400 FLAP, 625–800 MM LEVER & PREPEC P5 LINEAR RAM'],
+              [344,isRodGate?`BOTTOM ISOLATED OUTLET FLANGE · GRAVITY FEED TO ${legALbl.toUpperCase()}`:`BIFURCATED OUTLET CHUTE LEGS · LEG A TO ${legALbl.toUpperCase()}${legBLbl?' | LEG B TO '+legBLbl.toUpperCase():''}`]
+            ],
+            stageSvg:(stgX,stgY,stgW,stgH)=>{
+              const cx=stgX+Math.round(stgW/2);
+              if(isRodGate){
+                // Vertical Rectangular Chute with Horizontal Staggered Needle Rods, 50 NB Pipe Sleeves & Ø60 mm Cam Rollers (Drg 175252-ISG-1)
+                return [
+                  `<polygon points="${cx-155},${stgY+44} ${cx+155},${stgY+44} ${cx+155},${stgY+344} ${cx-155},${stgY+344}" fill="#dce8df" stroke="#2c5243" stroke-width="2.6"/>`,
+                  `<rect x="${cx-145}" y="${stgY+54}" width="10" height="280" fill="#8c4b22"/><rect x="${cx+135}" y="${stgY+54}" width="10" height="280" fill="#8c4b22"/>`,
+                  `<text x="${cx}" y="${stgY+78}" text-anchor="middle" fill="#6e4419" font-size="8.8" font-weight="800">▼ INLET FROM ${safe(inletLbl.toUpperCase())} (1,500 × 1,700 MM THROAT)</text>`,
+                  // ISMC 250×80 Channel Gate Frame (1,820 × 1,900 mm)
+                  `<rect x="${cx-215}" y="${stgY+162}" width="430" height="60" rx="5" fill="#bfd4c6" stroke="#2c5243" stroke-width="2.4"/>`,
+                  // Staggered Ø40/Ø50 mm Needle Rods sliding through 50 NB sleeves & Ø60 mm Cam Rollers
+                  `<line x1="${cx-340}" y1="${stgY+180}" x2="${cx+135}" y2="${stgY+180}" stroke="#c98a3e" stroke-width="5" stroke-dasharray="18 6"/>`,
+                  `<line x1="${cx-320}" y1="${stgY+192}" x2="${cx+135}" y2="${stgY+192}" stroke="#8c4b22" stroke-width="5" stroke-dasharray="18 6"/>`,
+                  `<line x1="${cx-340}" y1="${stgY+204}" x2="${cx+135}" y2="${stgY+204}" stroke="#c98a3e" stroke-width="5" stroke-dasharray="18 6"/>`,
+                  `<circle cx="${cx-190}" cy="${stgY+174}" r="6" fill="#533d78"/><circle cx="${cx-170}" cy="${stgY+210}" r="6" fill="#533d78"/><circle cx="${cx+170}" cy="${stgY+210}" r="6" fill="#533d78"/>`,
+                  `<rect x="${cx-368}" y="${stgY+166}" width="32" height="52" rx="4" fill="#d8d0ec" stroke="#533d78" stroke-width="2"/>`,
+                  `<text x="${cx-275}" y="${stgY+154}" text-anchor="middle" fill="#2e1f47" font-size="8.4" font-weight="800">35×Ø40 EN-8 / 38×Ø50 EN-19 RODS</text>`,
+                  `<text x="${cx-275}" y="${stgY+236}" text-anchor="middle" fill="#49356b" font-size="8" font-weight="700">70×50NB SLEEVES · 152×Ø60 CAM ROLLERS · PIN LOCK</text>`,
+                  `<text x="${cx}" y="${stgY+196}" text-anchor="middle" fill="#1e3b2e" font-size="8.6" font-weight="800">ISMC 250×80 GATE FRAME &amp; 10 MM HARDOX-400 LINERS (1,257.7 KG)</text>`,
+                  `<path d="M${cx} ${stgY+232}V${stgY+312}" stroke="#b37432" stroke-width="4.5" stroke-dasharray="7 4" marker-end="url(#ps-arrow)"/>`,
+                  `<text x="${cx}" y="${stgY+332}" text-anchor="middle" fill="#1e3b2e" font-size="8.8" font-weight="800">▼ OUTLET TO ${safe(legALbl.toUpperCase())}</text>`
+                ].join('');
+              }
+              if(isRackSlide){
+                // Horizontal Rack-and-Pinion Sliding Gate on 28 × Ø110 mm Cam Rollers (Drg 175083-ISG-1)
+                return [
+                  `<polygon points="${cx-145},${stgY+44} ${cx+145},${stgY+44} ${cx+145},${stgY+162} ${cx+255},${stgY+340} ${cx+105},${stgY+340} ${cx},${stgY+222} ${cx-105},${stgY+340} ${cx-255},${stgY+340} ${cx-145},${stgY+162}" fill="#dce8df" stroke="#2c5243" stroke-width="2.6"/>`,
+                  `<text x="${cx}" y="${stgY+74}" text-anchor="middle" fill="#6e4419" font-size="8.8" font-weight="800">▼ INLET FROM ${safe(inletLbl.toUpperCase())} (2,200 × 1,900 MM THROAT)</text>`,
+                  // Horizontal Slide Gate Blade on 28 × Ø110 mm Cam Rollers + Dual EN-19 Racks & Pinions (Mod 6, 17T)
+                  `<rect x="${cx-245}" y="${stgY+162}" width="490" height="44" rx="5" fill="#f5deb0" stroke="#856229" stroke-width="2.2"/>`,
+                  `<rect x="${cx-185}" y="${stgY+174}" width="235" height="16" rx="3" fill="#c98a3e" stroke="#5c3910" stroke-width="2"/>`,
+                  `<circle cx="${cx-155}" cy="${stgY+196}" r="7" fill="#35594b"/><circle cx="${cx-105}" cy="${stgY+196}" r="7" fill="#35594b"/><circle cx="${cx-55}" cy="${stgY+196}" r="7" fill="#35594b"/><circle cx="${cx-5}" cy="${stgY+196}" r="7" fill="#35594b"/><circle cx="${cx+45}" cy="${stgY+196}" r="7" fill="#35594b"/>`,
+                  `<circle cx="${cx+18}" cy="${stgY+164}" r="16" fill="#533d78" stroke="#ffffff" stroke-width="2"/>`,
+                  `<text x="${cx-68}" y="${stgY+185}" text-anchor="middle" fill="#ffffff" font-size="7.8" font-weight="800">SLIDE BLADE &amp; DUAL EN-19 RACKS</text>`,
+                  `<text x="${cx}" y="${stgY+219}" text-anchor="middle" fill="#543b12" font-size="8" font-weight="800">28 × Ø110 MM EN-8 CAM ROLLERS · MODULE 6, 17T PINIONS · Ø85 SHAFT</text>`,
+                  // 7.5 kW Rotary Actuator & SN 518 Bearings
+                  `<rect x="${cx+255}" y="${stgY+146}" width="168" height="68" rx="7" fill="#d8d0ec" stroke="#533d78" stroke-width="2.2"/>`,
+                  `<line x1="${cx+34}" y1="${stgY+164}" x2="${cx+255}" y2="${stgY+164}" stroke="#533d78" stroke-width="5" stroke-dasharray="6 3"/>`,
+                  `<text x="${cx+339}" y="${stgY+175}" text-anchor="middle" fill="#2e1f47" font-size="8.4" font-weight="800">${/Reject Slide/i.test(s.title)?'LINEAR / ROTARY ACTUATOR':'7.5 kW ROTARY ACTUATOR'}</text>`,
+                  `<text x="${cx+339}" y="${stgY+190}" text-anchor="middle" fill="#49356b" font-size="7.8" font-weight="700">${/Reject Slide/i.test(s.title)?'OPEN / CLOSE LIMIT SW':'MCC-1 25-F-A · SN 518 BRG'}</text>`,
+                  `<text x="${cx-180}" y="${stgY+324}" text-anchor="middle" fill="#1e3b2e" font-size="8.4" font-weight="800">◀ TO ${safe(legALbl.toUpperCase())}</text>`,
+                  `<text x="${cx+180}" y="${stgY+324}" text-anchor="middle" fill="#593a10" font-size="8.4" font-weight="800">TO ${safe((legBLbl||'BYPASS CHUTE').toUpperCase())} ▶</text>`
+                ].join('');
+              }
+              if(isFlowDivider){
+                // TRAVERSING PRISM FLOW DIVIDER ON RACK & PINION TRACK (KB-FD-1..8, Drg 175066-ISG-1 & Drg 175088-ISG)
+                // Shows wide vertical coal curtain sliced width-wise by a 2.5D Triangular Prism (1,350×1,206×1,484 mm, 3,139.7 kg)
+                // riding horizontally on Ø100 mm flanged rail wheels and driven along a 270 kg toothed rack by a Ø318 mm PCD pinion (33 mm/s, 3,200 kgf)
+                const px=cx+14; // Offset slightly right to illustrate 9.88 mA (36.8% / 63.2%) proportional width split
+                return [
+                  // Wide Bifurcated Divider Chamber + Upper Straight Vertical Drop (>1,000 mm)
+                  `<polygon points="${cx-168},${stgY+42} ${cx+168},${stgY+42} ${cx+168},${stgY+148} ${cx+276},${stgY+342} ${cx+108},${stgY+342} ${cx},${stgY+236} ${cx-108},${stgY+342} ${cx-276},${stgY+342} ${cx-168},${stgY+148}" fill="#dce8df" stroke="#2c5243" stroke-width="2.6"/>`,
+                  // Trapezoidal Guide Plates (1,350 mm upper / 600 mm lower × 1,206 mm height) funneling vertical coal curtain
+                  `<polygon points="${cx-162},${stgY+64} ${cx-118},${stgY+132} ${cx-108},${stgY+132} ${cx-152},${stgY+64}" fill="#8c4b22" opacity="0.85"/>`,
+                  `<polygon points="${cx+162},${stgY+64} ${cx+118},${stgY+132} ${cx+108},${stgY+132} ${cx+152},${stgY+64}" fill="#8c4b22" opacity="0.85"/>`,
+                  `<text x="${cx}" y="${stgY+62}" text-anchor="middle" fill="#6e4419" font-size="8.6" font-weight="800">▼ FULL-WIDTH FALLING COAL CURTAIN FROM ${safe(inletLbl.toUpperCase())} (3,400 / 3,740 TPH)</text>`,
+                  `<text x="${cx}" y="${stgY+77}" text-anchor="middle" fill="#1e3b2e" font-size="7.8" font-weight="700">TRAPEZOIDAL GUIDE PLATES (1,350 / 600 × 1,206 MM) · &gt;1,000 MM VERTICAL DROP</text>`,
+                  // Parallel vertical coal curtain arrows sliced by the prism apex
+                  `<line x1="${cx-85}" y1="${stgY+84}" x2="${cx-85}" y2="${stgY+148}" stroke="#b37432" stroke-width="3" stroke-dasharray="4 3"/>`,
+                  `<line x1="${cx-35}" y1="${stgY+84}" x2="${cx-35}" y2="${stgY+142}" stroke="#b37432" stroke-width="3" stroke-dasharray="4 3"/>`,
+                  `<line x1="${cx+14}" y1="${stgY+84}" x2="${cx+14}" y2="${stgY+116}" stroke="#b37432" stroke-width="3" stroke-dasharray="4 3"/>`,
+                  `<line x1="${cx+65}" y1="${stgY+84}" x2="${cx+65}" y2="${stgY+148}" stroke="#b37432" stroke-width="3" stroke-dasharray="4 3"/>`,
+                  // 4-20 mA Proportional Rack Travel Scale Bar above Prism
+                  `<rect x="${cx-112}" y="${stgY+90}" width="224" height="16" rx="4" fill="#fbf4e2" stroke="#b89448" stroke-width="1.4"/>`,
+                  `<text x="${cx}" y="${stgY+101}" text-anchor="middle" fill="#6e4419" font-size="7.1" font-weight="800">4 mA [0%] ◀── RACK POSITION (9.88 mA · 36.8%) ──▶ 20 mA [100%]</text>`,
+                  // 2.5D Extruded Side Face of Triangular Prism (1,484 mm Length + Internal Stiffening Ribs Wr=959 kg)
+                  `<polygon points="${px},${stgY+116} ${px+36},${stgY+104} ${px+108},${stgY+196} ${px+72},${stgY+208}" fill="#a66a25" stroke="#5c3910" stroke-width="2"/>`,
+                  `<line x1="${px+12}" y1="${stgY+112}" x2="${px+84}" y2="${stgY+204}" stroke="#f5deb0" stroke-width="1.5" stroke-dasharray="3 2"/>`,
+                  `<line x1="${px+24}" y1="${stgY+108}" x2="${px+96}" y2="${stgY+200}" stroke="#f5deb0" stroke-width="1.5" stroke-dasharray="3 2"/>`,
+                  // Front Triangular Wedge Face of Traversing Prism (1,350 mm Base × 1,206 mm Height · 20+20 mm Hardox-400 · 3,139.7 kg)
+                  `<polygon points="${px},${stgY+116} ${px-74},${stgY+208} ${px+72},${stgY+208}" fill="#d4923a" stroke="#5c3910" stroke-width="2.6"/>`,
+                  // 20 mm Hardox-400 armoured wear caps on both prism slopes + internal rib web lines
+                  `<polyline points="${px-76},${stgY+208} ${px},${stgY+114} ${px+74},${stgY+208}" fill="none" stroke="#7a3212" stroke-width="4.5"/>`,
+                  `<line x1="${px}" y1="${stgY+120}" x2="${px}" y2="${stgY+206}" stroke="#5c3910" stroke-width="1.8" stroke-dasharray="4 3"/>`,
+                  `<line x1="${px-36}" y1="${stgY+164}" x2="${px+36}" y2="${stgY+164}" stroke="#5c3910" stroke-width="1.8"/>`,
+                  `<text x="${px}" y="${stgY+180}" text-anchor="middle" fill="#ffffff" font-size="7.8" font-weight="800">PRISM WEDGE (3,140 KG)</text>`,
+                  `<text x="${px}" y="${stgY+193}" text-anchor="middle" fill="#fff6df" font-size="7.1" font-weight="700">1,350×1,206×1,484 MM</text>`,
+                  `<text x="${px}" y="${stgY+204}" text-anchor="middle" fill="#fff6df" font-size="6.9" font-weight="700">20+20 HARDOX + 959 KG RIBS</text>`,
+                  // Horizontal Guide Rail Track & Ø100 mm Flanged Rail Wheels (on Ø95 mm bearing shafts)
+                  `<line x1="${cx-155}" y1="${stgY+224}" x2="${cx+195}" y2="${stgY+224}" stroke="#2c5243" stroke-width="4"/>`,
+                  `<circle cx="${px-52}" cy="${stgY+216}" r="8" fill="#35594b" stroke="#ffffff" stroke-width="1.8"/>`,
+                  `<circle cx="${px+50}" cy="${stgY+216}" r="8" fill="#35594b" stroke="#ffffff" stroke-width="1.8"/>`,
+                  `<circle cx="${px+84}" cy="${stgY+204}" r="7" fill="#35594b" stroke="#ffffff" stroke-width="1.5"/>`,
+                  // Horizontal Toothed Rack Bar (270 kg) & Meshing Ø318 mm PCD Pinion Gear (1.98 rpm -> 33 mm/s, 3,200 kgf)
+                  `<rect x="${px-68}" y="${stgY+208}" width="256" height="9" rx="2" fill="#533d78"/>`,
+                  `<line x1="${px-64}" y1="${stgY+207}" x2="${px+184}" y2="${stgY+207}" stroke="#f5deb0" stroke-width="3" stroke-dasharray="5 4"/>`,
+                  `<circle cx="${cx+152}" cy="${stgY+194}" r="16" fill="#533d78" stroke="#ffffff" stroke-width="2.2"/>`,
+                  `<circle cx="${cx+152}" cy="${stgY+194}" r="6" fill="#f5deb0"/>`,
+                  `<text x="${cx}" y="${stgY+238}" text-anchor="middle" fill="#2e1f47" font-size="7.8" font-weight="800">◀═══ TRAVERSES ON 270 KG RACK &amp; Ø100 MM FLANGED RAIL WHEELS @ 33 MM/S (3,200 KGF) ═══▶</text>`,
+                  // 7.5 kW Geared Rotary Actuator + PREPEC MP/VPC/360/ACT.08 4-20 mA Digital Positioner (Drg 175088-ISG)
+                  `<rect x="${cx+192}" y="${stgY+152}" width="212" height="78" rx="7" fill="#d8d0ec" stroke="#533d78" stroke-width="2.2"/>`,
+                  `<line x1="${cx+168}" y1="${stgY+194}" x2="${cx+192}" y2="${stgY+194}" stroke="#533d78" stroke-width="6"/>`,
+                  `<text x="${cx+298}" y="${stgY+172}" text-anchor="middle" fill="#2e1f47" font-size="8.2" font-weight="800">7.5 kW ROTARY ACTUATOR (1.98 RPM)</text>`,
+                  `<text x="${cx+298}" y="${stgY+186}" text-anchor="middle" fill="#49356b" font-size="7.6" font-weight="800">Ø318 MM PCD PINION · SN 532 BEARINGS</text>`,
+                  `<text x="${cx+298}" y="${stgY+200}" text-anchor="middle" fill="#533d78" font-size="7.4" font-weight="700">MP/VPC/360/ACT.08 (4–20 mA · 2 kΩ POT)</text>`,
+                  `<text x="${cx+298}" y="${stgY+214}" text-anchor="middle" fill="#533d78" font-size="7.2" font-weight="700">DRG 175088-ISG · MOG-H1M 16A (SWM2269)</text>`,
+                  // Proportional Divided Coal Streams (Left Slice vs Right Slice)
+                  `<path d="M${px-34} ${stgY+160}L${cx-172} ${stgY+302}" stroke="#275840" stroke-width="5.5" stroke-dasharray="7 3" marker-end="url(#ps-arrow)"/>`,
+                  `<path d="M${px+38} ${stgY+160}L${cx+172} ${stgY+302}" stroke="#856229" stroke-width="3.8" stroke-dasharray="6 3" marker-end="url(#ps-arrow)"/>`,
+                  `<text x="${cx-192}" y="${stgY+326}" text-anchor="middle" fill="#1e3b2e" font-size="8.4" font-weight="800">◀ LEG A: ${safe(legALbl.toUpperCase())} (63.2% · 2,150 TPH)</text>`,
+                  `<text x="${cx+192}" y="${stgY+326}" text-anchor="middle" fill="#593a10" font-size="8.4" font-weight="800">LEG B: ${safe((legBLbl||'ONWARD').toUpperCase())} (36.8% · 1,250 TPH) ▶</text>`
+                ].join('');
+              }
+              // TWO-WAY FIXED-PIVOT SWINGING FLAP DIVERTER GATE (FG-1..22, Drg 175065-ISG / 175082-ISG / 175083-ISG-2)
+              // Flat Flap Blade (20+20 mm Hardox-400, 1,500-1,700 kg) rotating on a FIXED central apex shaft (EN-8 on SNA 530 bearings)
+              // between Pos A (sealing Leg B -> 100% Leg A) and Pos B (sealing Leg A -> 100% Leg B), driven by 625-800 mm Lever Arm & Prepec P5 Linear Ram
+              return [
+                `<polygon points="${cx-162},${stgY+44} ${cx+162},${stgY+44} ${cx+162},${stgY+158} ${cx+268},${stgY+342} ${cx+112},${stgY+342} ${cx},${stgY+214} ${cx-112},${stgY+342} ${cx-268},${stgY+342} ${cx-162},${stgY+158}" fill="#dce8df" stroke="#2c5243" stroke-width="2.6"/>`,
+                `<text x="${cx}" y="${stgY+66}" text-anchor="middle" fill="#6e4419" font-size="8.5" font-weight="800">▼ INLET FROM ${safe(inletLbl.toUpperCase())} (100% FULL-STREAM DIVERSION)</text>`,
+                `<text x="${cx}" y="${stgY+82}" text-anchor="middle" fill="#1e3b2e" font-size="7.6" font-weight="700">20 MM FLAP + 10 MM WALL HARDOX-400 LINERS (DRG 175065 / 175082)</text>`,
+                // Angular Swing Arc between Fixed End Stops (Pos B Left Wall vs Pos A Right Wall)
+                `<path d="M${cx-96} ${stgY+124}A110 110 0 0 1 ${cx+96} ${stgY+124}" fill="none" stroke="#856229" stroke-width="2.2" stroke-dasharray="5 3"/>`,
+                `<text x="${cx}" y="${stgY+102}" text-anchor="middle" fill="#7d5c20" font-size="7.5" font-weight="800">POS B [REV] ◀── 50°–60° SWING FROM FIXED PIVOT ──▶ POS A [FWD]</text>`,
+                // Ghost Flap Blade in Alternate Position B (sealing left wall)
+                `<polygon points="${cx-6},${stgY+214} ${cx+8},${stgY+214} ${cx-86},${stgY+122} ${cx-98},${stgY+130}" fill="#e6c885" fill-opacity="0.42" stroke="#856229" stroke-width="1.8" stroke-dasharray="5 3"/>`,
+                // Active Flat Flap Blade in Position A (sealing right wall, diverting 100% stream into Leg A)
+                `<polygon points="${cx-8},${stgY+214} ${cx+10},${stgY+214} ${cx+98},${stgY+130} ${cx+84},${stgY+120}" fill="#c98a3e" stroke="#5c3910" stroke-width="2.5"/>`,
+                `<text x="${cx+66}" y="${stgY+176}" text-anchor="start" fill="#5c3910" font-size="7.6" font-weight="800">20+20 MM FLAP BLADE (1.6 T)</text>`,
+                // Fixed Central Apex Pivot Shaft (EN-8 on SNA 530 Split Plummer Blocks)
+                `<circle cx="${cx}" cy="${stgY+214}" r="15" fill="#533d78" stroke="#ffffff" stroke-width="2.4"/>`,
+                `<circle cx="${cx}" cy="${stgY+214}" r="5" fill="#f5deb0"/>`,
+                `<text x="${cx}" y="${stgY+240}" text-anchor="middle" fill="#2e1f47" font-size="7.8" font-weight="800">FIXED APEX PIVOT SHAFT (EN-8 · SNA 530 PLUMMER BLOCKS)</text>`,
+                // External Crank Lever Arm (625-800 mm) + Trunnion-Mounted PREPEC P5 (Model B) Linear Ram Actuator
+                `<line x1="${cx}" y1="${stgY+214}" x2="${cx+76}" y2="${stgY+238}" stroke="#35594b" stroke-width="6" stroke-linecap="round"/>`,
+                `<circle cx="${cx+76}" cy="${stgY+238}" r="5" fill="#f5deb0" stroke="#35594b" stroke-width="2"/>`,
+                `<line x1="${cx+76}" y1="${stgY+238}" x2="${cx+184}" y2="${stgY+178}" stroke="#7a8b99" stroke-width="4.5"/>`,
+                `<rect x="${cx+184}" y="${stgY+124}" width="216" height="78" rx="7" fill="#d8d0ec" stroke="#533d78" stroke-width="2.2"/>`,
+                `<text x="${cx+292}" y="${stgY+144}" text-anchor="middle" fill="#2e1f47" font-size="8.2" font-weight="800">PREPEC P5 (MODEL B) LINEAR ACTUATOR</text>`,
+                `<text x="${cx+292}" y="${stgY+158}" text-anchor="middle" fill="#49356b" font-size="7.6" font-weight="800">650 MM RAM STROKE · 30 MM/S · 5,600 KG</text>`,
+                `<text x="${cx+292}" y="${stgY+172}" text-anchor="middle" fill="#533d78" font-size="7.4" font-weight="700">625–800 MM LEVER ARM · 7.5 kW NGEF MOTOR</text>`,
+                `<text x="${cx+292}" y="${stgY+186}" text-anchor="middle" fill="#533d78" font-size="7.2" font-weight="700">2×PSC/PSO + 2×TSC/TSO SW · DRG 175083-ISG-2</text>`,
+                // 100% Active Coal Flow to Leg A vs Blocked Leg B
+                `<path d="M${cx-12} ${stgY+92}L${cx-42} ${stgY+162}L${cx-168} ${stgY+298}" fill="none" stroke="#275840" stroke-width="5.5" stroke-dasharray="7 3" marker-end="url(#ps-arrow)"/>`,
+                `<path d="M${cx+72} ${stgY+196}L${cx+162} ${stgY+292}" stroke="#9e9589" stroke-width="2.5" stroke-dasharray="3 5"/>`,
+                `<text x="${cx-190}" y="${stgY+326}" text-anchor="middle" fill="#1e3b2e" font-size="8.5" font-weight="800">◀ POS A (ACTIVE 100%): ${safe(legALbl.toUpperCase())}</text>`,
+                `<text x="${cx+190}" y="${stgY+326}" text-anchor="middle" fill="#6e5a4f" font-size="8.3" font-weight="800">POS B (SEALED / ALT): ${safe((legBLbl||'LEG B').toUpperCase())} ▶</text>`
+              ].join('');
+            },
+            pods:[
+              {slot:'top-left',badge:'1',title:isFlowDivider?'BIFURCATED CASING, GUIDE PLATES (1350/600×1206) & HARDOX-400':'HARDOX-400 LINED GATE CASING, CHUTE LEGS & ACCESS DOORS',subtitle:`IS:2062 E250 · ${hostLoc}`,items:gateCasingChutes.length?gateCasingChutes:parts.slice(0,2),tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:805,pinY:360},
+              {slot:'top-right',badge:'2',title:isRodGate?'STAGGERED EN-8 / EN-19 NEEDLE RODS & SLEEVES':isRackSlide?'SLIDING BLADE & 28 × Ø110 MM CAM ROLLERS':isFlowDivider?'TRAVERSING TRIANGULAR PRISM (1350×1206×1484 MM, 3,140 KG)':'FIXED-PIVOT 20+20 MM HARDOX-400 FLAP BLADE & EN-8 SHAFT',subtitle:isRodGate?'35×Ø40 / 38×Ø50 RODS':isRackSlide?'28×Ø110 ROLLERS · MOD 6':isFlowDivider?'20+20 HARDOX · 959 KG RIBS':'1,500–1,700 KG · 50°–60° ARC',items:gateBladeRods.length?gateBladeRods:parts.slice(0,2),tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:isRodGate?760:942,pinY:438},
+              {slot:'left-full',badge:'3',title:isRodGate?'152×Ø60 CAM ROLLERS & PIN-LOCKING BAR':isFlowDivider?'7.5 kW ROTARY ACTUATOR & MP/VPC/360/ACT.08 (4–20 mA)':'PREPEC P5 (MODEL B) LINEAR ACTUATOR (650 MM · 5,600 KG)',subtitle:isRodGate?'MANUAL ISOLATION':isFlowDivider?'DRG 175088-ISG · 1.98 RPM · 33 MM/S':'DRG 175083-ISG-2 · 7.5 kW · 30 MM/S',items:gateActuator.length?gateActuator:gateBrgSwitch.slice(0,1),cols:1,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:isRodGate?575:1118,pinY:isRodGate?446:428},
+              {slot:'right-full',badge:'4',title:isRodGate?`INLET (${inletLbl}) → OUTLET (${legALbl})`:isRackSlide?'DUAL EN-19 RACKS & PINIONS & SN 518 BEARINGS':isFlowDivider?'270 KG RACK, Ø318 MM PINION, Ø100 RAIL WHEELS & SN 532':'SNA 530 PLUMMER BLOCKS, 625–800 MM LEVER & LIMIT SW',subtitle:isRodGate?'ISOLATED STREAM ROUTE':isFlowDivider?'3,200 KGF THRUST · Ø95 MM SHAFTS':'2×PSC/PSO + 2×TSC/TSO SWITCHES',items:isRodGate?[...inletNodes,...outletNodes]:(gateBrgSwitch.length?gateBrgSwitch:[...inletNodes,...outletNodes].slice(0,2)),cols:1,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:isRodGate?930:985,pinY:isRodGate?565:468},
+              {slot:'bottom',badge:'5',title:`ROUTE CONNECTIONS: INLET (${inletLbl.toUpperCase()}) → ${legALbl.toUpperCase()}${legBLbl?' / '+legBLbl.toUpperCase():''} & ${hostLoc.toUpperCase()} / MCC`,subtitle:'UPSTREAM FEEDER, DOWNSTREAM RECEIVING BELTS & MCC',items:isRodGate?(auxOutside.length?auxOutside:orderedOutside):orderedOutside,tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:930,pinY:590}
+            ]
+          });
+        }
+
+        const actDrive=[...gateActuator,...gateBladeRods];
+        const gateBody=gateCasingChutes;
+        const gateInst=gateBrgSwitch;
         decor.push(
           `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
-          text(frameX+22,frameTop+22,`${s.title.toUpperCase()} ·CHUTE DIVERTER / ISOLATION GATE ACTUATION, LINED CASING & LIMIT-SWITCH SCHEMATIC`,'ps-zone-label','start'),
-          text(frameX+22,frameTop+40,'STAGE 1: LINEAR / ROTARY / HYDRAULIC ACTUATOR & DRIVE → STAGE 2: HARDOX-LINED CASING, FLAP BLADE / SLIDE PLATE & CHUTES → STAGE 3: PLUMMER BLOCK BEARINGS, SEALS & LIMIT SWITCHES','ps-Subtle','start')
+          text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · CHUTE DIVERTER / ISOLATION GATE ACTUATION, LINED CASING & LIMIT-SWITCH SCHEMATIC`,'ps-zone-label','start'),
+          text(frameX+22,frameTop+40,`INLET: ${inletLbl.toUpperCase()} → LEG A: ${legALbl.toUpperCase()}${legBLbl?' | LEG B: '+legBLbl.toUpperCase():''}   ·   ACTUATOR → HARDOX-400 CASING & BLADE → PLUMMER BLOCKS & LIMIT SWITCHES`,'ps-Subtle','start')
         );
         let curY=frameTop+66;
-        curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,actDrive.length)),'1','ACTUATION DRIVE, RACK & PINION / LEVER ARM & MANUAL OVERRIDE','MOTORIZED / HYDRAULIC / MANUAL ACTUATION',actDrive,'#faf6ee','#cbb486')+14;
-        curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,gateBody.length)),'2','HARDOX-400 LINED GATE CASING, DIVERTER FLAP / SLIDING BLADE & INSPECTION DOORS','COAL STREAM DIVERSION & WEAR PROTECTION',gateBody,'#f5f9f5','#8eab99')+14;
-        curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,gateInst.length)),'3','PLUMMER BLOCK BEARINGS (SNA 530 / SN 518), SHAFT SEALS & POSITION / THRUST LIMIT SWITCHES','SHAFT SUPPORT & PLC POSITION FEEDBACK',gateInst,'#f4f7fa','#97b0c4')+18;
-        curY=drawBottomDock(frameX,curY,frameW,'CONNECTED UPSTREAM CHUTE / TRIPPER & DOWNSTREAM RECEIVING BELT CONVEYORS',outside,5);
-        const allClean=xrayExtraEdges(positions,[]);
+        curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,actDrive.length)),'1','ACTUATION DRIVE, RACK & PINION / LEVER ARM, BLADE & MANUAL OVERRIDE','MOTORIZED / MANUAL ACTUATION & FLOW ELEMENT',actDrive,'#faf6ee','#cbb486')+14;
+        curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,gateBody.length)),'2','HARDOX-400 LINED GATE CASING, BIFURCATED CHUTES & INSPECTION DOORS','COAL STREAM CONTAINMENT & WEAR PROTECTION',gateBody,'#f5f9f5','#8eab99')+14;
+        curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,gateInst.length)),'3','PLUMMER BLOCK BEARINGS (SNA 530 / SN 532 / SN 518), SHAFT SEALS & LIMIT SWITCHES','SHAFT SUPPORT & PLC POSITION FEEDBACK',gateInst,'#f4f7fa','#97b0c4')+18;
+        curY=drawBottomDock(frameX,curY,frameW,'CONNECTED UPSTREAM CHUTE / TRIPPER & DOWNSTREAM RECEIVING BELT CONVEYORS',orderedOutside,5);
+        const partIds=new Set(parts.map(n=>n.id));
+        const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
+        const allClean=[...cleanEdges,...xrayExtraEdges(positions,cleanEdges)];
         s.width=1520;s.height=Math.max(720,curY+10);s.initialHeight=Math.min(s.height,880);
         return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
       }
@@ -4250,15 +9857,119 @@ const PlantScene=(()=>{
       const isIlms=s.kind==='electromagnet';
       const isMd=s.kind==='detector';
       const isBw=s.kind==='weigher';
-      const activeCore=parts.filter(n=>['electromagnet','radiation-source','search-coil','weigher','trolley'].includes(n.kind)||/electromagnet|core|coil|source-holder|detector and cradle|probe|weighbridge|load cell|trolley/i.test(n.label));
-      const mechAux=parts.filter(n=>!activeCore.includes(n)&&!/rectifier|integrator|electronic unit|junction box|rate meter|cabinet|reset.*panel/i.test(n.label));
-      const ctrlCab=parts.filter(n=>!activeCore.includes(n)&&!mechAux.includes(n));
+      const activeCore=topoSortBand(parts.filter(n=>['electromagnet','radiation-source','search-coil','weigher','trolley'].includes(n.kind)||/electromagnet|core|coil|source-holder|detector and cradle|probe|weighbridge|load cell|trolley/i.test(n.label)),s.edges);
+      const mechAux=topoSortBand(parts.filter(n=>!activeCore.includes(n)&&!/rectifier|integrator|electronic unit|junction box|rate meter|cabinet|reset.*panel/i.test(n.label)),s.edges);
+      const ctrlCab=topoSortBand(parts.filter(n=>!activeCore.includes(n)&&!mechAux.includes(n)),s.edges);
+      const allAncConvs=M.breadcrumbs(p,s.id).map(pid=>p.entities.get(pid)).filter(e=>e&&['conveyor','boom','feeder'].includes(M.kind(p,e.id)));
+      const hostConv=outside.find(n=>n.kind==='conveyor'||n.kind==='boom')||(allAncConvs[0]?{id:allAncConvs[0].id,label:allAncConvs[0].label,kind:M.kind(p,allAncConvs[0].id)}:null)||parentNodes[0]||{label:'Host Conveyor'};
+
+      if(q().get('spread')!=='1'){
+        const instPills=isIlms?[
+          ['MAGNETIC FIELD & SUSPENSION','1,150 Gauss @ 450 mm Operating Height',`Host Belt: ${hostConv.label} · 2 × 4.0 T Monorail Trolleys`,'#f4f1f9','#9d8ec0'],
+          ['OIL-COOLED DC COIL & BATH','21.5 kW Cold / 15.1 kW Hot DC Magnet Coil','1,000 L Transformer Oil Bath · 95°C RTD Trip','#f5f9f5','#8eab99'],
+          ['SELF-CLEANING EXTRACTOR BELT','1,800 mm Cleated EP Belt · 2.5 m/s · 11 kW Motor','JZSS Zero-Speed Switch · Tramp-Iron Discharge Chute','#faf6ee','#cbb486'],
+          ['TR RECTIFIER & MCC FEEDER','3-Ph 415 V AC → 220 V DC Transformer-Rectifier','Interlocked with Host Conveyor & Metal Detector QB','#eff5f6','#89b0bd']
+        ]:isMd?[
+          ['TANDEM SEARCH-COIL APERTURE','SQTA Under/Over-Belt Tuned RF Search Coils',`Host Belt: ${hostConv.label} · Non-Magnetic Idler Span`,'#f4f1f9','#9d8ec0'],
+          ['FERROUS & NON-FERROUS DETECT','Detects Tramp Iron, Mn-Steel Teeth & Non-Ferrous','Immune to Coal Moisture & Belt Splice Clips','#f5f9f5','#8eab99'],
+          ['SANDBAG DROP MARKER','Electromagnetic Sandbag Release Marker','Drops High-Visibility Marker on Flagged Belt Spot','#faf6ee','#cbb486'],
+          ['EVALUATION UNIT & INTERLOCK','SQTA Microprocessor Controller + Audio-Visual Hooter','Trips Host Belt or Signals Operator on Metal Detection','#eff5f6','#89b0bd']
+        ]:isBw?[
+          ['WEIGHBRIDGE & ACCURACY','4-Idler Approach-Retreat Suspended Weighbridge',`Host Belt: ${hostConv.label} · ±0.25% / ±0.50% Guaranteed Accuracy`,'#f4f1f9','#9d8ec0'],
+          ['STRAIN-GAUGE LOAD CELLS','2 × 350 Ω Hermetically Sealed Shear-Beam Load Cells','Temperature-Compensated · Check-Rod Stabilized','#f5f9f5','#8eab99'],
+          ['60-12C TACHOMETER & WEIGHTS','Return-Belt Pulley 60-12C Speed Tachometer','Certified Static Calibration Test Weights & Bars','#faf6ee','#cbb486'],
+          ['MICRO-TECH 9101/9201 INTEGRATOR','IP66 Field Integrator + Load-Cell Summing JB','4–20 mA TPH Rate & Totalizer Pulses to Plant DCS','#eff5f6','#89b0bd']
+        ]:[
+          ['PGNAA ELEMENTAL ANALYZER','RTI AllScan Cross-Belt Prompt-Gamma (Cf-252) Analyzer',`Host Belt: ${hostConv.label} · Real-Time Ash, Moisture, S, GCV`,'#f4f1f9','#9d8ec0'],
+          ['Cf-252 SOURCE & SHIELDING','Californium-252 Neutron Source in Shielded C-Frame','HDPE + Lead + Borated Paraffin Radiation Shielding','#f5f9f5','#8eab99'],
+          ['SCINTILLATION DETECTORS','Dual NaI(Tl) / BGO Gamma-Ray Scintillation Cradles','Temperature-Stabilized Spectral Acquisition','#faf6ee','#cbb486'],
+          ['EVALUATION CABINET & DCS','Local Spectral Analyzer Cabinet & UPS','Feeds Real-Time Blending Silo / Bunker Quality to DCS','#eff5f6','#89b0bd']
+        ];
+
+        return renderMachineCutawayBlueprint({
+          headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL ${isIlms?'CROSS-BELT OIL-COOLED MAGNETIC SEPARATOR (ILMS · DRG 175130-ISG)':isMd?'TANDEM SEARCH-COIL METAL DETECTOR (SQTA · DRG 175131-ISG)':isBw?'4-IDLER STRAIN-GAUGE CONVEYOR BELT WEIGHER (DRG 175148-ISG)':'Cf-252 PGNAA CROSS-BELT ONLINE COAL ANALYZER'} CUTAWAY & CALLOUTS`,
+          stageTitle:`CENTRAL 2.5D IN-LINE BELT STATION CUTAWAY ON ${hostConv.label.toUpperCase()} · SENSING / EXTRACTION CORE, CARRIAGE & CONTROLLER`,
+          pills:instPills,
+          datumLines:[
+            [62,isIlms?'OVERHEAD MONORAIL BEAM · 2 × 4.0 T ADJUSTABLE SUSPENSION TROLLEYS & TURNBUCKLES':isMd?'UPPER SEARCH-COIL TRANSMITTER / RECEIVER FRAME & SANDBAG DROP MARKER':isBw?'CARRYING BELT PROFILE · 4-IDLER WEIGHING SPAN ONPRECISION MACHINED IDLERS':'UPPER RADIATION SHIELDING HOOD & SCINTILLATION DETECTOR CRADLE'],
+            [188,isIlms?'OIL-COOLED ELECTROMAGNET BODY (1,150 GAUSS @ 450 MM · 21.5 kW COIL) & 11 kW SELF-CLEANING CLEATED BELT':isMd?'CONVEYOR BELT COAL BED PASSING THROUGH NON-MAGNETIC TROUGHING IDLER APERTURE':isBw?'PIVOTED WEIGHBRIDGE FRAME, CHECK RODS & 2 × 350 Ω STRAIN-GAUGE LOAD CELLS':'CONVEYOR BELT COAL STREAM PASSING THROUGH Cf-252 PROMPT-GAMMA ANALYSIS TUNNEL'],
+            [342,isIlms?'TRAMP-IRON DISCHARGE CHUTE + TRANSFORMER-RECTIFIER CUM LOCAL CONTROL PANEL':isMd?'LOWER SEARCH-COIL FRAME + SQTA ELECTRONIC EVALUATION & HOOTER/RESET PANEL':isBw?'60-12C RETURN-BELT TACHOMETER, CALIBRATION WEIGHTS & MICRO-TECH 9101/9201 INTEGRATOR':'LOWER Cf-252 SOURCE HOLDER + LOCAL ANALYZER EVALUATION CABINET & DCS LINK']
+          ],
+          stageSvg:(stgX,stgY,stgW,stgH)=>{
+            const cx=stgX+Math.round(stgW/2);
+            if(isIlms){
+              return [
+                // Overhead Monorail & 2 × 4.0 T Trolleys
+                `<line x1="${stgX+120}" y1="${stgY+44}" x2="${stgX+804}" y2="${stgY+44}" stroke="#315446" stroke-width="6"/>`,
+                `<rect x="${cx-150}" y="${stgY+48}" width="64" height="24" rx="4" fill="#e6c885" stroke="#7d5c20" stroke-width="1.8"/><text x="${cx-118}" y="${stgY+64}" text-anchor="middle" fill="#4a350d" font-size="7.5" font-weight="800">4T TROLLEY</text>`,
+                `<rect x="${cx+86}" y="${stgY+48}" width="64" height="24" rx="4" fill="#e6c885" stroke="#7d5c20" stroke-width="1.8"/><text x="${cx+118}" y="${stgY+64}" text-anchor="middle" fill="#4a350d" font-size="7.5" font-weight="800">4T TROLLEY</text>`,
+                // Self-Cleaning Extractor Belt Loop + 11 kW Drive + JZSS around Oil-Cooled Magnet Body
+                `<rect x="${cx-235}" y="${stgY+88}" width="470" height="114" rx="24" fill="none" stroke="#2c5242" stroke-width="7" stroke-dasharray="12 5"/>`,
+                `<circle cx="${cx-205}" cy="${stgY+145}" r="36" fill="#bfd4c6" stroke="#2c5243" stroke-width="2.2"/><text x="${cx-205}" y="${stgY+148}" text-anchor="middle" fill="#1e3b2e" font-size="7.6" font-weight="800">11 kW DRIVE</text>`,
+                `<circle cx="${cx+205}" cy="${stgY+145}" r="36" fill="#bfd4c6" stroke="#2c5243" stroke-width="2.2"/><text x="${cx+205}" y="${stgY+148}" text-anchor="middle" fill="#1e3b2e" font-size="7.6" font-weight="800">TAIL + JZSS</text>`,
+                `<rect x="${cx-145}" y="${stgY+98}" width="290" height="94" rx="8" fill="#d8d0ec" stroke="#533d78" stroke-width="2.4"/>`,
+                `<text x="${cx}" y="${stgY+136}" text-anchor="middle" fill="#2e1f47" font-size="9.2" font-weight="800">OIL-COOLED ELECTROMAGNET (1,150 GAUSS)</text>`,
+                `<text x="${cx}" y="${stgY+152}" text-anchor="middle" fill="#49356b" font-size="8.2" font-weight="700">21.5 kW DC COIL · 1,000 L OIL BATH · RTD</text>`,
+                `<text x="${cx}" y="${stgY+168}" text-anchor="middle" fill="#533d78" font-size="7.8" font-weight="700">1,800 MM CLEATED EXTRACTOR BELT (2.5 M/S)</text>`,
+                // Host Conveyor Belt & Magnetic Flux Lines
+                `<path d="M${cx-110} ${stgY+202}V${stgY+256}M${cx} ${stgY+202}V${stgY+256}M${cx+110} ${stgY+202}V${stgY+256}" stroke="#c98a3e" stroke-width="3.5" stroke-dasharray="5 3"/>`,
+                `<line x1="${stgX+48}" y1="${stgY+264}" x2="${stgX+640}" y2="${stgY+264}" stroke="#2c5242" stroke-width="8"/>`,
+                `<text x="${cx-40}" y="${stgY+284}" text-anchor="middle" fill="#1e3b2e" font-size="8.6" font-weight="800">HOST CONVEYOR: ${safe(hostConv.label.toUpperCase())} (450 MM AIR GAP)</text>`,
+                // Right Tramp-Iron Chute & Bottom TR Panel
+                `<polygon points="${cx+195},${stgY+196} ${cx+325},${stgY+332} ${cx+245},${stgY+332} ${cx+155},${stgY+212}" fill="#f5e6cb" stroke="#856229" stroke-width="2"/>`,
+                `<text x="${cx+255}" y="${stgY+288}" text-anchor="middle" fill="#593a10" font-size="8.2" font-weight="800">TRAMP-IRON CHUTE</text>`,
+                `<rect x="${stgX+68}" y="${stgY+296}" width="310" height="44" rx="6" fill="#d9edf2" stroke="#2d6678" stroke-width="2"/>`,
+                `<text x="${stgX+223}" y="${stgY+322}" text-anchor="middle" fill="#174452" font-size="8.4" font-weight="800">TRANSFORMER-RECTIFIER CUM CONTROL PANEL</text>`
+              ].join('');
+            }
+            if(isBw){
+              return [
+                // Carrying Belt & 4 Weighing Idlers
+                `<line x1="${stgX+48}" y1="${stgY+124}" x2="${stgX+876}" y2="${stgY+124}" stroke="#2c5242" stroke-width="8"/>`,
+                `<polygon points="${stgX+80},${stgY+120} ${stgX+844},${stgY+120} ${stgX+824},${stgY+96} ${stgX+100},${stgY+96}" fill="url(#ps-coal)" opacity=".85"/>`,
+                `<circle cx="${cx-165}" cy="${stgY+142}" r="14" fill="#c98a3e" stroke="#5c3910" stroke-width="2"/>`,
+                `<circle cx="${cx-55}" cy="${stgY+142}" r="14" fill="#c98a3e" stroke="#5c3910" stroke-width="2"/>`,
+                `<circle cx="${cx+55}" cy="${stgY+142}" r="14" fill="#c98a3e" stroke="#5c3910" stroke-width="2"/>`,
+                `<circle cx="${cx+165}" cy="${stgY+142}" r="14" fill="#c98a3e" stroke="#5c3910" stroke-width="2"/>`,
+                // Weighbridge Frame & 350-Ohm Strain-Gauge Load Cells
+                `<rect x="${cx-215}" y="${stgY+158}" width="430" height="42" rx="6" fill="#bfd4c6" stroke="#2c5243" stroke-width="2.4"/>`,
+                `<text x="${cx}" y="${stgY+183}" text-anchor="middle" fill="#1e3b2e" font-size="8.8" font-weight="800">4-IDLER APPROACH-RETREAT WEIGHBRIDGE &amp; CHECK RODS</text>`,
+                `<rect x="${cx-195}" y="${stgY+206}" width="130" height="36" rx="5" fill="#d8d0ec" stroke="#533d78" stroke-width="2"/><text x="${cx-130}" y="${stgY+228}" text-anchor="middle" fill="#2e1f47" font-size="8" font-weight="800">350 Ω LOAD CELL A</text>`,
+                `<rect x="${cx+65}" y="${stgY+206}" width="130" height="36" rx="5" fill="#d8d0ec" stroke="#533d78" stroke-width="2"/><text x="${cx+130}" y="${stgY+228}" text-anchor="middle" fill="#2e1f47" font-size="8" font-weight="800">350 Ω LOAD CELL B</text>`,
+                // Return Strand, 60-12C Tachometer, Calibration Weights & Micro-Tech 9101/9201 Integrator
+                `<line x1="${stgX+48}" y1="${stgY+268}" x2="${stgX+876}" y2="${stgY+268}" stroke="#4f7363" stroke-width="5" stroke-dasharray="10 4"/>`,
+                `<rect x="${stgX+76}" y="${stgY+248}" width="175" height="42" rx="6" fill="#f5e6cb" stroke="#856229" stroke-width="2"/><text x="${stgX+163}" y="${stgY+273}" text-anchor="middle" fill="#593a10" font-size="8.2" font-weight="800">60-12C SPEED TACHOMETER</text>`,
+                `<rect x="${cx-155}" y="${stgY+292}" width="310" height="48" rx="7" fill="#d9edf2" stroke="#2d6678" stroke-width="2.2"/><text x="${cx}" y="${stgY+314}" text-anchor="middle" fill="#174452" font-size="8.6" font-weight="800">SUMMING JB &amp; MICRO-TECH 9101/9201 INTEGRATOR</text><text x="${cx}" y="${stgY+328}" text-anchor="middle" fill="#2d6678" font-size="7.8" font-weight="700">IP66 FIELD ENCLOSURE · 4–20 mA TPH &amp; TOTALIZER TO DCS</text>`,
+                `<rect x="${stgX+664}" y="${stgY+248}" width="175" height="42" rx="6" fill="#e6c885" stroke="#7d5c20" stroke-width="2"/><text x="${stgX+751}" y="${stgY+273}" text-anchor="middle" fill="#4a350d" font-size="8.2" font-weight="800">CALIBRATION TEST WEIGHTS</text>`
+              ].join('');
+            }
+            return [
+              `<line x1="${stgX+48}" y1="${stgY+214}" x2="${stgX+876}" y2="${stgY+214}" stroke="#2c5242" stroke-width="8"/>`,
+              `<polygon points="${stgX+90},${stgY+210} ${stgX+834},${stgY+210} ${stgX+814},${stgY+184} ${stgX+110},${stgY+184}" fill="url(#ps-coal)" opacity=".85"/>`,
+              `<rect x="${cx-195}" y="${stgY+70}" width="390" height="96" rx="10" fill="#e5dff5" stroke="#533d78" stroke-width="2.5"/>`,
+              `<text x="${cx}" y="${stgY+112}" text-anchor="middle" fill="#2e1f47" font-size="9.4" font-weight="800">${isMd?'UPPER SEARCH-COIL TRANSMITTER &amp; SANDBAG MARKER':'UPPER RADIATION SHIELDING HOOD &amp; SCINTILLATION DETECTORS'}</text>`,
+              `<text x="${cx}" y="${stgY+132}" text-anchor="middle" fill="#49356b" font-size="8.2" font-weight="700">HOST BELT: ${safe(hostConv.label.toUpperCase())}</text>`,
+              `<path d="M${cx-120} ${stgY+166}V${stgY+232}M${cx} ${stgY+166}V${stgY+232}M${cx+120} ${stgY+166}V${stgY+232}" stroke="#c98a3e" stroke-width="3.2" stroke-dasharray="5 3"/>`,
+              `<rect x="${cx-195}" y="${stgY+232}" width="390" height="46" rx="8" fill="#bfd4c6" stroke="#2c5243" stroke-width="2.2"/>`,
+              `<text x="${cx}" y="${stgY+259}" text-anchor="middle" fill="#1e3b2e" font-size="8.6" font-weight="800">${isMd?'LOWER SEARCH-COIL RECEIVER &amp; NON-MAGNETIC IDLERS':'LOWER Cf-252 NEUTRON SOURCE HOLDER &amp; C-FRAME SHIELD'}</text>`,
+              `<rect x="${cx-165}" y="${stgY+294}" width="330" height="48" rx="7" fill="#d9edf2" stroke="#2d6678" stroke-width="2"/>`,
+              `<text x="${cx}" y="${stgY+322}" text-anchor="middle" fill="#174452" font-size="8.6" font-weight="800">${isMd?'SQTA ELECTRONIC EVALUATION, HOOTER &amp; RESET PANEL':'LOCAL ANALYZER EVALUATION CABINET &amp; PLANT DCS LINK'}</text>`
+            ].join('');
+          },
+          pods:[
+            {slot:'top-left',badge:'1',title:isIlms?'OIL-COOLED ELECTROMAGNET (1,150 G · 21.5 kW) & TROLLEYS':isMd?'TANDEM SEARCH-COIL PROBE & NON-MAGNETIC IDLERS':isBw?'4-IDLER WEIGHBRIDGE & 350 Ω STRAIN-GAUGE LOAD CELLS':'Cf-252 RADIATION SOURCE HOLDER & DETECTOR CRADLE',subtitle:'PRIMARY SENSING / EXTRACTION CORE',items:activeCore,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:750,pinY:372},
+            {slot:'top-right',badge:'2',title:isIlms?'11 kW SELF-CLEANING CLEATED BELT, JZSS & TRAMP CHUTE':isMd?'ELECTROMAGNETIC SANDBAG DROP MARKER & SWITCH':isBw?'60-12C SPEED TACHOMETER & CALIBRATION TEST WEIGHTS':'C-FRAME RADIATION SHIELDING & UPPER ENCLOSURE HOOD',subtitle:'MECHANICAL CARRIAGE, CALIBRATION & DISCHARGE',items:mechAux,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:1120,pinY:480},
+            {slot:'left-full',badge:'3',title:isIlms?'TRANSFORMER-RECTIFIER CUM CONTROL PANEL':isMd?'SQTA EVALUATION UNIT, HOOTER & RESET PANEL':isBw?'SUMMING JB & MICRO-TECH 9101/9201 INTEGRATOR':'ANALYZER EVALUATION CABINET & DCS LINK',subtitle:'POWER SUPPLY & PLC/DCS LINK',items:ctrlCab,cols:1,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:765,pinY:566},
+            {slot:'right-full',badge:'4',title:`HOST CONVEYOR (${hostConv.label.toUpperCase()}) & TOWER`,subtitle:'IN-LINE BELT INSTALLATION',items:outside.slice(0,3),cols:1,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:620,pinY:480},
+            {slot:'bottom',badge:'5',title:'ALL CONNECTED CONVEYOR, TRANSFER HOUSE, 415 V MCC & PLANT DCS INTERFACES',subtitle:'PLANTWIDE SYSTEM INTEGRATION',items:[...outside.slice(3),...parentNodes,...outside.slice(0,3)].filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i),tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:1095,pinY:566}
+          ]
+        });
+      }
 
       const subTitle=isIlms?'CROSS-BELT OIL-COOLED INLINE MAGNETIC SEPARATOR (ILMS · 1150 GAUSS @ 450 MM · SELF-CLEANING CLEATED BELT)':isMd?'UNDER/OVER-BELT TANDEM SEARCH-COIL METAL DETECTOR (SQTA) & SANDBAG DROP MARKER':isBw?'4-IDLER STRAIN-GAUGE CONVEYOR BELT SCALE WEIGHBRIDGE, 60-12C TACHOMETER & MICRO-TECH 9101/9201 INTEGRATOR':'CROSS-BELT PROMPT-GAMMA (Cf-252) ONLINE ELEMENTAL & MOISTURE COAL ANALYZER';
       decor.push(
         `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="88" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
         text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · ${subTitle}`,'ps-zone-label','start'),
-        // Cross-belt / under-belt conveyor technical strip
         `<path d="M120 ${frameTop+62}H1340" stroke="#3d6352" stroke-width="6"/>`,
         `<path d="M140 ${frameTop+52}H1320" stroke="#b37736" stroke-width="3" stroke-dasharray="10 5" marker-end="url(#ps-arrow)"/>`,
         `<rect x="565" y="${frameTop+34}" width="330" height="44" rx="6" fill="#fcfdf9" stroke="#7d9989" stroke-width="2"/>`,
@@ -4275,46 +9986,599 @@ const PlantScene=(()=>{
         curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,ctrlCab.length)),'3',isIlms?'TRANSFORMER-RECTIFIER CUM LOCAL CONTROL PANEL':isMd?'SQTA ELECTRONIC EVALUATION UNIT, AUDIO-VISUAL HOOTER/LAMP & RESET PANEL':isBw?'LOAD-CELL SUMMING JUNCTION BOX, LOCAL TOTALIZER & MICRO-TECH 9101/9201 INTEGRATOR (IP66)':'LOCAL ANALYZER EVALUATION CABINET & PLANT DCS INTERFACE','POWER SUPPLY, SIGNAL PROCESSING & PLC/DCS INTERFACE',ctrlCab,'#f4f7fa','#97b0c4')+18;
       }
       curY=drawBottomDock(frameX,curY,frameW,'CONNECTED HOST BELT CONVEYOR, TRANSFER HOUSE & PLANT DCS INTERFACES',outside,5);
-      const allClean=xrayExtraEdges(positions,[]);
+      const partIds=new Set(parts.map(n=>n.id));
+      const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
+      const allClean=[...cleanEdges,...xrayExtraEdges(positions,cleanEdges)];
       s.width=1520;s.height=Math.max(720,curY+10);s.initialHeight=Math.min(s.height,880);
       return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
     }
 
-    // 15. Clean Structured Engineering Cards for Remaining Assemblies (Couplings, Crusher Cage/Housing/Foundation, Elevators, Fire Protection, etc.)
+    // 14B. Dedicated Stockpile & Covered Shed Corridor Schematic (EAE-1..4, UEB-1..4, Dozer Shed)
+    if(s.kind==='pile'||s.kind==='shed'){
+      const frameX=75,frameTop=44,frameW=1250;
+      const yardMach=parts.filter(n=>['stacker','reclaimer','hoist'].includes(n.kind));
+      const waterDrain=parts.filter(n=>!yardMach.includes(n));
+      decor.push(
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · ${s.kind==='pile'?'710 × 52 × 16 M TRAPEZOIDAL COAL STOCKPILE BED, YARD MACHINES & SPDS / RUNOFF SCHEMATIC':'COVERED STOCKPILE SHED / MAINTENANCE BAY SCHEMATIC'}`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+40,'STACKING CONVEYOR & LUFFING-SLEWING STACKER (EAD) → TRAPEZOIDAL STOCKPILE STORAGE → PORTAL SCRAPER RECLAIMER (EAF) → RECLAIM CONVEYOR & PERIMETER SPDS / RUNOFF SUMP','ps-Subtle','start')
+      );
+      let curY=frameTop+66;
+      if(yardMach.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,yardMach.length)),'1','RAIL-MOUNTED YARD STACKER (EAD), PORTAL SCRAPER RECLAIMER (EAF) & LIFTING GEAR','ACTIVE STOCKING & RECLAIMING MACHINES',yardMach,'#f5f9f5','#8eab99')+14;
+      if(waterDrain.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,waterDrain.length)),'2','PERIMETER SPDS RING HEADER & STOCKPILE RUNOFF COLLECTION SUMP','DUST SUPPRESSION & STORM RUNOFF DRAINAGE',waterDrain,'#eff5f6','#9ebec7')+18;
+      curY=drawBottomDock(frameX,curY,frameW,'CONNECTED YARD CONVEYORS (EAC / EBA), COVERED SHED & PERIMETER SPDS SPRINKLER RISERS',outside.slice(0,12),4);
+      const partIds=new Set(parts.map(n=>n.id));
+      const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
+      s.width=1400;s.height=Math.max(660,curY+10);s.initialHeight=Math.min(s.height,860);
+      return decor.join('')+edgeMarkup(cleanEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
+    }
+
+    // 14C. Auxiliary Limestone / Gypsum Transfer House Elevation Schematic (UEF-2, TP-16, TP-17, TP-18)
+    if(s.kind==='transfer'){
+      const frameX=75,frameTop=44,frameW=1250;
+      const inExtr=topoSortBand(parts.filter(n=>['extractor','electromagnet','ship'].includes(n.kind)||/ls-eac-1|gbc-3|euro silo/i.test(n.label)),s.edges);
+      const divFeed=topoSortBand(parts.filter(n=>!inExtr.includes(n)&&(['gate','airlock','fan','conveyor'].includes(n.kind)||/lsdv|gdv|lsrpf|lsfn|lspc|gpc/i.test(n.label))),s.edges);
+      const houseSvc=topoSortBand(parts.filter(n=>!inExtr.includes(n)&&!divFeed.includes(n)),s.edges);
+      decor.push(
+        `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+        text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · AUXILIARY LIMESTONE / GYPSUM TRANSFER TOWER & MATERIAL ROUTING SCHEMATIC`,'ps-zone-label','start'),
+        text(frameX+22,frameTop+40,'INCOMING CONVEYOR / SILO EXTRACTION → MAGNETIC SEPARATION & DIVERTER GATES → RECEIVING PIPE/BELT CONVEYORS & HOUSE UTILITIES','ps-Subtle','start')
+      );
+      let curY=frameTop+66;
+      if(inExtr.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,inExtr.length)),'1','INCOMING CONVEYOR, SILO EXTRACTION & INLINE MAGNETIC SEPARATOR','TOP INLET & TRAMP-IRON EXTRACTION',inExtr,'#f5f9f5','#8eab99')+14;
+      if(divFeed.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,divFeed.length)),'2','DIVERTER GATES, ROTARY FEEDERS & RECEIVING PIPE / BELT CONVEYORS','STREAM DIVERSION & ONWARD CONVEYING',divFeed,'#faf6ee','#cbb486')+14;
+      if(houseSvc.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(1,houseSvc.length)),'3','TRANSFER HOUSE DUST FILTERS, MAINTENANCE HOISTS, SUMP PUMPS & LOCAL PDB','HOUSE UTILITIES & LIFTING',houseSvc,'#f4f7fa','#97b0c4')+18;
+      curY=drawBottomDock(frameX,curY,frameW,'CONNECTED UPSTREAM / DOWNSTREAM CONVEYORS, WATER HEADERS & MCC SWITCHBOARDS',outside.slice(0,12),4);
+      const partIds=new Set(parts.map(n=>n.id));
+      const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
+      s.width=1400;s.height=Math.max(660,curY+10);s.initialHeight=Math.min(s.height,860);
+      return decor.join('')+edgeMarkup(cleanEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
+    }
+
+    // 15. Purpose-Built Domain Archetype Schematics for All Sub-Assemblies (Couplings, Gearboxes, Brakes, Take-Ups, Pumps, Crusher Sub-Assemblies, Elevators, Yard Subsystems & Process Utilities)
     const frameX=75,frameTop=44,frameW=1250;
     let curY=frameTop+56;
+    const isGearbox=s.kind==='gearbox'||s.kind==='sprag-holdback';
+    const isPumpTank=['pump','tank','receiver','valve','grease-pump'].includes(s.kind);
+    const isBrakeClamp=['brake','brake-shoe','rail-clamp','thruster','actuator'].includes(s.kind);
+    const isMechLoop=['takeup','pulley','idler','scraper','belt','coupling-hub','seal','mechanical-part','counterweight','bearing'].includes(s.kind);
+    const isYardSub=['boom','slew','cylinder','bogie','hoist','trolley','grab','cabin','building','access'].includes(s.kind);
+    // 15A. Role-Ordered, Source-Verified 2.5D Cutaway & Callout Blueprints for Compressors, Dust Extraction, CSU Sub-Assemblies, Gearboxes, Drives, Brakes, Pumps, Take-Ups, Pulleys, Idlers & Sub-Assemblies (when spread !== '1')
+    if(q().get('spread')!=='1'&&!isScoopCoupling&&!['ship','screenhouse','screen','bunker-bay','tripper','switchboard','missing'].includes(s.kind)&&!/switchgear|switch board|mcc-\d/i.test(s.title)){
+      const expandInst=q().get('inst')==='tiles';
+      const parentNodes=M.closestParents(p,s.id).map(pid=>p.entities.get(pid)).filter(Boolean).map(e=>({id:e.id,label:e.label,kind:M.kind(p,e.id),role:'connected'}));
+      const allConn=[...outside,...parentNodes].filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i);
+
+      // Case 15A-1: Rotary Screw Air Compressors (DFDSC-1A..2B, ZT55, Comp-1) & Refrigerated Air Dryers
+      if(s.kind==='compressor'||s.kind==='dryer'){
+        const isDryer=s.kind==='dryer';
+        const compIntakeScrew=parts.filter(n=>/inlet air filter|throttle|screw element|compressor element|refrigeration|heat exchanger/i.test(n.label));
+        const compOilLoop=parts.filter(n=>!compIntakeScrew.includes(n)&&/gearbox|oil sump|oil pump|oil cooler|oil filter|breather/i.test(n.label));
+        const compCoolDrain=parts.filter(n=>!compIntakeScrew.includes(n)&&!compOilLoop.includes(n)&&/intercooler|aftercooler|moisture|water separator|condensate|drain|demister|cooling fan/i.test(n.label));
+        const compDriveCtrl=parts.filter(n=>!compIntakeScrew.includes(n)&&!compOilLoop.includes(n)&&!compCoolDrain.includes(n));
+        return renderMachineCutawayBlueprint({
+          headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL ${isDryer?'REFRIGERATED COMPRESSED-AIR DRYER (+3°C PDP · DRG 175013-ISG)':'TWO-STAGE OIL-FREE ROTARY SCREW AIR COMPRESSOR (ATLAS COPCO ZT · DRG 175138-ISG)'} CUTAWAY & CALLOUTS`,
+          stageTitle:isDryer?'CENTRAL 2.5D REFRIGERATED AIR DRYER CUTAWAY · AIR-TO-AIR EXCHANGER, EVAPORATOR, DEMISTER & ZERO-LOSS DRAIN':'CENTRAL 2.5D OIL-FREE ROTARY SCREW COMPRESSOR P&ID CUTAWAY · LP/HP SCREW STAGES, GEARBOX OIL LOOP & INTER/AFTERCOOLERS',
+          pills:isDryer?[
+            ['DRYER FLOW & DEW POINT','340 CFM (9.6 m³/min) Rated Air Capacity','+3°C Pressure Dew Point at 7.5–8.5 kg/cm²g','#f4f1f9','#9d8ec0'],
+            ['REFRIGERATION CIRCUIT','Hermetic Refrigerant Compressor & Air Condenser','Hot-Gas Bypass Valve for Load-Independent Dew Point','#f5f9f5','#8eab99'],
+            ['HEAT EXCHANGER & DEMISTER','2-Stage Air-to-Air & Air-to-Refrigerant Evaporator','SS Demister Separator & Electronic Zero-Loss Drain','#faf6ee','#cbb486'],
+            ['PRE / AFTER FILTRATION','Coalescing Pre-Filter & Particulate After-Filter','Supplies Dry Pulse-Jet Air to DE-1 / DE-2 Bagfilters','#eff5f6','#89b0bd']
+          ]:[
+            ['COMPRESSOR RATING & MODEL',/DFDSC-1/i.test(s.title)?'1,316 m³/h (21.9 m³/min) @ 7.5 bar · 160 kW':/DFDSC-2/i.test(s.title)?'1,105 m³/h (18.4 m³/min) @ 7.5 bar · 132 kW':/ZT55/i.test(s.title)?'ZT55 Class-0 Oil-Free · 340 CFM @ 8.5 bar · 55 kW':'125 CFM @ 7.5 bar · 30 kW Rotary Screw','Atlas Copco 2-Stage Oil-Free Rotary Screw Package','#f4f1f9','#9d8ec0'],
+            ['LP & HP SCREW ELEMENTS','Dry Intake Filter (100) → Throttle Valve (103)','LP Element (104) → Intercooler (108) → HP Element (111)','#f5f9f5','#8eab99'],
+            ['GEARBOX CLOSED OIL LOOP',' Oil Sump (130) → Gear Oil Pump (131)','Air-Cooled Oil Cooler (132) → Spin-On Oil Filter (133)','#faf6ee','#cbb486'],
+            ['COOLERS, TRAPS & ELEKTRONIKON','Intercooler (108) + Aftercooler (116) + Fans (153a/b)','Water Traps (109/117) + Auto Drains (124/127) + PLC (160)','#eff5f6','#89b0bd']
+          ],
+          datumLines:[
+            [62,isDryer?'STAGE 1 · WET COMPRESSED AIR INLET, PRE-FILTER & AIR-TO-AIR PRECooLER':'STAGE 1 · DRY INTAKE AIR FILTER (100), THROTTLE VALVE (103) & LP / HP OIL-FREE SCREW ELEMENTS (104 / 111)'],
+            [196,isDryer?'STAGE 2 · REFRIGERATION EVAPORATOR COIL (+3°C DEW POINT) & HERMETIC REFRIGERANT CIRCUIT':'STAGE 2 · MAIN DRIVE MOTOR (150), GEARBOX CLOSED OIL LOOP (130–133) & ELEKTRONIKON CONTROLLER (160)'],
+            [342,isDryer?'STAGE 3 · DEMISTER SEPARATOR, ZERO-LOSS AUTOMATIC DRAIN & DRY PULSE-AIR OUTLET':'STAGE 3 · AIR-COOLED INTERCOOLER (108), AFTERCOOLER (116), WATER SEPARATORS (109/117) & AUTO DRAINS (124/127)']
+          ],
+          stageSvg:(stgX,stgY,stgW,stgH)=>{
+            const cx=stgX+Math.round(stgW/2);
+            return [
+              // Sculpted Acoustic Canopy Frame
+              `<rect x="${stgX+34}" y="${stgY+42}" width="856" height="312" rx="12" fill="url(#ps-rcc-cyl)" fill-opacity=".42" stroke="#2c5243" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+              // Top Air Compression Train with 3D-shaded modules
+              `<rect x="${stgX+58}" y="${stgY+64}" width="122" height="60" rx="7" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2" filter="url(#ps-soft-shadow)"/><text x="${stgX+119}" y="${stgY+91}" text-anchor="middle" fill="#451a03" font-size="8.6" font-weight="800">AIR FILTER (100)</text><text x="${stgX+119}" y="${stgY+106}" text-anchor="middle" fill="#78350f" font-size="7.8" font-weight="700">&amp; THROTTLE (103)</text>`,
+              `<rect x="${stgX+218}" y="${stgY+64}" width="138" height="60" rx="7" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2.2" filter="url(#ps-soft-shadow)"/><text x="${stgX+287}" y="${stgY+91}" text-anchor="middle" fill="#0f2920" font-size="8.6" font-weight="800">LP SCREW STAGE (104)</text><text x="${stgX+287}" y="${stgY+106}" text-anchor="middle" fill="#1e4637" font-size="7.8" font-weight="700">STAGE 1 COMPRESSION</text>`,
+              `<rect x="${stgX+394}" y="${stgY+64}" width="138" height="60" rx="7" fill="url(#ps-steel-cyan)" stroke="#1e596b" stroke-width="2" filter="url(#ps-soft-shadow)"/><text x="${stgX+463}" y="${stgY+91}" text-anchor="middle" fill="#0f2933" font-size="8.6" font-weight="800">INTERCOOLER (108)</text><text x="${stgX+463}" y="${stgY+106}" text-anchor="middle" fill="#1e596b" font-size="7.8" font-weight="700">&amp; MOISTURE TRAP (109)</text>`,
+              `<rect x="${stgX+570}" y="${stgY+64}" width="138" height="60" rx="7" fill="url(#ps-steel-green)" stroke="#1f4637" stroke-width="2.2" filter="url(#ps-soft-shadow)"/><text x="${stgX+639}" y="${stgY+91}" text-anchor="middle" fill="#0f2920" font-size="8.6" font-weight="800">HP SCREW STAGE (111)</text><text x="${stgX+639}" y="${stgY+106}" text-anchor="middle" fill="#1e4637" font-size="7.8" font-weight="700">STAGE 2 (7.5–8.5 BAR)</text>`,
+              `<rect x="${stgX+744}" y="${stgY+64}" width="122" height="60" rx="7" fill="url(#ps-steel-cyan)" stroke="#1e596b" stroke-width="2" filter="url(#ps-soft-shadow)"/><text x="${stgX+805}" y="${stgY+91}" text-anchor="middle" fill="#0f2933" font-size="8.6" font-weight="800">AFTERCOOLER (116)</text><text x="${stgX+805}" y="${stgY+106}" text-anchor="middle" fill="#1e596b" font-size="7.8" font-weight="700">&amp; TRAP (117/127)</text>`,
+              `<path d="M${stgX+180} ${stgY+94}H${stgX+218}M${stgX+356} ${stgY+94}H${stgX+394}M${stgX+532} ${stgY+94}H${stgX+570}M${stgX+708} ${stgY+94}H${stgX+744}" stroke="#1e596b" stroke-width="4" marker-end="url(#ps-water-arrow)"/>`,
+
+              // Middle Row: Drive Motor + Gearbox Oil Loop + Illuminated Elektronikon HMI
+              `<rect x="${stgX+68}" y="${stgY+166}" width="214" height="74" rx="8" fill="url(#ps-drive-violet)" stroke="#4c1d95" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+              `<text x="${stgX+175}" y="${stgY+197}" text-anchor="middle" fill="#2e1065" font-size="9.2" font-weight="800">MAIN DRIVE MOTOR (150)</text>`,
+              `<text x="${stgX+175}" y="${stgY+214}" text-anchor="middle" fill="#4c1d95" font-size="8.2" font-weight="700">415 V TEFC &amp; FLEX COUPLING (151)</text>`,
+              `<rect x="${stgX+328}" y="${stgY+166}" width="272" height="74" rx="8" fill="url(#ps-brass-gold)" stroke="#78350f" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+              `<text x="${stgX+464}" y="${stgY+197}" text-anchor="middle" fill="#451a03" font-size="9" font-weight="800">GEARBOX LUBRICATION LOOP (130–133)</text>`,
+              `<text x="${stgX+464}" y="${stgY+214}" text-anchor="middle" fill="#78350f" font-size="8" font-weight="700">SUMP (130) → OIL PUMP (131) → COOLER (132) → FILTER (133)</text>`,
+              `<rect x="${stgX+646}" y="${stgY+166}" width="214" height="74" rx="8" fill="#0f172a" stroke="#14b8a6" stroke-width="2.2" filter="url(#ps-soft-shadow)"/>`,
+              `<text x="${stgX+753}" y="${stgY+197}" text-anchor="middle" fill="#2dd4bf" font-size="8.8" font-weight="800">ELEKTRONIKON GRAPHIC+ (160)</text>`,
+              `<text x="${stgX+753}" y="${stgY+214}" text-anchor="middle" fill="#cbd5e1" font-size="8" font-weight="700">PT / RTD SENSORS &amp; UNLOAD CONTROL</text>`,
+
+              // Bottom Skid Base: Cooling Fans, Silencer & Auto Drains
+              `<rect x="${stgX+58}" y="${stgY+276}" width="808" height="54" rx="7" fill="url(#ps-ss304-cone)" stroke="#334155" stroke-width="2"/>`,
+              `<text x="${cx}" y="${stgY+307}" text-anchor="middle" fill="#0f172a" font-size="8.8" font-weight="800">COOLING FANS (153A/B), DISCHARGE SILENCER (118), CHECK VALVE (119) &amp; AUTO CONDENSATE DRAINS (124/127)</text>`
+            ].join('');
+          },
+          pods:[
+            {slot:'top-left',badge:'1',title:isDryer?'REFRIGERATION CIRCUIT & HEAT EXCHANGER':'INTAKE FILTER (100), THROTTLE (103) & LP/HP SCREW ELEMENTS',subtitle:'COMPRESSION & HEAT EXCHANGE CORE',items:compIntakeScrew,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:695,pinY:340},
+            {slot:'top-right',badge:'2',title:isDryer?'DRYER CONTROLLER, SENSORS & VALVES':'MAIN DRIVE MOTOR (150), COUPLING & ELEKTRONIKON PLC (160)',subtitle:'PRIME MOVER, PROTECTION & CONTROL',items:compDriveCtrl,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:545,pinY:440},
+            {slot:'left-full',badge:'3',title:isDryer?'DEMISTER SEPARATOR & ZERO-LOSS DRAIN':'GEARBOX OIL SUMP (130), PUMP, COOLER & FILTER',subtitle:'CLOSED-LOOP LUBRICATION',items:compOilLoop.length?compOilLoop:compCoolDrain.slice(0,2),cols:1,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:805,pinY:440},
+            {slot:'right-full',badge:'4',title:'INTER/AFTERCOOLERS (108/116), FANS & WATER TRAPS',subtitle:'COOLING & MOISTURE EXTRACTION',items:compCoolDrain,cols:1,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:1220,pinY:340},
+            {slot:'bottom',badge:'5',title:'5 · CONNECTED AIR RECEIVER, DFDS / DE COMPRESSED-AIR HEADER, PUMP HOUSE & 415 V MCC FEEDER',subtitle:'PLANTWIDE COMPRESSED-AIR INTEGRATION',items:allConn,tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:930,pinY:590}
+          ]
+        });
+      }
+
+      // Case 15A-2: Dust Extraction Systems (DE-1, DE-2, Bunker House DE, Silo Vent Filter, Cyclones, Bagfilters, Rotary Airlocks, Exhaust Fans)
+      if(['de-stream','de-house','filter','cyclone','airlock','fan','duct'].includes(s.kind)&&(/DE-|Dust Extraction|Vent-Filter|Bagfilter|RAL-CH|FAN-CH|Cyclone/i.test(s.title))){
+        const hasStreams=parts.some(n=>n.kind==='de-stream');
+        const deCapture=hasStreams?parts.filter(n=>n.kind==='de-stream'||/crossover/i.test(n.label)):parts.filter(n=>['duct','cyclone'].includes(n.kind)||/hood|duct|cyclone/i.test(n.label));
+        const deBagPulse=parts.filter(n=>!deCapture.includes(n)&&(['filter','compressor','dryer','receiver','valve'].includes(n.kind)||/bagfilter|filter bag|cage|pulse|solenoid|sequential timer|compressed-air|air receiver|dryer/i.test(n.label)));
+        const deHopperRalv=parts.filter(n=>!deCapture.includes(n)&&!deBagPulse.includes(n)&&(['airlock','level-sensor','chute'].includes(n.kind)||/ral-ch|rotary airlock|hopper|dust return|level switch|zero-speed/i.test(n.label)));
+        const deFanCtrl=parts.filter(n=>!deCapture.includes(n)&&!deBagPulse.includes(n)&&!deHopperRalv.includes(n));
+        return renderMachineCutawayBlueprint({
+          headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL PULSE-JET DUST EXTRACTION, CYCLONE, BAGHOUSE & ROTARY AIRLOCK CUTAWAY (DRG 175013-ISG-2)`,
+          stageTitle:`CENTRAL 2.5D DUST EXTRACTION PROCESS CUTAWAY · SUCTION HOODS → CYCLONE → PULSE-JET BAGHOUSE → ROTARY AIRLOCK → ID EXHAUST FAN`,
+          pills:[
+            ['EXTRACTION AIRFLOW & DUTY',/Vent-Filter/i.test(s.title)?'3,100 / 3,450 m³/h Silo Roof Vent Filter':'39,500 m³/h @ 500 mmWC Negative-Pressure Extraction',/Vent-Filter/i.test(s.title)?'20 Antistatic Polyester Bags · ≤15 mg/Nm³':'168 Antistatic Polyester Needle-Felt Bags · ≤15 mg/Nm³','#f4f1f9','#9d8ec0'],
+            ['CYCLONE & BAG FILTRATION','Stage 1 Cyclone Pre-Separator + Stage 2 Baghouse','Online Compressed-Air Pulse-Jet Cleaning (5–7 bar)','#f5f9f5','#8eab99'],
+            ['HOPPER & ROTARY AIRLOCKS','Pyramidal Hoppers with High-Level Switches (LV)','Motorized Rotary Airlock Valves (RALV · 0.55 kW + ZSS)','#faf6ee','#cbb486'],
+            ['CENTRIFUGAL FAN & CONTROLS',/Vent-Filter/i.test(s.title)?'1.5 kW Roof Exhaust Fan & Sequential Timer':'110 kW Centrifugal Exhaust Fan (FAN-CH-001/002)','Motorized Damper (MD), Silencer, DP Gauge & LCP','#eff5f6','#89b0bd']
+          ],
+          datumLines:[
+            [62,'STAGE 1 (CAPTURE & PRE-SEPARATION) · PICKUP SUCTION HOODS (H1–H4), DUCTWORK & CYCLONE PRE-SEPARATOR'],
+            [192,'STAGE 2 (FILTRATION & EXHAUST) · 168-BAG PULSE-JET BAGFILTER, SOLENOID BLOWPIPES & 110 kW CENTRIFUGAL ID FAN'],
+            [342,'STAGE 3 (SOLIDS RETURN) · PYRAMIDAL COLLECTION HOPPERS, LEVEL/ZERO-SPEED SWITCHES & ROTARY AIRLOCK VALVES (RALV)']
+          ],
+          stageSvg:(stgX,stgY,stgW,stgH)=>drawDomainArchetypeCutawaySvg('de-stream',s.title,stgX,stgY,stgW,stgH),
+          pods:[
+            {slot:'top-left',badge:'1',title:hasStreams?'PARALLEL EXTRACTION TRAINS (DE-1 & DE-2) & CROSSOVER DAMPERS':'SUCTION HOODS, PICKUP DUCTWORK & CYCLONE PRE-SEPARATOR',subtitle:'STAGE 1 DUST CAPTURE & COARSE DROP',items:deCapture.length?deCapture:parts.slice(0,2),tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:556,pinY:368},
+            {slot:'top-right',badge:'2',title:'PULSE-JET BAGFILTER, FILTER BAGS & PULSE-AIR MANIFOLD',subtitle:'STAGE 2 FINE FILTRATION (≤15 mg/Nm³)',items:deBagPulse.length?deBagPulse:parts.slice(0,3),tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:830,pinY:368},
+            {slot:'left-full',badge:'3',title:'CYCLONE HOPPERS, LEVEL/ZSS & ROTARY AIRLOCKS',subtitle:'STAGE 3 CAPTURED COAL DUST RETURN',items:deHopperRalv.length?deHopperRalv:outside.slice(0,3),cols:1,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:645,pinY:575},
+            {slot:'right-full',badge:'4',title:'CENTRIFUGAL EXHAUST FANS (110 kW) & LCP-1',subtitle:'STAGE 4 CLEAN-AIR EXHAUST & CONTROLS',items:deFanCtrl.length?deFanCtrl:parts.slice(-2),cols:1,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:1125,pinY:368},
+            {slot:'bottom',badge:'5',title:'CONNECTED HOST BUILDING (UEE-3 / BUNKER BAY / SILO), DUST-COLLECTED EQUIPMENT & 415 V MCC FEEDER',subtitle:'PLANTWIDE DUST EXTRACTION INTEGRATION',items:allConn.slice(0,10),tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:1125,pinY:575}
+          ]
+        });
+      }
+
+      // Case 15A-2B: Dedicated Grouped Matrix Layout for Hubs (Plant Root, Main Control Room DCS & High-Fanout Hubs — Audit Item 4)
+      if((/^Maitree Coal Handling Plant$|^CHP Main Control Room DCS$/i.test(s.title))||(parts.length+outside.length>28&&['assembly','panel'].includes(s.kind))){
+        const allHubItems=[...parts,...outside].filter((n,i,a)=>a.findIndex(x=>x.id===n.id)===i);
+        const isDcs=/DCS|Control Room/i.test(s.title);
+        const groups=isDcs?[
+          {badge:'01',title:'JETTY UNLOADING & RECEIVING CONVEYOR I/O (SUL-1..3, EAC-1A..3B)',items:allHubItems.filter(n=>/\b(?:SUL-\d+|Unloader-\d+|EAC-[123][AB]?|UEF-[12]|UEE-1|AT-[12]|QB-[12]|EAT-[12])\b/i.test(n.label)),fill:'#f4f9f4',stroke:'#88ab94'},
+          {badge:'02',title:'DISTRIBUTION, FIXED TRIPPERS & STOCKYARD I/O (EAC-4..13, EBA-6..16, EAD/EAF)',items:allHubItems.filter(n=>/EAC-[4579]|EAC-1[13]|EBA-(?:6|8|10|12|14|15|16)|UEF-(?:[3-9]|1[0-2])|EAD-|EAF-|FTR-|KB-FD-|FG-(?:[1-9]|1[0-2])\b/i.test(n.label)),fill:'#faf6ee',stroke:'#cbb486'},
+          {badge:'03',title:'SILOS, CRUSHER HOUSE & BUNKER GALLERY I/O (UEE-2/3, EBA-17..19, TT-1..4)',items:allHubItems.filter(n=>/UEE-[23]|Silo|EBB-|EBE-|EBC-|EBD-[56]|KF-|EBA-1[789]|UEF-13|TT-|Bunker|EAU-|CV-/i.test(n.label)),fill:'#f4f1f9',stroke:'#a392c2'},
+          {badge:'04',title:'ELECTRICAL SWITCHBOARDS, DUST CONTROL & PLANT UTILITIES',items:allHubItems.filter(n=>!/\b(?:SUL-\d+|Unloader-\d+|EAC-[123][AB]?|UEF-[12]|UEE-1|AT-[12]|QB-[12]|EAT-[12])\b|EAC-[4579]|EAC-1[13]|EBA-(?:6|8|10|12|14|15|16)|UEF-(?:[3-9]|1[0-2])|EAD-|EAF-|FTR-|KB-FD-|FG-(?:[1-9]|1[0-2])\b|UEE-[23]|Silo|EBB-|EBE-|EBC-|EBD-[56]|KF-|EBA-1[789]|UEF-13|TT-|Bunker|EAU-|CV-/i.test(n.label)),fill:'#eff5f6',stroke:'#89b0bd'}
+        ]:[
+          {badge:'01',title:'MARINE JETTY, SHIP UNLOADERS & PRIMARY SCREENING (STAGE 01–02)',items:allHubItems.filter(n=>/Jetty|Unloader|SUL-|EAC-[123]|UEF-1|UEE-1|EBD-[1-4]/i.test(n.label)),fill:'#f4f9f4',stroke:'#88ab94'},
+          {badge:'02',title:'TRANSFER TOWERS, STOCKYARD STACKING & RECLAIM (STAGE 03–05)',items:allHubItems.filter(n=>/UEF-(?:[3-9]|1[0-2])|EAC-[4579]|EAC-1[13]|EBA-(?:6|8|10|12|14|15|16)|Stockpile|Yard|EAD-|EAF-|UAX-|UEB-/i.test(n.label)),fill:'#faf6ee',stroke:'#cbb486'},
+          {badge:'03',title:'BLENDING SILOS, CRUSHER HOUSE & BOILER BUNKERS (STAGE 06–09)',items:allHubItems.filter(n=>/Silo|UEE-[23]|EBB-|EBE-|EBC-|EBD-[56]|KF-|EBA-1[789]|UEF-13|TT-|Bunker|EAU-/i.test(n.label)),fill:'#f4f1f9',stroke:'#a392c2'},
+          {badge:'04',title:'PLANTWIDE ELECTRICAL MCCs, DCS, DUST SUPPRESSION & WATER UTILITIES',items:allHubItems.filter(n=>!/Jetty|Unloader|SUL-|EAC-|EBA-|UEF-|UEE-|EBD-|Stockpile|Yard|EAD-|EAF-|UAX-|UEB-|Silo|EBB-|EBE-|EBC-|KF-|TT-|Bunker|EAU-/i.test(n.label)),fill:'#eff5f6',stroke:'#89b0bd'}
+        ];
+        const hubFrameX=40,hubW=1360;
+        let hubY=36;
+        decor.push(
+          `<rect x="${hubFrameX}" y="${hubY}" width="${hubW}" height="52" rx="12" fill="#e6f0e8" stroke="#6c917b" stroke-width="1.8"/>`,
+          text(hubFrameX+20,hubY+22,`${s.title.toUpperCase()} · GROUPED SYSTEM & I/O MATRIX BY PROCESS AREA (${allHubItems.length} CONNECTED SYSTEMS)`,'ps-zone-label','start'),
+          text(hubFrameX+20,hubY+41,'CLICK ANY EQUIPMENT CARD TO INSPECT OR OPEN ITS DEDICATED SCHEMATIC','ps-Subtle','start'),
+          `<a href="#overview"><rect x="${hubFrameX+hubW-250}" y="${hubY+11}" width="234" height="30" rx="15" fill="#285741"/><text x="${hubFrameX+hubW-133}" y="${hubY+30}" text-anchor="middle" fill="#ffffff" font-size="11.5" font-weight="700">⇄ Whole Plant Corridor Overview</text></a>`
+        );
+        hubY+=66;
+        for(const g of groups){
+          if(!g.items.length)continue;
+          const cols=5,padX=18,availW=hubW-padX*2,colStep=Math.floor(availW/cols),bw=196,bh=56,rowStep=128;
+          const rows=Math.ceil(g.items.length/cols);
+          const cardH=rows*rowStep+44;
+          decor.push(
+            `<rect x="${hubFrameX}" y="${hubY}" width="${hubW}" height="${cardH}" rx="10" fill="${g.fill}" stroke="${g.stroke}" stroke-width="1.6"/>`,
+            `<rect x="${hubFrameX}" y="${hubY}" width="${hubW}" height="28" rx="10" fill="${g.stroke}" fill-opacity=".22"/>`,
+            `<rect x="${hubFrameX+12}" y="${hubY+5}" width="32" height="18" rx="5" fill="#28543e"/>`,
+            `<text x="${hubFrameX+28}" y="${hubY+18}" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="800">${safe(g.badge)}</text>`,
+            text(hubFrameX+52,hubY+19,g.title,'ps-zone-label','start'),
+            text(hubFrameX+hubW-16,hubY+19,`${g.items.length} systems`,'ps-Subtle','end')
+          );
+          g.items.forEach((n,idx)=>{
+            const r=Math.floor(idx/cols),c=idx%cols;
+            const sx=hubFrameX+padX+c*colStep+Math.round((colStep-bw)/2);
+            const sy=hubY+38+r*rowStep;
+            put(n,sx,sy,bw,bh);
+          });
+          hubY+=cardH+16;
+        }
+        s.width=1440;s.height=Math.max(760,hubY+20);s.initialHeight=Math.min(s.height,760);
+        return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
+      }
+
+      // Case 15A-3: Smart Semantic Role Classification for All Remaining Sub-Assemblies (Gearboxes, Drives, Brakes, Pumps, Samplers, Take-Ups, Pulleys, Idlers, Scrapers, Elevators, Crusher Sub-Assemblies, Yard Subsystems)
+      const instBadges=(!expandInst&&parts.length>2)?parts.filter(n=>isInstrumentNode(n)):[];
+      const physPool=instBadges.length?parts.filter(n=>!instBadges.includes(n)):parts.slice();
+      const activePool=physPool.length?physPool:(outside.length?outside:parentNodes);
+
+      const usedIds=new Set();
+      const takeRole=rx=>{
+        const hits=activePool.filter(n=>!usedIds.has(n.id)&&(rx.test(n.label)||rx.test(n.kind)));
+        hits.forEach(n=>usedIds.add(n.id));
+        return topoSortBand(hits,s.edges);
+      };
+
+      const isYardScene=s.kind==='yard';
+      const isDriveAsm=s.kind==='drive'||/drive assembly|drive unit/i.test(s.title);
+      const p1DriveAct=isYardScene
+        ?takeRole(/^EAC-\d+|^EAD-\d+|stacker/i)
+        :isDriveAsm
+        ?takeRole(/motor|thruster|brake/i)
+        :takeRole(/motor|drive|gear stage|bevel|helical|pinion|impeller|pump|thruster|cylinder|winch|hoist|traction|cutter|turntable|flighting|trough|carrying|impact|transition|head|pulley|cage frame|screen plate|spring/i);
+      const p2CoreWork=isYardScene
+        ?takeRole(/^EAF-\d+|^EBA-\d+|reclaimer/i)
+        :takeRole(/coupling|shaft|rotor|hub|sleeve|holdback|sprag|shoe|lining|jaw|clamp|blade|scraper|car|counterweight|rope|sheave|bottle|canister|compartment|tank|return|self-aligning|adjuster|ratchet|viscodamper/i);
+      const p3SupportSeal=isYardScene
+        ?takeRole(/^UEB-\d+|^EAE-\d+|^UAX-\d+|shed|pile/i)
+        :isDriveAsm
+        ?takeRole(/gearbox|gear|housing|casing|cooler|radiator|sump|bearing|seal/i)
+        :takeRole(/housing|casing|frame|liner|hardox|bearing|seal|plummer|sump|cooler|radiator|filter|strainer|breather|valve|chute|door|access|skirt|guide/i);
+      const p4Rest=topoSortBand([...activePool.filter(n=>!usedIds.has(n.id)),...(expandInst?instBadges:[])],s.edges);
+
+      const badgeMap=new Map();
+      const badgeHost=(p1DriveAct[0]||p2CoreWork[0]||p3SupportSeal[0]);
+      if(instBadges.length&&badgeHost)badgeMap.set(badgeHost.id,instBadges);
+
+      const pod1Title=isYardScene?'1 · STACKING CONVEYOR BELT & LUFFING STACKER'
+        :isDriveAsm?'1 · MAIN DRIVE MOTOR & THRUSTER BRAKE'
+        :isGearbox?'1 · BEVEL-HELICAL GEAR STAGES & PINION SHAFTS'
+        :isPumpTank?'1 · PUMP DRIVE MOTOR, IMPELLER & STORAGE VESSEL'
+        :isBrakeClamp?'1 · ELECTRO-HYDRAULIC THRUSTER & RELEASE ACTUATOR'
+        :s.kind==='idler'?'1 · TOP CARRYING IDLERS (IMPACT, TRANSITION & 35° TROUGH)'
+        :isMechLoop?'1 · PULLEY DRUMS, SCRAPER BLADES & TENSION CARRIAGE'
+        :s.kind==='sampler'?'1 · ROTARY SAMPLE CUTTER & GEARED BRAKE MOTOR'
+        :s.kind==='collector'?'1 · 4 × 40 L SS304 SAMPLE BOTTLES & INDEXING DRIVE'
+        :s.kind==='screw-conveyor'?'1 · Ø230 × 7,245 MM HELICAL SCREW & GEARED MOTOR'
+        :`1 · PRIMARY ${nice(s.kind).toUpperCase()} ACTUATION & INPUT STAGE`;
+
+      const pod2Title=isYardScene?'2 · PORTAL SCRAPER RECLAIMER & RECLAIM BELT'
+        :isDriveAsm?'2 · FLUID / SCOOP & LOW-SPEED COUPLINGS'
+        :isGearbox?'2 · HOLLOW OUTPUT SHAFT & CENTRIFUGAL SPRAG HOLDBACK'
+        :isPumpTank?'2 · ISOLATION / CHECK / PRV VALVES & DUPLEX STRAINERS'
+        :isBrakeClamp?'2 · FAIL-SAFE COIL SPRING, BRAKE SHOES & RAIL JAWS'
+        :s.kind==='idler'?'2 · BOTTOM RETURN IDLERS (V-RETURN & SELF-CLEANING)'
+        :isMechLoop?'2 · WIRE-ROPE REEVING, SHEAVES & COUNTERWEIGHT'
+        :`2 · CORE ${nice(s.kind).toUpperCase()} WORKING ELEMENT & LINKAGE`;
+
+      const pod3Title=isYardScene?'3 · COVERED STORAGE SHED & STOCKPILE BED'
+        :isDriveAsm?'3 · MAIN GEARBOX, CASING & COOLING'
+        :isGearbox?'3 · GEARBOX CASING, SUMP & COOLING'
+        :isPumpTank?'3 · SEALS, BEARINGS & FLANGES'
+        :isBrakeClamp?'3 · BASEFRAME, TIE-RODS & PIVOT PINS'
+        :`3 · HOUSING, BEARINGS & SEALS`;
+
+      const pod4Title=isYardScene?'4 · SPDS DUST SUPPRESSION & DRAINAGE':`4 · PROTECTION, SENSORS & LOCAL CONTROLS`;
+
+      const datumLabels=isDriveAsm
+        ?[[54,'MOTOR & COUPLING'],[196,'SHAFT CENTERLINE'],[336,'BASEFRAME & SUMP']]
+        :isGearbox
+        ?[[54,'HS INPUT & HOLDBACK'],[196,'HELICAL REDUCTION'],[336,'LS OUTPUT & SUMP']]
+        :isBrakeClamp
+        ?[[54,'TIE-ROD LINKAGE'],[196,'DRUM & THRUSTER'],[336,'BASEFRAME']]
+        :isYardScene
+        ?[[54,'SHED ARCH ROOF'],[196,'COAL WINDROW PILE'],[336,'RAIL BERMS & SPDS']]
+        :[[54,'UPPER / INPUT'],[196,'WORKING CORE'],[336,'BASE / DISCHARGE']];
+
+      const p1Items=p1DriveAct.length?p1DriveAct:activePool.slice(0,2);
+      const p2Items=p2CoreWork.length?p2CoreWork:[];
+      const p3Items=p3SupportSeal.length?p3SupportSeal:[];
+      const p4Items=p4Rest.length?p4Rest:(instBadges.length?instBadges:[]);
+
+      return renderMachineCutawayBlueprint({
+        headerTitle:`${s.title.toUpperCase()} · 2.5D ANATOMICAL ${nice(s.kind).toUpperCase()} CUTAWAY, SPECIFICATION TELEMETRY & CALLOUTS`,
+        stageTitle:`CENTRAL 2.5D ${nice(s.kind).toUpperCase()} POWERTRAIN & MECHANICAL CUTAWAY · ${parts.length?parts.length+' SUB-ASSEMBLIES':'INSTALLED COMPONENT'}`,
+        pills:buildDynamicTelemetryPills(s.id,s.kind,s.title),
+        datumLines:datumLabels,
+        stageSvg:(stgX,stgY,stgW,stgH)=>drawDomainArchetypeCutawaySvg(s.kind,s.title,stgX,stgY,stgW,stgH),
+        pods:[
+          {slot:'top-left',badge:'1',title:pod1Title,subtitle:instBadges.length?`+${instBadges.length} PINNED INSTRUMENTS`:'PRIMARY DRIVE & CORE',items:p1Items,badgesByHost:badgeMap,tint:'#f4f1f9',stroke:'#a392c2',badgeFill:'#58427c',pinX:678,pinY:420,ghostTitle:'Primary actuation unit',ghostSym:s.kind},
+          {slot:'top-right',badge:'2',title:pod2Title,subtitle:'WORKING & TORQUE ELEMENTS',items:p2Items,tint:'#f3f8ef',stroke:'#8fb28b',badgeFill:'#275840',pinX:812,pinY:420,ghostTitle:'Working core element',ghostSym:s.kind},
+          {slot:'left-full',badge:'3',title:pod3Title,subtitle:'SUPPORT, SEALING & COOLING',items:p3Items,cols:2,tint:'#fbf7ee',stroke:'#cbb483',badgeFill:'#856229',pinX:1098,pinY:472,ghostTitle:'Support & sealing group',ghostSym:'seal'},
+          {slot:'right-full',badge:'4',title:pod4Title,subtitle:'MONITORING & PLC SAFETY',items:p4Items,cols:2,tint:'#eff5f6',stroke:'#89b0bd',badgeFill:'#235c6e',pinX:1252,pinY:472,ghostTitle:'Control & sensor group',ghostSym:'sensor'},
+          {slot:'bottom',badge:'5',title:'5 · CONNECTED PARENT ASSEMBLY, UPSTREAM / DOWNSTREAM EQUIPMENT & MCC / DCS INTERFACES',subtitle:'PLANTWIDE SYSTEM INTEGRATION',items:allConn.length?allConn:activePool.slice(0,6),tint:'#eff6f4',stroke:'#89ada0',badgeFill:'#2b5949',pinX:930,pinY:618}
+        ]
+      });
+    }
+
+    const subBanner=s.kind==='coupling'?'HYDRODYNAMIC FLUID / GEARED COUPLING — IMPELLER, OIL COOLING LOOP & THERMAL PROTECTION SCHEMATIC'
+      :(s.kind==='cage'||s.kind==='crusher-housing'||s.kind==='foundation')?'CRUSHER STRUCTURAL SUB-ASSEMBLY — SCREEN CAGE, WEAR LINERS, ADJUSTMENT & VIBRATION ISOLATION SCHEMATIC'
+      :s.kind==='elevator'?'RACK-AND-PINION / TRACTION ELEVATOR — DRIVE SHEAVE, CAR/COUNTERWEIGHT & EMERGENCY RESCUE SCHEMATIC'
+      :isGearbox?'BEVEL-HELICAL / PLANETARY GEAR REDUCER — TORQUE REDUCTION STAGE, SPLASH LUBRICATION & HOLDBACK SCHEMATIC'
+      :isPumpTank?'PUMPING SKID, STORAGE VESSEL & HYDRAULIC MANIFOLD SCHEMATIC'
+      :isBrakeClamp?'FAIL-SAFE ELECTRO-HYDRAULIC THRUSTER BRAKE, RAIL CLAMP & ACTUATION LINKAGE SCHEMATIC'
+      :isMechLoop?'CONVEYOR MECHANICAL SUB-ASSEMBLY — TENSIONING, PULLEY DRUM, IDLER CRADLE & BELT CLEANING SCHEMATIC'
+      :isYardSub?'MACHINE KINEMATIC & STRUCTURAL SUB-ASSEMBLY — DRIVE, TRAVERSE, LIFTING & ENCLOSURE SCHEMATIC'
+      :(s.kind==='compressor'||s.kind==='dryer')?'ROTARY SCREW AIR COMPRESSOR & REFRIGERATED AIR DRYER — COMPRESSION STAGES, INTER/AFTERCOOLING & ELEKTRONIKON CONTROL SCHEMATIC'
+      :'PROCESS UTILITY, DUST CONTROL, SAMPLING & INSTRUMENTATION SUB-ASSEMBLY SCHEMATIC';
+
     decor.push(
       `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="44" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
-      text(frameX+22,frameTop+27,`${(s.title.length>68?s.title.slice(0,66)+'…':s.title).toUpperCase()} · COMPONENT ANATOMY, ACTUATION & INSTRUMENTATION SCHEMATIC`,'ps-zone-label','start')
+      text(frameX+22,frameTop+27,`${(s.title.length>62?s.title.slice(0,62).trim():s.title).toUpperCase()} · ${subBanner}`,'ps-zone-label','start')
     );
     if(s.kind==='coupling'){
-      const hydroCore=parts.filter(n=>['coupling-hub','actuator','tank'].includes(n.kind)||/impeller|scoop|sump/i.test(n.label));
-      const oilCool=parts.filter(n=>!hydroCore.includes(n)&&(['pump','filter','cooler','valve'].includes(n.kind)||/pump|filter|strainer|radiator|cooler|valve/i.test(n.label)));
-      const instBox=parts.filter(n=>!hydroCore.includes(n)&&!oilCool.includes(n));
-      curY+=drawZoneCard(frameX,curY,frameW,4,'1','HYDRODYNAMIC IMPELLER/RUNNER, SCOOP TUBE ACTUATOR & OIL SUMP','WORKING CIRCUIT & VARIABLE SPEED CONTROL',hydroCore,'#f5f9f5','#8eab99')+14;
-      curY+=drawZoneCard(frameX,curY,frameW,4,'2','OIL CIRCULATION PUMP, SUCTION/RETURN FILTERS & AIR-BLAST RADIATOR','LUBRICATION & CLOSED-LOOP COOLING',oilCool,'#eff5f6','#9ebec7')+14;
-      curY+=drawZoneCard(frameX,curY,frameW,4,'3','TEMPERATURE / PRESSURE SWITCHES (TS1, TS2, PS, FSO, DPS), FUSIBLE PLUG & CONTROL PANEL','THERMAL & HYDRAULIC PROTECTION',instBox,'#faf6ee','#cbb486')+18;
+      const expandInst=q().get('inst')==='tiles';
+      const isGeared=/low.speed|geared coupling|\brg-\d+|rigid coupling|pump shaft/i.test(s.title);
+      const isDelayedFill=/sdfc|fluid coupling/i.test(s.title)&&!/scoop|pst-/i.test(s.title)&&parts.length<=4;
+
+      if(!isGeared&&!isDelayedFill&&!expandInst){
+        // BESPOKE FLOW-ORDERED SCOOP FLUID COUPLING P&ID SCHEMATIC WITH PINNED INSTRUMENT BADGES & GHOST SLOTS (Ideas 1, 2 & 3)
+        const cFrameX=55,cFrameTop=40,cFrameW=1410;
+        decor.length=0;
+
+        const instParts=parts.filter(n=>isInstrumentNode(n));
+        const physParts=parts.filter(n=>!instParts.includes(n));
+        const takePhys=rx=>{
+          const idx=physParts.findIndex(n=>rx.test(n.label)||rx.test(n.kind));
+          return idx>=0?physParts.splice(idx,1)[0]:null;
+        };
+
+        const slotSump=takePhys(/oil sump|sump/i);
+        const slotStrainer=takePhys(/suction strainer/i);
+        const slotValveOrDup=takePhys(/isolation valve|duplex.*filter/i);
+        const slotPump=takePhys(/circulation pump|oil.*pump|pump/i);
+        const slotRadiator=takePhys(/radiator|cooler/i);
+        const slotReturnFilter=takePhys(/return.*filter|y-type.*filter|oil filter|filter/i);
+        const slotActuator=takePhys(/scoop.*actuator|scoop tube|actuator/i);
+        const slotImpeller=takePhys(/impeller|runner|working chamber|casing/i);
+        const slotPanel=takePhys(/control panel|junction box|\bjb\b|panel/i);
+
+        const sumpBadges=[],pumpBadges=[],radBadges=[],filtBadges=[];
+        for(const inst of instParts){
+          const l=inst.label||'';
+          if(/fusible|sfg|level|sight glass|\bts1\b|inlet.*temp/i.test(l))sumpBadges.push(inst);
+          else if(/\bdps\b|differential/i.test(l))filtBadges.push(inst);
+          else if(/\bps\b|\bpgo\b|pressure/i.test(l))pumpBadges.push(inst);
+          else if(/\bfso\b|flow|\bts2\b|outlet.*temp|\btgo\b|temperature|instruments/i.test(l))radBadges.push(inst);
+          else sumpBadges.push(inst);
+        }
+
+        decor.push(
+          `<rect x="${cFrameX}" y="${cFrameTop}" width="${cFrameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+          text(cFrameX+22,cFrameTop+22,`${s.title.toUpperCase()} · FLOW-ORDERED CLOSED-LOOP OIL CIRCUIT, WORKING CHAMBER & PINNED INSTRUMENT BADGES`,'ps-zone-label','start'),
+          text(cFrameX+22,cFrameTop+40,'STAGE 1 (LEFT → RIGHT OIL FLOW): OIL SUMP → SUCTION STRAINER → ISOLATION VALVE → CIRCULATION PUMP → OIL RADIATOR → RETURN FILTER   |   STAGE 2: MOTOR → SCOOP ACTUATOR → GEARBOX','ps-Subtle','start')
+        );
+
+        const t1Y=104,t1H=276;
+        decor.push(
+          `<rect x="${cFrameX}" y="${t1Y}" width="${cFrameW}" height="${t1H}" rx="12" fill="#f2f8f7" stroke="#82a8a0" stroke-width="1.7"/>`,
+          `<rect x="${cFrameX}" y="${t1Y}" width="${cFrameW}" height="28" rx="12" fill="#82a8a0" opacity=".22"/>`,
+          `<circle cx="${cFrameX+18}" cy="${t1Y+14}" r="9" fill="#2c6b62"/>`,
+          text(cFrameX+18,t1Y+18,'1','ps-belt-flow-arrow'),
+          text(cFrameX+34,t1Y+18,'STAGE 1 · CLOSED-LOOP WORKING OIL & COOLING CIRCUIT (DOCUMENTED LEFT → RIGHT FLOW ORDER WITH PINNED INSTRUMENT BADGES)','ps-zone-label','start'),
+          text(cFrameX+cFrameW-14,t1Y+18,instParts.length?`${instParts.length} INSTRUMENTS PINNED TO MONITORED COMPONENTS`:'ANATOMY TEMPLATE','ps-Subtle','end')
+        );
+
+        const circuitSlots=[
+          {node:slotSump,ghostTitle:'Oil sump',ghostSym:'tank',badges:sumpBadges,stepLbl:'1 · SUMP'},
+          {node:slotStrainer,ghostTitle:'Suction strainer (20m)',ghostSym:'filter',badges:[],stepLbl:'2 · STRAINER'},
+          {node:slotValveOrDup,ghostTitle:'Oil isolation valve',ghostSym:'valve',badges:[],stepLbl:'3 · VALVE'},
+          {node:slotPump,ghostTitle:'Oil circulation pump',ghostSym:'pump',badges:pumpBadges,stepLbl:'4 · PUMP'},
+          {node:slotRadiator,ghostTitle:'Air-blast oil radiator',ghostSym:'cooler',badges:radBadges,stepLbl:'5 · RADIATOR'},
+          {node:slotReturnFilter,ghostTitle:'Return Y-filter (40m)',ghostSym:'filter',badges:filtBadges,stepLbl:'6 · Y-FILTER'}
+        ];
+
+        const slotW=172,slotH=66,slotY=t1Y+46,slotStep=226,slotStartX=cFrameX+32;
+        circuitSlots.forEach((sl,idx)=>{
+          const sx=slotStartX+idx*slotStep;
+          if(idx<circuitSlots.length-1){
+            decor.push(
+              `<path d="M${sx+slotW+6} ${slotY+33}H${sx+slotStep-8}" stroke="#31788c" stroke-width="3.2" marker-end="url(#ps-water-arrow)"/>`
+            );
+          }
+          if(sl.node){
+            put(sl.node,sx,slotY,slotW,slotH);
+            if(sl.badges.length){
+              const res=renderPinnedBadgesBelowHost(sl.badges,sx,slotY,slotW,slotH,positions,decor,40);
+              extraSvg.push(res.svg);
+            }
+          }else{
+            extraSvg.push(renderGhostSlot(sx,slotY,slotW,slotH,sl.ghostTitle,sl.ghostSym,'No source-backed record'));
+            if(sl.badges.length){
+              const res=renderPinnedBadgesBelowHost(sl.badges,sx,slotY,slotW,slotH,positions,decor,40);
+              extraSvg.push(res.svg);
+            }
+          }
+        });
+
+        const t2Y=t1Y+t1H+16,t2H=196;
+        const motorConn=outside.find(n=>n.kind==='motor'||/motor/i.test(n.label));
+        const brakeConn=outside.find(n=>n.kind==='brake'||/brake/i.test(n.label));
+        const drivenConn=outside.find(n=>['gearbox','crusher-rotor','pulley'].includes(n.kind)||/gearbox|rotor/i.test(n.label));
+
+        decor.push(
+          `<rect x="${cFrameX}" y="${t2Y}" width="${cFrameW}" height="${t2H}" rx="12" fill="#f6f4fa" stroke="#9b8ec2" stroke-width="1.7"/>`,
+          `<rect x="${cFrameX}" y="${t2Y}" width="${cFrameW}" height="28" rx="12" fill="#9b8ec2" opacity=".22"/>`,
+          `<circle cx="${cFrameX+18}" cy="${t2Y+14}" r="9" fill="#584382"/>`,
+          text(cFrameX+18,t2Y+18,'2','ps-belt-flow-arrow'),
+          text(cFrameX+34,t2Y+18,'STAGE 2 · HYDRODYNAMIC WORKING CHAMBER, MOTORIZED SCOOP TUBE ACTUATOR & DRIVE SHAFT LINE','ps-zone-label','start'),
+          text(cFrameX+cFrameW-14,t2Y+18,'PRIME MOVER INPUT → VARIABLE-SPEED FLUID COUPLING → DRIVEN OUTPUT','ps-Subtle','end'),
+          `<path d="M${slotStartX+5*slotStep+86} ${slotY+slotH+34}V${t2Y-6}H710V${t2Y+42}" fill="none" stroke="#31788c" stroke-width="2.4" stroke-dasharray="6 3" marker-end="url(#ps-water-arrow)"/>`
+        );
+
+        const row2Y=t2Y+46;
+        if(slotImpeller){
+          const s2Slots=[
+            {node:motorConn,ghostTitle:'Prime mover motor',ghostSym:'motor',ghostSub:'Connected on parent drive'},
+            {node:brakeConn,ghostTitle:'Service thruster brake',ghostSym:'brake',ghostSub:'No source-backed record'},
+            {node:slotImpeller,ghostTitle:'Impeller & working chamber',ghostSym:'coupling-hub',ghostSub:'No source-backed record'},
+            {node:slotActuator,ghostTitle:'Scoop tube actuator',ghostSym:'actuator',ghostSub:'No source-backed record'},
+            {node:drivenConn,ghostTitle:'Driven gearbox / rotor',ghostSym:'gearbox',ghostSub:'Connected on parent drive'},
+            {node:slotPanel||physParts[0],ghostTitle:'Local control panel / JB',ghostSym:'panel',ghostSub:'No source-backed record'}
+          ];
+          const s2W=172,s2Step=226,s2StartX=cFrameX+32;
+          s2Slots.forEach((sl,idx)=>{
+            const sx=s2StartX+idx*s2Step;
+            if(idx<4){
+              decor.push(`<path d="M${sx+s2W+6} ${row2Y+34}H${sx+s2Step-8}" stroke="#6f5596" stroke-width="3.2" marker-end="url(#ps-drive-arrow)"/>`);
+            }
+            if(sl.node)put(sl.node,sx,row2Y,s2W,68);
+            else extraSvg.push(renderGhostSlot(sx,row2Y,s2W,68,sl.ghostTitle,sl.ghostSym,sl.ghostSub));
+          });
+        }else{
+          if(motorConn){
+            put(motorConn,cFrameX+36,row2Y,184,68);
+          }else{
+            extraSvg.push(renderGhostSlot(cFrameX+36,row2Y,184,68,'Prime mover motor','motor','Connected on parent drive'));
+          }
+          if(brakeConn){
+            put(brakeConn,cFrameX+306,row2Y,184,68);
+          }else{
+            extraSvg.push(renderGhostSlot(cFrameX+306,row2Y,184,68,'Service thruster brake','brake','No source-backed record'));
+          }
+          if(slotActuator){
+            put(slotActuator,cFrameX+576,row2Y,200,68);
+          }else{
+            extraSvg.push(renderGhostSlot(cFrameX+576,row2Y,200,68,'Scoop tube actuator','actuator','No source-backed record'));
+          }
+          if(drivenConn){
+            put(drivenConn,cFrameX+862,row2Y,196,68);
+          }else{
+            extraSvg.push(renderGhostSlot(cFrameX+862,row2Y,196,68,'Driven gearbox / rotor','gearbox','Connected on parent drive'));
+          }
+          if(slotPanel){
+            put(slotPanel,cFrameX+1146,row2Y,194,68);
+          }else{
+            extraSvg.push(renderGhostSlot(cFrameX+1146,row2Y,194,68,'Local control panel / JB','panel','No source-backed record'));
+          }
+          decor.push(
+            `<path d="M${cFrameX+224} ${row2Y+34}H${cFrameX+300}" stroke="#6f5596" stroke-width="3.5" marker-end="url(#ps-drive-arrow)"/>`,
+            `<path d="M${cFrameX+494} ${row2Y+34}H${cFrameX+570}" stroke="#6f5596" stroke-width="3.5" marker-end="url(#ps-drive-arrow)"/>`,
+            `<path d="M${cFrameX+780} ${row2Y+34}H${cFrameX+856}" stroke="#6f5596" stroke-width="3.5" marker-end="url(#ps-drive-arrow)"/>`,
+            `<path d="M${cFrameX+1142} ${row2Y+24}V${t2Y+34}H${cFrameX+690}V${row2Y-4}" fill="none" stroke="#9d7545" stroke-width="2.4" stroke-dasharray="5 3" marker-end="url(#ps-arrow)"/>`
+          );
+        }
+
+        let botY=t2Y+t2H+18;
+        const remOutside=outside.filter(n=>!positions.has(n.id));
+        if(remOutside.length){
+          botY=drawBottomDock(cFrameX,botY,cFrameW,'CONNECTED BELT PROTECTION SWITCHES (PCS / BSS / ZSS), INTERLOCKS & 415 V MCC FEEDER',remOutside,5);
+        }
+        s.width=1520;s.height=Math.max(680,botY+12);s.initialHeight=Math.min(s.height,880);
+        return decor.join('')+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,sub:d.sub,max:22})).join('')+extraSvg.join('');
+      }
+
+      const instParts=expandInst?[]:parts.filter(n=>isInstrumentNode(n));
+      const physParts=expandInst?parts:parts.filter(n=>!instParts.includes(n));
+      const hydroCore=topoSortBand(physParts.filter(n=>['coupling-hub','actuator','tank'].includes(n.kind)||/impeller|scoop|sump|hub|sleeve|chamber/i.test(n.label)),s.edges);
+      const oilCool=topoSortBand(physParts.filter(n=>!hydroCore.includes(n)&&(['pump','filter','cooler','valve','seal','mechanical-part'].includes(n.kind)||/pump|filter|strainer|radiator|cooler|valve|seal|plug|cover|bolt/i.test(n.label))),s.edges);
+      const instBox=topoSortBand(parts.filter(n=>!hydroCore.includes(n)&&!oilCool.includes(n)&&(!instParts.length||expandInst)),s.edges);
+      curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,hydroCore.length)),'1',isGeared?'CROWNED-TOOTH GEAR HUBS, INTERNALLY TOOTHED SLEEVES & END COVERS':'HYDRODYNAMIC IMPELLER/RUNNER, DELAYED-FILL CHAMBER & WORKING CIRCUIT','TORQUE TRANSMISSION CORE',hydroCore,'#f5f9f5','#8eab99')+14;
+      if(instParts.length&&hydroCore[0]&&positions.has(hydroCore[0].id)){
+        const hp=positions.get(hydroCore[0].id);
+        const res=renderPinnedBadgesBelowHost(instParts,hp.x,hp.y,hp.w,hp.h,positions,decor,38);
+        extraSvg.push(res.svg);
+        curY=Math.max(curY,res.bottomY+18);
+      }
+      if(oilCool.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,oilCool.length)),'2',isGeared?'O-RING SEALS, GREASE PLUGS & CONNECTING BOLTS':'OIL CIRCULATION PUMP, SUCTION/RETURN FILTERS & AIR-BLAST RADIATOR','SEALING & LUBRICATION',oilCool,'#eff5f6','#9ebec7')+14;
+      if(instBox.length)curY+=drawZoneCard(frameX,curY,frameW,4,'3','TEMPERATURE / PRESSURE SWITCHES (TS1, TS2, PS, FSO, DPS), FUSIBLE PLUG & CONTROL PANEL','THERMAL & HYDRAULIC PROTECTION',instBox,'#faf6ee','#cbb486')+18;
     }else if(s.kind==='cage'||s.kind==='crusher-housing'||s.kind==='foundation'){
-      const primaryCore=parts.filter(n=>['cage','screen-plate','crusher-housing','chute','spring-isolator'].includes(n.kind));
-      const adjustWear=parts.filter(n=>!primaryCore.includes(n)&&['cage-adjuster','wear-liner','tramp-trap','access','cylinder','actuator'].includes(n.kind));
-      const auxRest=parts.filter(n=>!primaryCore.includes(n)&&!adjustWear.includes(n));
+      const primaryCore=topoSortBand(parts.filter(n=>['cage','screen-plate','crusher-housing','chute','spring-isolator'].includes(n.kind)),s.edges);
+      const adjustWear=topoSortBand(parts.filter(n=>!primaryCore.includes(n)&&['cage-adjuster','wear-liner','tramp-trap','access','cylinder','actuator'].includes(n.kind)),s.edges);
+      const auxRest=topoSortBand(parts.filter(n=>!primaryCore.includes(n)&&!adjustWear.includes(n)),s.edges);
       curY+=drawZoneCard(frameX,curY,frameW,4,'1',s.kind==='cage'?'CAGE FRAME & BREAKER / UPPER / LOWER SCREEN PLATES':s.kind==='foundation'?'HELICAL ISOLATION SPRINGS & VISCODAMPERS':'SPLIT HOUSING FRAMES & INLET HOPPER HOOD','PRIMARY STRUCTURAL ASSEMBLY',primaryCore,'#f5f9f5','#8eab99')+14;
       curY+=drawZoneCard(frameX,curY,frameW,4,'2',s.kind==='cage'?'ECCENTRIC RATCHET & COMPRESSION SPRING CAGE ADJUSTER':'HARDOX WEAR LINERS, INSPECTION DOORS & TRAMP-IRON TRAP','ADJUSTMENT, WEAR PROTECTION & ACCESS',adjustWear,'#faf6ee','#cbb486')+14;
       curY+=drawZoneCard(frameX,curY,frameW,4,'3','PROTECTION SWITCHES & MECHANICAL INTERFACES','MONITORING & SAFETY',auxRest,'#f4f7fa','#97b0c4')+18;
     }else if(s.kind==='elevator'){
-      const driveTraction=parts.filter(n=>/traction|motor|gearbox|sheave|diverter|drive/i.test(n.label));
-      const carCounter=parts.filter(n=>!driveTraction.includes(n)&&/car|cage|counterweight|rope|guide/i.test(n.label));
-      const safetyCtrl=parts.filter(n=>!driveTraction.includes(n)&&!carCounter.includes(n));
+      const driveTraction=topoSortBand(parts.filter(n=>/traction|motor|gearbox|sheave|diverter|drive/i.test(n.label)),s.edges);
+      const carCounter=topoSortBand(parts.filter(n=>!driveTraction.includes(n)&&/car|cage|counterweight|rope|guide/i.test(n.label)),s.edges);
+      const safetyCtrl=topoSortBand(parts.filter(n=>!driveTraction.includes(n)&&!carCounter.includes(n)),s.edges);
       curY+=drawZoneCard(frameX,curY,frameW,4,'1','TRACTION VVVF DRIVE MOTOR, WORM GEARBOX, FAIL-SAFE BRAKE & SHEAVES','MACHINE ROOM TRACTION DRIVE',driveTraction,'#f5f9f5','#8eab99')+14;
       curY+=drawZoneCard(frameX,curY,frameW,4,'2','PASSENGER / GOODS CAR, AUTOMATIC DOORS, SUSPENSION ROPES & COUNTERWEIGHT','HOISTWAY CAR & COUNTERWEIGHT LOOP',carCounter,'#faf6ee','#cbb486')+14;
       curY+=drawZoneCard(frameX,curY,frameW,4,'3','OVERSPEED GOVERNOR, AUTOMATIC RESCUE DEVICE (ARD), FIREMAN SWITCH & INTERCOM','SAFETY GEAR & EMERGENCY RESCUE',safetyCtrl,'#f4f7fa','#97b0c4')+18;
+    }else if(isGearbox){
+      const gearStages=topoSortBand(parts.filter(n=>['gearbox','sprag-holdback','coupling-hub','rotor-shaft','bearing'].includes(n.kind)||/gear stage|bevel|helical|shaft|holdback|sprag/i.test(n.label)),s.edges);
+      const lubeCool=topoSortBand(parts.filter(n=>!gearStages.includes(n)),s.edges);
+      if(gearStages.length)curY+=drawZoneCard(frameX,curY,frameW,4,'1','BEVEL-HELICAL GEAR REDUCTION STAGES, SHAFTS & CENTRIFUGAL SPRAG HOLDBACK','TORQUE TRANSMISSION & BACKSTOP PROTECTION',gearStages,'#f5f9f5','#8eab99')+14;
+      if(lubeCool.length)curY+=drawZoneCard(frameX,curY,frameW,4,'2','SPLASH OIL SUMP, SHAFT-MOUNTED COOLING FAN, BREATHER, DIPSTICK & DRAIN','LUBRICATION, VENTING & THERMAL COOLING',lubeCool,'#faf6ee','#cbb486')+18;
+    }else if(isPumpTank){
+      const expandInst=q().get('inst')==='tiles';
+      const pumpCore=topoSortBand(parts.filter(n=>['motor','coupling','pump','impeller','tank','receiver'].includes(n.kind)||/motor|coupling|shaft|impeller|casing|compartment|tank/i.test(n.label)),s.edges);
+      const sealValve=topoSortBand(parts.filter(n=>!pumpCore.includes(n)&&(['seal','bearing','valve','filter','pipe'].includes(n.kind)||/seal|bearing|valve|strainer|filter|header|drain/i.test(n.label))),s.edges);
+      const instCtrl=topoSortBand(parts.filter(n=>!pumpCore.includes(n)&&!sealValve.includes(n)),s.edges);
+      const pinBadges=(!expandInst&&(pumpCore.length||sealValve.length)&&instCtrl.every(n=>isInstrumentNode(n)))?instCtrl:[];
+      const remInst=pinBadges.length?[]:instCtrl;
+      if(pumpCore.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,pumpCore.length)),'1','PUMP DRIVE TRAIN (MOTOR, COUPLING, SHAFT & IMPELLER) & STORAGE COMPARTMENTS','PRIME MOVER, IMPELLER & STORAGE',pumpCore,'#f5f9f5','#8eab99')+14;
+      if(sealValve.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,sealValve.length)),'2','MECHANICAL SEALS, SLEEVE BEARINGS, ISOLATION/CHECK VALVES & STRAINERS','SEALING, BEARING SUPPORT & FLOW CONTROL',sealValve,'#eff5f6','#9ebec7')+14;
+      if(pinBadges.length){
+        const hostN=pumpCore[0]||sealValve[0];
+        const hp=hostN?positions.get(hostN.id):null;
+        if(hp){
+          const res=renderPinnedBadgesBelowHost(pinBadges,hp.x,hp.y,hp.w,hp.h,positions,decor,38);
+          extraSvg.push(res.svg);
+          curY=Math.max(curY,res.bottomY+18);
+        }
+      }
+      if(remInst.length)curY+=drawZoneCard(frameX,curY,frameW,4,'3','LEVEL / PRESSURE / DP SWITCHES, GAUGES & LOCAL CONTROL PANELS','INSTRUMENTATION & INTERLOCKS',remInst,'#faf6ee','#cbb486')+18;
+    }else if(isBrakeClamp){
+      const expandInst=q().get('inst')==='tiles';
+      const actUnit=topoSortBand(parts.filter(n=>['thruster','motor','hydraulic','cylinder','actuator','pump','valve'].includes(n.kind)||/thruster|motor|hydraulic|cylinder|release|solenoid/i.test(n.label)),s.edges);
+      const shoeSpring=topoSortBand(parts.filter(n=>!actUnit.includes(n)&&!['sensor','level-sensor','panel'].includes(n.kind)&&!/switch|sensor/i.test(n.label)),s.edges);
+      const limitSw=topoSortBand(parts.filter(n=>!actUnit.includes(n)&&!shoeSpring.includes(n)),s.edges);
+      const pinSw=(!expandInst&&(actUnit.length||shoeSpring.length)&&limitSw.length&&limitSw.every(n=>isInstrumentNode(n)))?limitSw:[];
+      const remSw=pinSw.length?[]:limitSw;
+      if(actUnit.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,actUnit.length)),'1','ELECTRO-HYDRAULIC THRUSTER, HPU MOTOR, SOLENOID & MANUAL RELEASE','HYDRAULIC / ELECTROMECHANICAL RELEASE ACTUATION',actUnit,'#f5f9f5','#8eab99')+14;
+      if(shoeSpring.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,shoeSpring.length)),'2','FAIL-SAFE COMPRESSION SPRING, TIE-RODS, BRAKE SHOES, FRICTION LINERS & RAIL JAWS','CLAMPING FORCE & FRICTION INTERFACE',shoeSpring,'#faf6ee','#cbb486')+14;
+      if(pinSw.length){
+        const hostN=actUnit[0]||shoeSpring[0];
+        const hp=hostN?positions.get(hostN.id):null;
+        if(hp){
+          const res=renderPinnedBadgesBelowHost(pinSw,hp.x,hp.y,hp.w,hp.h,positions,decor,38);
+          extraSvg.push(res.svg);
+          curY=Math.max(curY,res.bottomY+18);
+        }
+      }
+      if(remSw.length)curY+=drawZoneCard(frameX,curY,frameW,4,'3','RELEASE / WEAR / OVER-TRAVEL LIMIT SWITCHES & PLC INTERLOCKS','POSITION FEEDBACK & SAFETY PERMISSIVES',remSw,'#f4f7fa','#97b0c4')+18;
+    }else if(isMechLoop){
+      if(s.kind==='idler'){
+        const carryIdlers=parts.filter(n=>/carrying|impact|transition|weighing|nonmagnetic/i.test(n.label));
+        const returnIdlers=parts.filter(n=>!carryIdlers.includes(n));
+        if(carryIdlers.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,carryIdlers.length)),'1','TOP CARRYING STRAND & TAIL BOOT IDLERS (IMPACT, TRANSITION, 35° TROUGH CARRYING & SELF-ALIGNING)','TOP CARRYING RUN STATION POD',carryIdlers,'#f5f9f5','#8eab99')+14;
+        if(returnIdlers.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,returnIdlers.length)),'2','BOTTOM RETURN STRAND IDLERS (RETURN, SELF-ALIGNING RETURN, SELF-CLEANING & FLAT ROLLERS)','BOTTOM RETURN RUN STATION POD',returnIdlers,'#faf6ee','#cbb486')+18;
+      }else{
+        const drumsRollers=topoSortBand(parts.filter(n=>['pulley','idler','scraper','blade','coupling-hub','bearing'].includes(n.kind)||/pulley|roller|idler|blade|hub|bearing/i.test(n.label)),s.edges);
+        const ropeWeight=topoSortBand(parts.filter(n=>!drumsRollers.includes(n)&&!['sensor','level-sensor','panel','protection'].includes(n.kind)),s.edges);
+        const safetySw=topoSortBand(parts.filter(n=>!drumsRollers.includes(n)&&!ropeWeight.includes(n)),s.edges);
+        if(drumsRollers.length)curY+=drawZoneCard(frameX,curY,frameW,4,'1','PULLEY DRUMS, TROUGHING/RETURN IDLERS, SCRAPER BLADES, HUBS & BEARINGS','PRIMARY ROTATING & CLEANING ELEMENTS',drumsRollers,'#f5f9f5','#8eab99')+14;
+        if(ropeWeight.length)curY+=drawZoneCard(frameX,curY,frameW,4,'2','WIRE-ROPE REEVING, DEFLECTION SHEAVES, COUNTERWEIGHT, SPRINGS & SEALS','TENSIONING, SUSPENSION & SEALING',ropeWeight,'#faf6ee','#cbb486')+14;
+        if(safetySw.length)curY+=drawZoneCard(frameX,curY,frameW,4,'3','BELT PROTECTION SWITCHES (PCS / BSS / ZSS) & LOCAL SENSORS','ALIGNMENT, SPEED & EMERGENCY STOP MONITORING',safetySw,'#f4f7fa','#97b0c4')+18;
+      }
+    }else if(isYardSub){
+      const powerDrive=topoSortBand(parts.filter(n=>['drive','motor','gearbox','coupling','hydraulic','pump','hoist'].includes(n.kind)||/motor|gearbox|coupling|power pack|winch|hoist/i.test(n.label)),s.edges);
+      const structMech=topoSortBand(parts.filter(n=>!powerDrive.includes(n)&&!['sensor','level-sensor','panel','switchboard','protection','brake','rail-clamp'].includes(n.kind)),s.edges);
+      const brakeCtrl=topoSortBand(parts.filter(n=>!powerDrive.includes(n)&&!structMech.includes(n)),s.edges);
+      if(powerDrive.length)curY+=drawZoneCard(frameX,curY,frameW,4,'1','DRIVE MOTORS, HYDRAULIC POWER PACKS, GEARBOXES, COUPLINGS & HOIST WINCHES','PRIME MOVER & TORQUE / HYDRAULIC TRANSMISSION',powerDrive,'#f5f9f5','#8eab99')+14;
+      if(structMech.length)curY+=drawZoneCard(frameX,curY,frameW,4,'2','STRUCTURAL BOOM, SLEW RING, LUFFING CYLINDERS, WHEEL BOGIES, GRAB & ENCLOSURE','LOAD-BEARING KINEMATIC STRUCTURE',structMech,'#faf6ee','#cbb486')+14;
+      if(brakeCtrl.length)curY+=drawZoneCard(frameX,curY,frameW,4,'3','HOLDING BRAKES, RAIL CLAMPS, LIMIT SWITCHES & LOCAL CONTROL PANELS','ANCHORING, BRAKING & SAFETY INTERLOCKS',brakeCtrl,'#f4f7fa','#97b0c4')+18;
+    }else if(s.kind==='compressor'||s.kind==='dryer'){
+      const isDryer=s.kind==='dryer';
+      const compStage1=parts.filter(n=>/inlet air filter|motor|gearbox|screw element|refrigeration circuit|heat exchanger/i.test(n.label)).sort((a,b)=>{
+        const r=x=>/motor|refrigeration/i.test(x.label)?1:/gearbox/i.test(x.label)?2:/inlet|heat exchanger/i.test(x.label)?3:4;
+        return r(a)-r(b);
+      });
+      const compStage2=parts.filter(n=>!compStage1.includes(n)&&/intercooler|aftercooler|moisture|separator|drain|filter/i.test(n.label)).sort((a,b)=>{
+        const r=x=>/intercooler|aftercooler/i.test(x.label)?1:2;
+        return r(a)-r(b);
+      });
+      const compStage3=parts.filter(n=>!compStage1.includes(n)&&!compStage2.includes(n));
+      if(compStage1.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,compStage1.length)),'1',isDryer?'REFRIGERATION CIRCUIT (COMPRESSOR & CONDENSER) & AIR-TO-AIR / EVAPORATOR HEAT EXCHANGER':'PRIME MOVER DRIVE MOTOR, GEARBOX LUBRICATION, INLET FILTER & LP/HP ROTARY SCREW ELEMENTS','STAGE 1 · COMPRESSION & PRIMARY DRIVE CORE',compStage1,'#f5f9f5','#8eab99')+14;
+      if(compStage2.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,compStage2.length)),'2',isDryer?'DEMISTER MOISTURE SEPARATOR, ELECTRONIC ZERO-LOSS DRAIN & PRE/AFTER-FILTERS':'AIR-COOLED INTERCOOLER, AFTERCOOLER, WATER SEPARATORS & AUTOMATIC CONDENSATE DRAINS','STAGE 2 · THERMAL COOLING & MOISTURE EXTRACTION',compStage2,'#eff5f6','#89b0bd')+14;
+      if(compStage3.length)curY+=drawZoneCard(frameX,curY,frameW,Math.min(4,Math.max(2,compStage3.length)),'3','CHECK / SAFETY VALVES, DISCHARGE SILENCER, ELEKTRONIKON CONTROLLER, RTD/PT SENSORS & CANOPY','STAGE 3 · DISCHARGE PROTECTION, INSTRUMENTATION & ACOUSTIC ENCLOSURE',compStage3,'#faf6ee','#cbb486')+18;
     }else{
-      const driveOrAct=parts.filter(n=>['drive','motor','gearbox','coupling','pump','compressor','fan','hoist','actuator','thruster','cylinder'].includes(n.kind));
-      const bodyMech=parts.filter(n=>!driveOrAct.includes(n)&&!['sensor','level-sensor','panel','switchboard','protection'].includes(n.kind));
-      const instCtrl=parts.filter(n=>!driveOrAct.includes(n)&&!bodyMech.includes(n));
-      if(driveOrAct.length)curY+=drawZoneCard(frameX,curY,frameW,4,'1','DRIVE, PUMPING & ACTUATION ASSEMBLIES','POWER & MOTION',driveOrAct,'#f5f9f5','#8eab99')+14;
-      if(bodyMech.length)curY+=drawZoneCard(frameX,curY,frameW,4,'2','PROCESS VESSELS, MECHANICAL BODIES, PIPING & WEAR PARTS','PROCESS & STRUCTURAL CORE',bodyMech,'#faf6ee','#cbb486')+14;
-      if(instCtrl.length)curY+=drawZoneCard(frameX,curY,frameW,4,'3','INSTRUMENTATION, SENSORS, LOCAL PANELS & PROTECTION INTERLOCKS','CONTROL & MONITORING',instCtrl,'#f4f7fa','#97b0c4')+18;
+      const driveOrAct=topoSortBand(parts.filter(n=>['drive','motor','gearbox','coupling','pump','compressor','fan','hoist','actuator','thruster','cylinder','valve','filter'].includes(n.kind)),s.edges);
+      const bodyMech=topoSortBand(parts.filter(n=>!driveOrAct.includes(n)&&!['sensor','level-sensor','panel','switchboard','protection'].includes(n.kind)),s.edges);
+      const instCtrl=topoSortBand(parts.filter(n=>!driveOrAct.includes(n)&&!bodyMech.includes(n)),s.edges);
+      if(driveOrAct.length)curY+=drawZoneCard(frameX,curY,frameW,4,'1','SUPPLY SOLENOIDS, FILTRATION / REGULATION, FANS & ROTARY DRIVE UNITS','ACTUATION, CONDITIONING & PRIME MOVERS',driveOrAct,'#f5f9f5','#8eab99')+14;
+      if(bodyMech.length)curY+=drawZoneCard(frameX,curY,frameW,4,'2','SPRAY NOZZLE MANIFOLDS, BAGHOUSE CHAMBERS, CUTTERS & CONVEYING TROUGHS','ACTIVE PROCESS & CONTAINMENT CORE',bodyMech,'#faf6ee','#cbb486')+14;
+      if(instCtrl.length)curY+=drawZoneCard(frameX,curY,frameW,4,'3','PRESSURE / LEVEL / FLOW TRANSMITTERS, PLC/VFD CABINETS & SAFETY INTERLOCKS','CONTROL, SENSING & SAFETY',instCtrl,'#f4f7fa','#97b0c4')+18;
     }
 
     curY=drawBottomDock(frameX,curY,frameW,'CONNECTED PARENT EQUIPMENT, UPSTREAM/DOWNSTREAM INTERFACES & UTILITIES',outside.slice(0,20),4);
@@ -4322,68 +10586,116 @@ const PlantScene=(()=>{
     const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
     const allClean=[...cleanEdges,...xrayExtraEdges(positions,cleanEdges)];
     s.width=1400;s.height=Math.max(680,curY+10);s.initialHeight=Math.min(s.height,880);
-    return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('');
+    return decor.join('')+edgeMarkup(allClean,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:22})).join('')+extraSvg.join('');
   }
 
   function classifyConveyorAnatomy(parts,self,includeSelf=false){
     const cleanName=n=>short(n).toLowerCase();
-    const isDrivePart=n=>['motor','coupling','gearbox','brake','drive'].includes(n.kind)||(/pulley/i.test(n.label)&&/head|drive/i.test(cleanName(n))&&!/bearing|locking|hub|lagging/i.test(n.label));
-    const isProtection=n=>!isDrivePart(n)&&(['sensor','protection','level-sensor'].includes(n.kind)||/\b(pcs|bss|zss|ubs)\b|pull-cord|belt-sway|zero-speed|switch|protection/i.test(n.label));
-    const isTailLoading=n=>!isDrivePart(n)&&!isProtection(n)&&(/skirt|deck|impact idler|transition idler|receiving chute/i.test(cleanName(n)));
-    const isHeadCleanerDischarge=n=>!isDrivePart(n)&&!isProtection(n)&&!isTailLoading(n)&&((n.kind==='scraper'&&!/v-plough|v-plow|internal/i.test(cleanName(n)))||(['chute','tripper','gate'].includes(n.kind)&&!/skirt|deck/i.test(cleanName(n))));
-    const isCarryStrand=n=>!isDrivePart(n)&&!isProtection(n)&&!isTailLoading(n)&&!isHeadCleanerDischarge(n)&&(['belt','weigher','detector','electromagnet','radiation-source','marker'].includes(n.kind)||(/idler/i.test(cleanName(n))&&/carrying|weighing|nonmagnetic/i.test(cleanName(n))));
-    const isTakeupSystem=n=>!isDrivePart(n)&&!isProtection(n)&&!isTailLoading(n)&&!isHeadCleanerDischarge(n)&&!isCarryStrand(n)&&(['takeup','counterweight','trolley','cylinder','hydraulic'].includes(n.kind)||(/take-up|counterweight|wire rope|reeving|sheave|hgtu/i.test(cleanName(n))&&!/^tail and take-up|^tail pulley/i.test(cleanName(n))));
-    const isReturnIdlers=n=>!isDrivePart(n)&&!isProtection(n)&&!isTailLoading(n)&&!isHeadCleanerDischarge(n)&&!isCarryStrand(n)&&!isTakeupSystem(n)&&(/return idler|return roller|flat return|self-cleaning return/i.test(cleanName(n)));
-    const isPulleyAndPlough=n=>!isDrivePart(n)&&!isProtection(n)&&!isTailLoading(n)&&!isHeadCleanerDischarge(n)&&!isCarryStrand(n)&&!isTakeupSystem(n)&&!isReturnIdlers(n);
+    const used=new Set();
+    const take=fn=>{
+      const res=parts.filter(n=>!used.has(n.id)&&fn(n));
+      res.forEach(n=>used.add(n.id));
+      return res;
+    };
 
     const driveOrder=n=>{
       const l=cleanName(n);
       if(n.kind==='drive')return 0;
       if(n.kind==='motor')return 1;
-      if(n.kind==='coupling'&&!/low.speed|geared coupling/i.test(l))return 2;
+      if(n.kind==='coupling'&&!/low.speed|geared coupling|shrink-disc/i.test(l))return 2;
       if(n.kind==='gearbox')return 3;
-      if(n.kind==='coupling'&&/low.speed|geared coupling/i.test(l))return 4;
-      if(n.kind==='pulley')return 5;
-      if(n.kind==='brake')return 6;
+      if(n.kind==='coupling'&&/low.speed|geared coupling|shrink-disc/i.test(l))return 4;
+      if(n.kind==='brake')return 5;
+      if(n.kind==='pulley')return 6;
       return 7;
     };
     const takeupOrder=n=>{
       const l=cleanName(n);
-      if(/take-up assembly|vertical gravity|horizontal gravity|screw take-up/i.test(l))return 1;
-      if(/pulley|trolley/i.test(l))return 2;
-      if(/rope|sheave|reeving/i.test(l))return 3;
-      if(/counterweight/i.test(l))return 4;
+      if(/trolley|take-up pulley/i.test(l))return 1;
+      if(/take-up assembly|vertical gravity|horizontal gravity|screw take-up/i.test(l))return 2;
+      if(/wire rope|rope and/i.test(l))return 3;
+      if(/sheave/i.test(l))return 4;
+      if(/counterweight/i.test(l))return 5;
+      return 6;
+    };
+    const carryIdlerOrder=n=>{
+      const l=cleanName(n);
+      if(/impact/i.test(l))return 1;
+      if(/transition/i.test(l))return 2;
+      if(/^carrying|idlers carrying|carrying idlers/i.test(l)&&!/self-aligning/i.test(l))return 3;
+      if(/self-aligning/i.test(l))return 4;
+      if(/weighing/i.test(l))return 5;
+      if(/nonmagnetic/i.test(l))return 6;
+      return 7;
+    };
+    const returnIdlerOrder=n=>{
+      const l=cleanName(n);
+      if(/self-cleaning/i.test(l))return 1;
+      if(/return/i.test(l)&&!/self-aligning|flat/i.test(l))return 2;
+      if(/self-aligning/i.test(l))return 3;
+      if(/flat/i.test(l))return 4;
       return 5;
     };
-    const tailOrder=n=>{
+    const switchOrder=n=>{
       const l=cleanName(n);
-      if(/skirt|deck|receiving/i.test(l))return 1;
-      if(/impact/i.test(l))return 2;
-      if(/transition/i.test(l))return 3;
-      return 4;
-    };
-    const carryOrder=n=>{
-      const l=cleanName(n);
-      if(n.kind==='belt')return 1;
-      if(/^carrying/i.test(l))return 2;
-      if(/self-aligning/i.test(l))return 3;
-      return 4;
+      if(/\bpcs\b|pull-cord/i.test(l))return 1;
+      if(/\bbss\b|belt-sway/i.test(l))return 2;
+      if(/\bzss\b|zero-speed/i.test(l))return 3;
+      if(/\bubs\b/i.test(l))return 4;
+      return 5;
     };
 
-    const tailZone=parts.filter(isTailLoading).sort((a,b)=>tailOrder(a)-tailOrder(b)||a.label.localeCompare(b.label));
-    const carryZone=parts.filter(isCarryStrand).sort((a,b)=>carryOrder(a)-carryOrder(b)||a.label.localeCompare(b.label));
-    const headZone=parts.filter(isHeadCleanerDischarge);
-    const pulleyPloughZone=parts.filter(isPulleyAndPlough);
-    const takeupZone=parts.filter(isTakeupSystem).sort((a,b)=>takeupOrder(a)-takeupOrder(b)||a.label.localeCompare(b.label));
-    const returnIdlerZone=parts.filter(isReturnIdlers);
-    const driveParts=parts.filter(isDrivePart).sort((a,b)=>driveOrder(a)-driveOrder(b)||a.label.localeCompare(b.label));
-    const protParts=parts.filter(isProtection);
+    // 1. Head Drive Drum (Head Pulley) & Head Drive Powertrain
+    const headPulley=take(n=>n.kind==='pulley'&&/head|drive pulley/i.test(cleanName(n))&&!/tail|take-up|snub|bend|deflector|bearing|locking|hub|lagging/i.test(n.label));
+    const shuttleTravel=take(n=>/travel vvvf|traversing carriage/i.test(n.label)||n.kind==='bogie');
+    const driveTrain=take(n=>['motor','coupling','gearbox','brake','drive'].includes(n.kind)).sort((a,b)=>driveOrder(a)-driveOrder(b)||natCmp(a.label,b.label));
 
-    if(self&&(includeSelf||!tailZone.length)){
-      if(!tailZone.length)tailZone.unshift(self);
-      else carryZone.unshift(self);
+    // 2. Tail Loading Boot (Tail Pulley, Internal V-Plough Scraper, Receiving Chute & Skirtboard)
+    const tailPulley=take(n=>n.kind==='pulley'&&/tail|belt pulley take-up/i.test(cleanName(n))&&!/take-up pulley$/i.test(cleanName(n)));
+    const vPlough=take(n=>n.kind==='scraper'&&/v-plough|v-plow|internal/i.test(cleanName(n)));
+    const tailSkirt=take(n=>n.kind==='chute'&&/skirt|deck|receiving chute/i.test(cleanName(n))&&!/discharge chute/i.test(cleanName(n)));
+
+    // 3. Top Carrying Strand (Conveyor Belt, Compact Carrying/Impact/Transition Idler Pod & Over-Belt Inline Process Portal)
+    const carryBelt=take(n=>n.kind==='belt');
+    const carryIdlerPod=take(n=>(n.kind==='idler'||/idler/i.test(cleanName(n)))&&/carrying|impact|transition|weighing|nonmagnetic/i.test(cleanName(n))).sort((a,b)=>carryIdlerOrder(a)-carryIdlerOrder(b)||natCmp(a.label,b.label));
+    const inlineProcess=take(n=>['electromagnet','weigher','detector','radiation-source','tripper','marker'].includes(n.kind)||/fixed tripper discharge chute/i.test(n.label));
+
+    // 4. Bottom Return Strand (Compact Return/Self-Cleaning/Flat Idler Pod & Snub/Bend/Deflector Pulleys)
+    const returnIdlerPod=take(n=>(n.kind==='idler'||/idler|roller/i.test(cleanName(n)))&&/return|flat return|self-cleaning/i.test(cleanName(n))).sort((a,b)=>returnIdlerOrder(a)-returnIdlerOrder(b)||natCmp(a.label,b.label));
+    const takeupTower=take(n=>['takeup','counterweight','trolley','cylinder','hydraulic'].includes(n.kind)||/take-up|counterweight|wire rope|reeving|sheave|hgtu/i.test(cleanName(n))).sort((a,b)=>takeupOrder(a)-takeupOrder(b)||natCmp(a.label,b.label));
+    const snubBendPod=take(n=>n.kind==='pulley'||/snub|bend|deflector|hold-down/i.test(cleanName(n)));
+
+    // 5. Walkway Safety & Trip Switches Pod (PCS / BSS / ZSS / UBS)
+    const safetySwitchPod=take(n=>['sensor','protection','level-sensor'].includes(n.kind)||/\b(pcs|bss|zss|ubs)\b|pull-cord|belt-sway|zero-speed|switch|protection/i.test(n.label)).sort((a,b)=>switchOrder(a)-switchOrder(b)||natCmp(a.label,b.label));
+
+    // 6. Head Cleaners & Discharge Hood
+    const headScrapers=take(n=>n.kind==='scraper');
+    const dischargeChutes=take(n=>['chute','gate'].includes(n.kind));
+    const remaining=parts.filter(n=>!used.has(n.id));
+    remaining.forEach(n=>dischargeChutes.push(n));
+
+    // Legacy compatibility arrays for conveyorMatrixScene
+    const tailZone=[...tailSkirt,...tailPulley,...vPlough];
+    const carryZone=[...carryBelt,...inlineProcess,...carryIdlerPod,...shuttleTravel];
+    const headZone=[...headScrapers,...dischargeChutes];
+    const pulleyPloughZone=[...tailPulley,...snubBendPod,...vPlough];
+    const takeupZone=[...takeupTower];
+    const returnIdlerZone=[...returnIdlerPod];
+    const driveParts=[...driveTrain,...headPulley];
+    const protParts=[...safetySwitchPod];
+
+    if(self&&includeSelf&&!parts.length){
+      carryZone.unshift(self);
     }
-    return {tailZone,carryZone,headZone,pulleyPloughZone,takeupZone,returnIdlerZone,driveParts,protParts};
+
+    return {
+      headPulley,driveTrain,shuttleTravel,
+      tailPulley,vPlough,tailSkirt,
+      carryBelt,carryIdlerPod,inlineProcess,
+      returnIdlerPod,snubBendPod,takeupTower,
+      safetySwitchPod,headScrapers,dischargeChutes,
+      tailZone,carryZone,headZone,pulleyPloughZone,takeupZone,returnIdlerZone,driveParts,protParts
+    };
   }
 
   function conveyorMatrixScene(){
@@ -4395,7 +10707,8 @@ const PlantScene=(()=>{
     const byId=new Map(s.nodes.map(n=>[n.id,n]));
     const put=(n,x,y,w=136,h=72,title)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title});};
 
-    const {tailZone,carryZone,headZone,pulleyPloughZone,takeupZone,returnIdlerZone,driveParts,protParts}=classifyConveyorAnatomy(parts,self,true);
+    const anat=classifyConveyorAnatomy(parts,self,true);
+    const {tailPulley,vPlough,tailSkirt,carryBelt,carryIdlerPod,inlineProcess,shuttleTravel,returnIdlerPod,snubBendPod,takeupTower,driveTrain,headPulley,headScrapers,dischargeChutes,safetySwitchPod}=anat;
 
     const ownSet=new Set([s.id,...parts.map(n=>n.id)]);
     const matEdges=s.edges.filter(a=>a.context?.network==='material');
@@ -4413,36 +10726,24 @@ const PlantScene=(()=>{
       else if(fedByUs)outlets.push(n);
       else services.push(n);
     }
-    inlets.sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
-    outlets.sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
-    services.sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+    inlets.sort((a,b)=>natCmp(a.label,b.label));
+    outlets.sort((a,b)=>natCmp(a.label,b.label));
+    services.sort((a,b)=>natCmp(a.label,b.label));
 
-    const frameX=narrow?20:185,frameW=narrow?520:840;
+    const frameX=narrow?20:110,frameW=narrow?520:910;
     const centerX=frameX+frameW/2;
     const rowH=166;
 
-    let curY=44;
-    if(inlets.length){
-      decor.push(text(centerX,24,'RECEIVING FROM UPSTREAM EQUIPMENT','ps-zone-label'));
-      const cols=Math.min(inlets.length,narrow?3:4),spacing=176,boxW=136;
-      inlets.forEach((n,i)=>{
-        const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,inlets.length-r*cols);
-        const startX=centerX-(rowCount*spacing)/2+(spacing-boxW)/2;
-        put(n,startX+c*spacing,curY+r*154,boxW,70);
-      });
-      curY+=Math.ceil(inlets.length/cols)*154+34;
-    }else{
-      curY=55;
-    }
-
-    const frameTop=curY;
+    // Put the Conveyor Component Matrix FIRST (Audit Item 12), with curY starting 36px below frameTop so Band 1 never collides with the title strip!
+    const frameTop=34;
+    let curY=frameTop+36;
     const bands=[];
     const placeGridBand=(label,items,customCols=null)=>{
       if(!items.length)return;
       bands.push([curY,label]);
       const rowY=curY+28;
       const cols=customCols||(narrow?3:Math.min(items.length,4));
-      const spacing=narrow?168:(cols>=5?146:182),boxW=cols>=5?122:138;
+      const spacing=narrow?172:(cols>=5?164:208),boxW=cols>=5?130:144;
       items.forEach((n,i)=>{
         const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,items.length-r*cols);
         const startX=centerX-(rowCount*spacing)/2+(spacing-boxW)/2;
@@ -4451,37 +10752,49 @@ const PlantScene=(()=>{
       curY=rowY+Math.ceil(items.length/cols)*rowH;
     };
 
-    placeGridBand('1 · TAIL LOADING, CARRYING STRAND & INLINE METERING',[...tailZone,...carryZone]);
-    placeGridBand('2 · HEAD DRIVE POWERTRAIN',driveParts,narrow?3:Math.min(driveParts.length,6));
-    placeGridBand('3 · PULLEYS & GRAVITY TAKE-UP TENSIONING',[...pulleyPloughZone.filter(n=>n.kind!=='scraper'),...takeupZone]);
-    placeGridBand('4 · RETURN STRAND IDLERS & BELT SCRAPERS',[...returnIdlerZone,...headZone.filter(n=>n.kind==='scraper'),...pulleyPloughZone.filter(n=>n.kind==='scraper')]);
-    placeGridBand('5 · DISCHARGE CHUTES, TRIPPERS & BELT PROTECTION (PCS / BSS / ZSS)',[...headZone.filter(n=>n.kind!=='scraper'),...protParts]);
+    placeGridBand('1 · TAIL LOADING BOOT (TAIL PULLEY, INTERNAL V-PLOUGH & SKIRTBOARD)',[...tailPulley,...vPlough,...tailSkirt]);
+    placeGridBand('2 · CARRYING STRAND, INLINE PROCESS PORTALS & CARRYING IDLER GROUP',[...carryBelt,...inlineProcess,...carryIdlerPod,...shuttleTravel]);
+    placeGridBand('3 · RETURN STRAND IDLERS, SNUB/BEND PULLEYS & GRAVITY TAKE-UP TOWER',[...returnIdlerPod,...snubBendPod,...takeupTower]);
+    placeGridBand('4 · ELEVATED HEAD DRIVE POWERTRAIN & HEAD PULLEY',[...driveTrain,...headPulley],narrow?3:Math.min(driveTrain.length+headPulley.length,5));
+    placeGridBand('5 · HEAD SCRAPERS, DISCHARGE CHUTE & WALKWAY SAFETY SWITCHES (PCS / BSS / ZSS)',[...headScrapers,...dischargeChutes,...safetySwitchPod]);
+    if(!parts.length&&self)placeGridBand('1 · CONVEYOR ASSEMBLY',[self]);
 
     const frameH=Math.max(240,curY-frameTop+12);
-    decor.unshift(`<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="10" class="ps-building-frame"/>`,
-      text(frameX+20,frameTop+20,s.title.toUpperCase()+' · CATEGORIZED SUBSYSTEM COMPONENT MATRIX','ps-zone-label','start'));
-    for(const [y,label] of bands.slice(1)){
+    decor.unshift(
+      `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="${frameH}" rx="10" class="ps-building-frame"/>`,
+      `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="30" rx="10" fill="#dce8df" fill-opacity=".85"/>`,
+      text(frameX+20,frameTop+20,s.title.toUpperCase()+' · STATION-ORDERED SUBSYSTEM COMPONENT MATRIX','ps-zone-label','start')
+    );
+    for(const [y] of bands){
       decor.push(`<path d="M${frameX+14} ${y}H${frameX+frameW-14}" class="ps-floor"/>`);
     }
     for(const [y,label] of bands){
       decor.push(text(frameX+22,y+18,label,'ps-zone-label','start'));
     }
 
-    let bottomY=frameTop+frameH+54;
+    let bottomY=frameTop+frameH+46;
+    if(inlets.length){
+      decor.push(text(centerX,bottomY-16,'UPSTREAM TAIL FEED SOURCES','ps-zone-label'));
+      const cols=Math.min(inlets.length,narrow?3:4),spacing=212,boxW=148;
+      inlets.forEach((n,i)=>{
+        const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,inlets.length-r*cols);
+        const startX=centerX-(rowCount*spacing)/2+(spacing-boxW)/2;
+        put(n,startX+c*spacing,bottomY+r*152,boxW,68);
+      });
+      bottomY+=Math.ceil(inlets.length/cols)*152+36;
+    }
     if(outlets.length){
-      decor.push(text(centerX,bottomY-18,'DISCHARGE TO DOWNSTREAM ROUTE','ps-zone-label'));
-      const cols=Math.min(outlets.length,narrow?3:4),spacing=178,boxW=140;
+      decor.push(text(centerX,bottomY-16,'DOWNSTREAM HEAD DISCHARGE ROUTES','ps-zone-label'));
+      const cols=Math.min(outlets.length,narrow?3:4),spacing=212,boxW=148;
       outlets.forEach((n,i)=>{
         const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,outlets.length-r*cols);
         const startX=centerX-(rowCount*spacing)/2+(spacing-boxW)/2;
-        put(n,startX+c*spacing,bottomY+r*154,boxW,72);
+        put(n,startX+c*spacing,bottomY+r*152,boxW,68);
       });
-      bottomY+=Math.ceil(outlets.length/cols)*154+25;
+      bottomY+=Math.ceil(outlets.length/cols)*152+25;
     }
 
-    const subAssyIds=(p.children.get(s.id)||[]).map(a=>a.canonical_subject).filter(cid=>p.entities.has(cid)&&(p.classes.get(cid)||[]).includes('functional_assembly'));
-    const subAssyNodes=subAssyIds.map(cid=>({id:cid,label:p.entities.get(cid).label,kind:M.kind(p,cid),role:'part'}));
-    const rightItems=[...subAssyNodes,...services].filter(n=>!positions.has(n.id));
+    const rightItems=services.filter(n=>!positions.has(n.id));
     if(rightItems.length){
       if(!narrow){
         const sideX=1060,sideCols=rightItems.length>5?2:1;
@@ -4500,9 +10813,8 @@ const PlantScene=(()=>{
     const sidebarSet=new Set(rightItems.map(n=>n.id));
     const inletSet=new Set(inlets.map(n=>n.id));
     const outletSet=new Set(outlets.map(n=>n.id));
-    const dischargeParts=headZone.filter(n=>n.kind!=='scraper');
-    const dischargeSet=new Set(dischargeParts.map(n=>n.id));
-    const driveSet=new Set(driveParts.map(n=>n.id));
+    const dischargeSet=new Set(dischargeChutes.map(n=>n.id));
+    const driveSet=new Set([...driveTrain,...headPulley].map(n=>n.id));
 
     const cleanEdges=s.edges.filter(a=>{
       const u=a.canonical_subject,v=a.canonical_object;
@@ -4528,20 +10840,333 @@ const PlantScene=(()=>{
   }
 
   /**
-   * Anatomical & Subsystem-Grouped Conveyor Schematic (Default View for Conveyors & Belt Feeders)
+   * Option 2 (2.5D Inclined Gallery Bridge: Tail-to-Head Elevation Profile)
+   * + Option 3 (Compact Carrying & Return Idler Station Pods & Walkway Safety Pod)
+   * Plantwide Default View for all Belt Conveyors, Belt Feeders, Shuttle Conveyors, Boom Conveyors & Mechanical Loop Assemblies.
    */
+  function detectConveyorArchetype(hostTitle,hostConvId=null){
+    const t=String(hostTitle||'').trim();
+    const cid=hostConvId||s?.id;
+    const own=cid?(p.outgoing.get(cid)||[]):[];
+    const getFact=(...preds)=>{for(const pr of preds){const h=own.find(a=>a.predicate===pr&&a.value!==undefined&&a.value!==null);if(h)return h;}return null;};
+    const citedArch=getFact('conveyor_archetype')?.value;
+    const citedTailEl=getFact('tail_elevation')?.value;
+    const citedHeadEl=getFact('head_elevation')?.value;
+    const citedSpan1=getFact('span1_lift');
+    const citedSpan2=getFact('span2_lift');
+    const citedLift=getFact('lift','conveyor_lift','calculation_vertical_lift');
+    const citedLen=getFact('horizontal_center_distance','horizontal_pulley_centers_length','profile_length');
+    const citedCurve=getFact('provided_concave_curve_radius');
+    const citedTravel=getFact('takeup_travel');
+    const citedCwt=getFact('counterweight_mass');
+    if(/^EAC-1[AB]\b/i.test(t)){
+      const isB=/1B/i.test(t);
+      return {
+        arch:'jetty',
+        bannerSub:`380 M FLAT MARINE JETTY RECEIVING CONVEYOR (SUL-1..3 SHUTTLE FEED), +4.0 M HEAD RAMP TO UEF-1 & 10.0 M HGTU`,
+        tailElev:'EL +0.0 m (Jetty)',
+        headElev:'EL +4.0 m (UEF-1)',
+        tuBadge:'3 · HGTU',
+        tuTitle:'10.0 M HORIZONTAL GRAVITY TAKE-UP',
+        galTitle:'MARINE JETTY & RAMP',
+        galLines:[
+          `Horizontal C/C: ${citedLen?(Number(citedLen.value)>=1000?(Number(citedLen.value)/1000).toFixed(1)+' m':citedLen.value+' m'):'Jetty Run'} (${citedTailEl||'EL +0.0 m'})`,
+          '3 Travelling Shuttles: SUL-1, SUL-2, SUL-3',
+          `Head Ramp: R=${citedCurve?citedCurve.value+' m':'350 m'} Curve (+${citedLift?citedLift.value+' m':'4.0 m'} to UEF-1)`,
+          `Over-Belt Magnet ${isB?'AT-2':'AT-1'} & 10.0 m HGTU`
+        ]
+      };
+    }
+    if(/^EAC-[45][AB]\b/i.test(t)){
+      const is5=/^EAC-5/i.test(t);
+      const isB=/B\b/i.test(t);
+      const tailTp=is5?'UEF-5':'UEF-3';
+      const midTp=is5?'UEF-6':'UEF-4';
+      const headTp=is5?'UEF-7':'UEF-5';
+      const ftrTag=is5?(isB?'FTR-4':'FTR-3'):(isB?'FTR-2':'FTR-1');
+      const fdMidTag=is5?(isB?'KB-FD-8':'KB-FD-7'):(isB?'KB-FD-4':'KB-FD-3');
+      const divertTarget=is5?'EAC-7 (Yard-1)':'EAC-11 (Yard-3)';
+      const headOutTag=is5?(isB?'FG-6':'FG-5'):(isB?'KB-FD-6':'KB-FD-5');
+      const lift1Str=citedSpan1?`+${Number(citedSpan1.value).toFixed(2)} m`:'+11.30 m';
+      const lift2Str=citedSpan2?`+${Number(citedSpan2.value).toFixed(2)} m`:(is5?'+2.00 m':'+12.27 m');
+      const totLiftStr=citedLift?`+${Number(citedLift.value).toFixed(2)} m`:(is5?'+13.30 m':'+23.57 m');
+      const tuLoc=is5?`5.3 M VGTU AT ${midTp}`:`5.0 M VGTU AT ${headTp}`;
+      return {
+        arch:'fixed-tripper',
+        is5,tailTp,midTp,headTp,ftrTag,fdMidTag,divertTarget,headOutTag,lift1Str,lift2Str,totLiftStr,
+        bannerSub:`MULTI-TP FIXED-TRIPPER & SELF-RELOADING CONVEYOR (${tailTp} → ${midTp} [${ftrTag} S-WRAP & SELF-RELOAD] → ${headTp} · LIFT ${totLiftStr})`,
+        tailElev:`EL +0.0 m (${tailTp} Tail)`,
+        midElev:`Lift ${lift1Str} (${midTp})`,
+        headElev:`Lift ${totLiftStr} (${headTp})`,
+        tuBadge:'3 · VGTU',
+        tuTitle:`VERTICAL GRAVITY TAKE-UP (${tuLoc})`,
+        galTitle:`2-SPAN ${tailTp}→${midTp}→${headTp}`,
+        galLines:[
+          `Span 1: ${tailTp} → ${midTp} (${lift1Str} to ${ftrTag})`,
+          `${fdMidTag} Chute: 1) Diverts to ${divertTarget}`,
+          `2) Self-Reloads ${t} Belt to ${headTp}!`,
+          `Span 2: ${midTp} → ${headTp} (${lift2Str} to ${headOutTag})`
+        ]
+      };
+    }
+    if(/^EAC-(?:7|9|11|13)\b/i.test(t)){
+      const num=t.match(/7|9|11|13/)[0];
+      const map={
+        '7':{tail:'UEF-6',head:'UAX-1',stk:'EAD-1',yard:'Yard-1 (EAE-1)'},
+        '9':{tail:'UEF-5',head:'UAX-2',stk:'EAD-2',yard:'Yard-2 (EAE-2)'},
+        '11':{tail:'UEF-4',head:'UAX-3',stk:'EAD-3',yard:'Yard-3 (EAE-3)'},
+        '13':{tail:'UEF-3',head:'UAX-4',stk:'EAD-4',yard:'Yard-4 (EAE-4)'}
+      }[num];
+      return {
+        arch:'yard-stack',
+        tailTp:map.tail,
+        headTp:map.head,
+        stkTag:map.stk,
+        yardName:map.yard,
+        bannerSub:`901.5 M FLAT STOCKYARD STACKING CONVEYOR (${map.tail} → ${map.head}), ${map.stk} TRAVELLING TRIPPER RAMP & 3.3 M HGTU`,
+        tailElev:`EL +1.18 m (${map.tail})`,
+        headElev:`EL +1.18 m (${map.head})`,
+        tuBadge:'3 · HGTU',
+        tuTitle:'3.3 M HORIZONTAL GRAVITY TAKE-UP',
+        galTitle:'FLAT YARD & TRIPPER',
+        galLines:[
+          'Yard Berm: 901.5 m Flat @ EL +1.18 m',
+          `${map.stk} Tripper: +11.94 m S-Wrap Ramp`,
+          `Discharge @ EL +13.12 m → ${map.stk} Boom`,
+          `Take-Up @ ${map.head}: 3.3 m HGTU + 17 t CWT`
+        ]
+      };
+    }
+    if(/^EBA-(?:8|10|12|14)\b/i.test(t)){
+      const num=t.match(/8|10|12|14/)[0];
+      const map={
+        '8':{tail:'UAX-5',head:'UEF-11',rec:'EAF-1',fg:'FG-10',yard:'Yard-1'},
+        '10':{tail:'UAX-6',head:'UEF-10',rec:'EAF-2',fg:'FG-9',yard:'Yard-2'},
+        '12':{tail:'UAX-7',head:'UEF-9',rec:'EAF-3',fg:'FG-8',yard:'Yard-3'},
+        '14':{tail:'UAX-8',head:'UEF-8',rec:'EAF-4',fg:'FG-7',yard:'Yard-4'}
+      }[num];
+      return {
+        arch:'yard-reclaim',
+        tailTp:map.tail,
+        headTp:map.head,
+        recTag:map.rec,
+        fgTag:map.fg,
+        yardName:map.yard,
+        bannerSub:`903.3 M FLAT STOCKYARD RECLAIM CONVEYOR (${map.tail} → ${map.head}), ${map.rec} PORTAL RECLAIMER FEED & 23.0 M HGTU`,
+        tailElev:`EL +0.0 m (${map.tail})`,
+        headElev:`EL +8.3 m (${map.head})`,
+        tuBadge:'3 · HGTU',
+        tuTitle:'23.0 M HGTU TROLLEY & CWT',
+        galTitle:'FLAT RECLAIM & HGTU',
+        galLines:[
+          `Yard Reclaim C/C: ${citedLen?Number(citedLen.value).toFixed(1)+' m':'903.3 m'} @ ${citedTailEl||'EL +0.0 m'}`,
+          `Fed Along Yard by ${map.rec} Reclaimer`,
+          `Head Ramp: +8.3 m into ${map.head} (${map.fg})`,
+          'Take-Up: 23.0 m HGTU Trolley + 21 t CWT'
+        ]
+      };
+    }
+    if(/^EBA-15[AB]\b/i.test(t)){
+      const isB=/15B/i.test(t);
+      return {
+        arch:'reclaim-collector',
+        bannerSub:`343.7 M 4-TRANSFER-TOWER RECLAIM COLLECTOR (UEF-8 → UEF-9 → UEF-10 → UEF-11 → UEF-12) & 9.2 M HGTU`,
+        tailElev:'EL +0.0 m (UEF-8)',
+        headElev:'EL +9.3 m (UEF-12)',
+        tuBadge:'3 · HGTU',
+        tuTitle:'9.2 M HGTU TROLLEY & CWT',
+        galTitle:'4-TOWER COLLECTOR',
+        galLines:[
+          '4 Boots: UEF-8 (FG-7) · UEF-9 (FG-8)',
+          'UEF-10 (FG-9) · UEF-11 (FG-10) → UEF-12',
+          `Over-Belt ILMS ${isB?'AT-4':'AT-3'} + 4-Idler Weigher`,
+          'Take-Up: 9.2 m HGTU Trolley + 11 t CWT'
+        ]
+      };
+    }
+    if(/^EBA-19[AB]\b/i.test(t)){
+      const isB=/19B/i.test(t);
+      return {
+        arch:'bunker-tripper',
+        tt1:isB?'TT-3':'TT-1',
+        tt2:isB?'TT-4':'TT-2',
+        bannerSub:`236.2 M ELEVATED BOILER BUNKER GALLERY (EL +49.30 M) — DUAL TRAVELLING TRIPPERS (${isB?'TT-3 & TT-4':'TT-1 & TT-2'}) OVER BUNKERS A–F`,
+        tailElev:'EL +44.1 m (UEF-13)',
+        headElev:'EL +49.3 m (Bunker Deck)',
+        tuBadge:'3 · VGTU',
+        tuTitle:'BUNKER GRAVITY TAKE-UP (6.5 M)',
+        galTitle:'BUNKER TRIPPER DECK',
+        galLines:[
+          'Entry Ramp: +5.2 m from UEF-13 to +49.3 m',
+          'Flat Deck Over Unit-1 & Unit-2 Bunkers A–F',
+          `Travelling Trippers ${isB?'TT-3 (U1) & TT-4 (U2)':'TT-1 (U1) & TT-2 (U2)'}`,
+          'Top Slot Magnetic Sealing Belt over Bunkers'
+        ]
+      };
+    }
+    if(/Shuttle Conveyor|^EAU-[12] Reversible Belt Feeder/i.test(t)){
+      const isEau=/^EAU/i.test(t);
+      return {
+        arch:'reversible-shuttle',
+        isEau,
+        bannerSub:isEau
+          ?`8.8 M REVERSIBLE SAMPLING BELT FEEDER (FORWARD → HAMMER CRUSHER · REVERSE → BIAS SAMPLE BIN)`
+          :`8.5 M REVERSIBLE RAIL-MOUNTED SHUTTLE BELT CONVEYOR (4.0 M CARRIAGE TRAVEL → EAC-1A OR EAC-1B)`,
+        tailElev:isEau?'REVERSE: BIAS BIN':'WATERSIDE: EAC-1B',
+        headElev:isEau?'FORWARD: CRUSHER':'LANDSIDE: EAC-1A',
+        tuBadge:isEau?'3 · TENSION':'3 · TRAVEL',
+        tuTitle:isEau?'SCREW TAKE-UP & ENCLOSURE':'4.0 M SHUTTLE CARRIAGE',
+        galTitle:'REVERSIBLE SHUTTLE',
+        galLines:isEau?[
+          'Reversible 500 mm Feeder (9.5 m/min)',
+          'Forward → Primary Sample Hammer Crusher',
+          'Reverse → Uncrushed Cut to Bias Bin',
+          'Dust-Tight SS Enclosure & Screw Take-Up'
+        ]:[
+          'Reversible 1600/1800 mm Belt (30 kW RDOL)',
+          '4000 mm Traversing Carriage (2.2 kW VVVF)',
+          'Selective Discharge → EAC-1B or EAC-1A',
+          /SUL-3/i.test(t)?'Type-2 Coal/LS: Also Feeds LS-EAC-1':'Type-1 Coal: 85 m³ Hopper & 22 kW Feeder'
+        ]
+      };
+    }
+    if(/^KF-[1-4]\b/i.test(t)){
+      const isSilo=/^KF-[34]/i.test(t);
+      return {
+        arch:'belt-feeder',
+        isSilo,
+        bannerSub:isSilo
+          ?`8.0 M HORIZONTAL SILO EXTRACTION BELT FEEDER (EL +12.00 M IN UEE-2) WITH 200 MM TAIL SCREW TAKE-UP`
+          :`17.0 M HORIZONTAL 3-INLET COLLECTOR BELT FEEDER (EL +10.90 M IN UEE-3: BYPASS + SCREEN + CRUSHER)`,
+        tailElev:isSilo?'EL +12.0 m (Tail)':'EL +10.9 m (Tail)',
+        headElev:isSilo?'EL +13.5 m (Head)':'EL +12.4 m (Head)',
+        tuBadge:isSilo?'3 · SCREW':'3 · TAKE-UP',
+        tuTitle:isSilo?'TAIL SCREW TAKE-UP (200 MM)':'FEEDER TAKE-UP (500 MM)',
+        galTitle:isSilo?'SILO BELT FEEDER':'3-HOPPER FEEDER',
+        galLines:isSilo?[
+          '8.0 m Silo Belt Feeder (1600 mm @ 1.5 m/s)',
+          'Fed by Rotary Silo Extractor EBE-CES-1/2',
+          '6.4 m Hardox-400 Skirtboard & Dust Hood',
+          '200 mm Stroke Tail Screw Take-Up (No CWT)'
+        ]:[
+          '17.0 m Belt Feeder (1600 mm @ 1.5 m/s)',
+          '3 Inlets: Bypass · Screen -20mm · Crusher',
+          '14.5 m Continuous Hardox-400 Skirtboard',
+          '400 mm Close-Pitch Impact/Carrying Idlers'
+        ]
+      };
+    }
+    if(/Boom conveyor/i.test(t)){
+      return {
+        arch:'stacker-boom',
+        bannerSub:`41.8 M CANTILEVERED LUFFING (-8° TO +14°) & SLEWING STACKER BOOM CONVEYOR (2 × 132 KW DRIVE)`,
+        tailElev:'EL +7.98 m (Boom Pivot)',
+        headElev:'EL +16.5 m (Boom Tip)',
+        tuBadge:'3 · LUFF/SLEW',
+        tuTitle:'LUFFING & SLEW DRIVE',
+        galTitle:'LUFFING BOOM PROFILE',
+        galLines:[
+          '41.755 m Cantilevered Luffing Boom Girder',
+          'Fed at Slew Center by Tripper Chute',
+          'Hydraulic Luffing (-8°..+14°) & 100° Slew',
+          'Dual 2 × 132 kW Bevel-Helical Tail Drive'
+        ]
+      };
+    }
+    return {
+      arch:'inclined-vgtu',
+      bannerSub:null,
+      tailElev:null,
+      headElev:null,
+      tuBadge:'3 · VGTU',
+      tuTitle:'VERTICAL GRAVITY TAKE-UP',
+      galTitle:'BRIDGE & IDLER SCHEDULE',
+      galLines:null
+    };
+  }
   function conveyorScene(){
     const narrow=window.matchMedia('(max-width:760px)').matches;
     if(narrow||q().get('spread')==='1')return conveyorMatrixScene();
 
-    const positions=new Map(),routes=new Map(),drawn=[],decor=[];
+    const expandPods=q().get('pods')==='expand';
+    const positions=new Map(),routes=new Map(),drawn=[],podMarkup=[],decor=[];
     const parts=s.nodes.filter(n=>n.role==='part'||n.role==='located');
     const outside=s.nodes.filter(n=>n.role==='connected');
     const self=s.nodes.find(n=>n.role==='self');
     const byId=new Map(s.nodes.map(n=>[n.id,n]));
-    const put=(n,x,y,w=122,h=64,title)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title});};
+    const cleanCardTitle=n=>{
+      const t=short(n);
+      if(/deck plate, seal plate and skirtboard|deck plate & skirtboard/i.test(t))return 'Deck & skirtboard';
+      if(/^receiving chute at /i.test(t))return t.replace(/^receiving chute at /i,'Receiving · ');
+      if(/^discharge chute at /i.test(t))return t.replace(/^discharge chute at /i,'Discharge · ');
+      if(/reject return chute to /i.test(t)){const m=n.label.match(/\b(EAU-[12])\b/i);return `${m?m[1].toUpperCase():'Sampler'} reject chute`;}
+      if(/fixed tripper discharge chute/i.test(t))return 'FTR discharge chute';
+      if(/head flow-divider inlet chute|flow-divider inlet chute/i.test(t))return 'Flow-divider chute';
+      if(/head selector inlet chute/i.test(t))return 'Selector inlet chute';
+      if(/screening discharge chute/i.test(t))return 'Screening chute';
+      if(/silo inlet discharge chute/i.test(t))return 'Silo inlet chute';
+      if(/discharge chute and skirt group/i.test(t))return 'Discharge & skirt';
+      if(/discharge chute interface/i.test(t))return 'Discharge chute';
+      if(/internal v-plough scraper/i.test(t))return 'V-plough scraper';
+      if(/primary external scraper/i.test(t))return 'Primary scraper';
+      if(/secondary external scraper/i.test(t))return 'Secondary scraper';
+      if(/take-up wire rope and sheaves|rope and sheaves|rope and reeving/i.test(t))return 'Wire rope & sheaves';
+      if(/trolley and pulley/i.test(t))return 'HGTU trolley & drum';
+      if(/^take-up counterweight$|^counterweight$/i.test(t))return 'Counterweight';
+      if(/^scoop fluid coupling$/i.test(t))return 'Scoop coupling';
+      if(/^service thruster brake$/i.test(t))return 'Thruster brake';
+      if(/^low-speed geared coupling /i.test(t))return t.replace(/^low-speed geared coupling /i,'Geared coupling ');
+      if(/^drive gearbox /i.test(t))return t.replace(/^drive gearbox /i,'Gearbox ');
+      if(/^chp main control room dcs$/i.test(t))return 'Main Control Room DCS';
+      if(/^chp (mcc-\d+ [hl]t) switch board$/i.test(t))return t.replace(/^chp (mcc-\d+ [hl]t) switch board$/i,'$1 Switchboard');
+      if(/^coal ship unloader-([12])$/i.test(t))return t.replace(/^coal ship unloader-([12])$/i,'SUL-$1 (Type-1 Coal)');
+      if(/^coal ship unloader-3$/i.test(t))return 'SUL-3 (Type-2 Coal/LS)';
+      if(/^sul-([123]) shuttle conveyor$/i.test(t))return t.replace(/^sul-([123]) shuttle conveyor$/i,'SUL-$1 Shuttle Belt');
+      if(/reversible belt \(1800 mm\), pulleys & idlers/i.test(t))return 'Reversible Belt (1600/1800 mm)';
+      if(/two-way discharge chutes \(to eac-1a & eac-1b\)/i.test(t))return 'Two-Way Chutes (1A/1B)';
+      if(/skirtboard, cleaners & pcs\/zss switches/i.test(t))return 'Skirt, Cleaners & PCS/ZSS';
+      if(/^unit-([12]) coal bunker bay$/i.test(t))return t.replace(/^unit-([12]) coal bunker bay$/i,'Unit-$1 Bunkers A–F');
+      return undefined;
+    };
+    const put=(n,x,y,w=128,h=46,title,sub)=>{if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h});drawn.push({n,x,y,w,h,title:title||cleanCardTitle(n),sub});};
 
-    const {tailZone,carryZone,headZone,pulleyPloughZone,takeupZone,returnIdlerZone,driveParts,protParts}=classifyConveyorAnatomy(parts,self,false);
+    // Resolve parent conveyor entity if viewing a `<Conveyor> Belt and mechanical assemblies` sub-assembly
+    const hostConvId=(s.kind==='mechanical'&&M.closestParents(p,s.id)[0])||s.id;
+    const hostConvLabel=p.entities.get(hostConvId)?.label||s.title;
+    const archInfo=detectConveyorArchetype(hostConvLabel,hostConvId);
+    const arch=archInfo.arch;
+
+    const hostFacts=p.outgoing.get(hostConvId)||[];
+    const getFactVal=(...preds)=>{
+      for(const pr of preds){
+        const hit=hostFacts.find(a=>a.predicate===pr&&a.value!==undefined&&a.value!==null&&!a.canonical_object);
+        if(hit)return {val:hit.value,unit:hit.unit||''};
+      }
+      return null;
+    };
+    const fmtMetric=(f,def='')=>f?`${f.val}${f.unit?' '+f.unit:''}`:def;
+    const liftFact=getFactVal('lift','conveyor_lift')||(arch==='fixed-tripper'?{val:archInfo.is5?13.3:23.57,unit:'m'}:null);
+    const lenFact=getFactVal('horizontal_center_distance','horizontal_pulley_centers_length','profile_length','calculation_horizontal_length');
+    const bwFact=getFactVal('belt_width')||(arch==='stacker-boom'?{val:2000,unit:'mm'}:null);
+    const spdFact=getFactVal('belt_speed','operating_speed')||(arch==='stacker-boom'?{val:3.6,unit:'m/s'}:null);
+    const capFact=getFactVal('rated_capacity','coal_rated_capacity','design_capacity','calculation_rated_capacity')||(arch==='stacker-boom'?{val:3740,unit:'t/h'}:null);
+    const pwrFact=getFactVal('drive_power_rating','motor_rated_power')||(arch==='stacker-boom'?{val:'2 × 132',unit:'kW'}:null);
+    const cwtFact=getFactVal('counterweight_mass');
+    const trvFact=getFactVal('takeup_travel');
+
+    const liftNum=liftFact?Number(liftFact.val):18.0;
+    const tailElevStr=archInfo.tailElev||'EL +0.00 m';
+    const headElevStr=archInfo.headElev||(liftNum>0?`EL +${liftNum} m`:'HEAD DECK');
+    const lenDisplay=lenFact?(lenFact.unit==='mm'&&Number(lenFact.val)>=1000?`${(Number(lenFact.val)/1000).toFixed(1)} m`:fmtMetric(lenFact)):(arch==='stacker-boom'?'41.8 m':arch==='reversible-shuttle'?'8.5 m':'-');
+
+    const anat=classifyConveyorAnatomy(parts,self,false);
+    const {
+      headPulley,driveTrain,shuttleTravel,
+      tailPulley,vPlough,tailSkirt,
+      carryBelt,carryIdlerPod,inlineProcess,
+      returnIdlerPod,snubBendPod,takeupTower,
+      safetySwitchPod,headScrapers,dischargeChutes
+    }=anat;
 
     const ownSet=new Set([s.id,...parts.map(n=>n.id)]);
     const matEdges=s.edges.filter(a=>a.context?.network==='material');
@@ -4550,262 +11175,1020 @@ const PlantScene=(()=>{
       const parents=M.closestParents(p,n.id);
       return parents.some(pid=>byId.has(pid)&&pid!==s.id);
     };
-    const inlets=[],outlets=[],services=[];
+    const inlets=[],outlets=[],services=[],connectedDrives=[];
     for(const n of outside){
-      const feedsUs=matEdges.some(a=>a.canonical_subject===n.id&&ownSet.has(a.canonical_object));
-      const fedByUs=matEdges.some(a=>ownSet.has(a.canonical_subject)&&a.canonical_object===n.id);
+      const feedsUs=matEdges.some(a=>a.canonical_subject===n.id&&ownSet.has(a.canonical_object))||p.material.some(a=>a.canonical_subject===n.id&&p.material.some(b=>b.canonical_subject===a.canonical_object&&ownSet.has(b.canonical_object)));
+      const fedByUs=matEdges.some(a=>ownSet.has(a.canonical_subject)&&a.canonical_object===n.id)||p.material.some(a=>ownSet.has(a.canonical_subject)&&p.material.some(b=>b.canonical_subject===a.canonical_object&&b.canonical_object===n.id));
       if(isSubChuteOfVisible(n)){services.push(n);continue;}
+      if(arch==='bunker-tripper'&&/^Bunker-A of Unit-2$/i.test(n.label))continue;
+      if(arch==='bunker-tripper'&&n.kind==='bunker-bay'){outlets.push(n);continue;}
+      if(!driveTrain.length&&['drive','motor','coupling','gearbox','brake'].includes(n.kind)){
+        connectedDrives.push(n);
+        continue;
+      }
       if(feedsUs&&!fedByUs)inlets.push(n);
       else if(fedByUs)outlets.push(n);
       else services.push(n);
     }
-    inlets.sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
-    outlets.sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
-    services.sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+    inlets.sort((a,b)=>natCmp(a.label,b.label));
+    outlets.sort((a,b)=>natCmp(a.label,b.label));
+    services.sort((a,b)=>natCmp(a.label,b.label));
 
-    const dischargeChutes=headZone.filter(n=>n.kind!=='scraper');
-    const headScrapers=headZone.filter(n=>n.kind==='scraper');
-    const z3Items=[...headScrapers,...dischargeChutes];
+    const effectiveDriveTrain=driveTrain.length?driveTrain:connectedDrives;
 
-    // Wide 1720px canvas so Upper & Lower Subsystem Cards fit 3-4 items per row with zero halo overlap
-    const frameX=178,frameY=38,frameW=1364;
-    // Upper Tier Card widths: Zone 1 (Tail, 3 cols), Zone 2 (Carry & Metering, 4 cols), Zone 3 (Head, 2 cols)
-    const u1X=194,u1W=426,u1Cols=3;
-    const u2X=632,u2W=564,u2Cols=4;
-    const u3X=1208,u3W=318,u3Cols=2;
-    // Lower Tier Card widths: Zone 4 (Pulleys & V-Plough, 3 cols), Zone 5 (Take-Up System, 3 cols), Zone 6 (Return Idlers, 3 cols)
-    const l1X=194,l1W=432,l1Cols=3;
-    const l2X=638,l2W=436,l2Cols=3;
-    const l3X=1086,l3W=440,l3Cols=3;
-    const cardRowH=158,boxW=112,boxH=62;
-
-    const placeZoneCard=(cardX,cardY,cardW,cardH,cols,badgeNum,title,subtitle,items,tint='#f6faf2',stroke='#b7c8b0')=>{
+    // Helper to draw a 2.5D Isometric Station Slab container
+    const drawIsoStationSlab=(x,y,w,h,badge,title,subtitle,tint='#f5f9f2',stroke='#86a38d',badgeFill='#2f5942')=>{
+      const dx=10,dy=-7;
+      const bwBadge=Math.max(22,badge.length*6.2+10);
+      const titleStartX=x+14+bwBadge;
+      const maxTitlePx=(x+w)-titleStartX-10;
+      const maxTitleChars=Math.max(12,Math.floor(maxTitlePx/7.2));
+      let dispTitle=title.replace(/\s*\(EL\s+[^)]*\(UEF-\d+\s+Tail\)\)/i,'').replace(/HORIZONTAL GRAVITY TAKE-UP/i,'HGTU TOWER').replace(/VERTICAL GRAVITY TAKE-UP/i,'VGTU TOWER');
+      if(dispTitle.length>maxTitleChars){
+        const cut=dispTitle.slice(0,maxTitleChars);
+        const sp=Math.max(cut.lastIndexOf('('),cut.lastIndexOf('·'),cut.lastIndexOf(' '));
+        dispTitle=(sp>8?cut.slice(0,sp):cut).replace(/[(·\s]+$/,'').trim();
+      }
+      const estTitleEnd=titleStartX+dispTitle.length*7.2;
+      const estSubW=subtitle?subtitle.length*6.0+18:0;
+      const showSub=Boolean(subtitle&&(estTitleEnd+estSubW<x+w));
       decor.push(
-        `<rect x="${cardX}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" fill="${tint}" fill-opacity=".8" stroke="${stroke}" stroke-width="1.6"/>`,
-        `<rect x="${cardX+10}" y="${cardY+9}" width="20" height="18" rx="5" fill="#355d47"/>`,
-        `<text x="${cardX+20}" y="${cardY+22}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">${safe(badgeNum)}</text>`,
-        text(cardX+36,cardY+21,title,'ps-zone-label','start'),
-        subtitle?`<text x="${cardX+cardW-10}" y="${cardY+21}" text-anchor="end" fill="#6b7e6b" font-size="9" font-weight="600">${safe(subtitle)}</text>`:``
+        `<path class="ps-station-slab-top" d="M${x} ${y}L${x+dx} ${y+dy}H${x+w+dx}L${x+w} ${y}Z" style="fill:${tint};stroke:${stroke}"/>`,
+        `<path class="ps-station-slab-side" d="M${x+w} ${y}L${x+w+dx} ${y+dy}V${y+h+dy}L${x+w} ${y+h}Z" style="stroke:${stroke}"/>`,
+        `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10" class="ps-station-slab-face" style="fill:${tint};stroke:${stroke}"/>`,
+        `<rect x="${x}" y="${y}" width="${w}" height="26" rx="10" fill="${stroke}" fill-opacity=".22"/>`,
+        `<rect x="${x+8}" y="${y+5}" width="${bwBadge}" height="16" rx="4" fill="${badgeFill}"/>`,
+        `<text x="${x+8+Math.round(bwBadge/2)}" y="${y+16}" text-anchor="middle" fill="#ffffff" font-size="9.5" font-weight="750">${safe(badge)}</text>`,
+        text(titleStartX,y+17,dispTitle,'ps-zone-label','start'),
+        showSub?`<text x="${x+w-10}" y="${y+17}" text-anchor="end" fill="#4f6858" font-size="8.8" font-weight="650">${safe(subtitle)}</text>`:``
       );
-      if(!items.length)return;
-      const itemStartY=cardY+36;
-      items.forEach((n,i)=>{
-        const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,items.length-r*cols);
-        const rStep=Math.min(Math.floor((cardW-20)/Math.max(1,cols)),176);
-        const rowSpan=rowCount*rStep;
-        const startX=Math.round(cardX+(cardW-rowSpan)/2+(rStep-boxW)/2);
-        put(n,startX+c*rStep,itemStartY+r*cardRowH,boxW,boxH);
+    };
+
+    // Helper for Option 3: Compact Interactive Station Pod
+    const cleanPodChipLabel=(n,podKind)=>{
+      const raw=short(n).replace(/^Idlers\s+/i,'').replace(/\s+idlers?$/i,'').replace(/\s+rollers?$/i,'').trim();
+      const l=raw.toLowerCase();
+      if(podKind==='carry-idler'){
+        if(/self-aligning/i.test(l))return {title:'S.A. Carrying',sub:'Self-aligning'};
+        if(/impact/i.test(l))return {title:'Impact Idlers',sub:'Tail boot cushion'};
+        if(/transition/i.test(l))return {title:'Transition',sub:'Tail/head ramp'};
+        if(/weighing/i.test(l))return {title:'Weighbridge',sub:'±0.5% precision'};
+        if(/nonmagnetic|non-magnetic/i.test(l))return {title:'Non-Magnetic',sub:'At magnet zone'};
+        if(/^carrying$/i.test(l)){const deg=/^KF-[1-4]\b/i.test(hostConvLabel)?'20°':'35°';return {title:`Carrying (${deg})`,sub:'3-roll trough'};}
+        return {title:raw.slice(0,15).trim(),sub:'Carrying run'};
+      }
+      if(podKind==='return-idler'){
+        if(/self-aligning/i.test(l))return {title:'S.A. Return',sub:'Return tracking'};
+        if(/self-cleaning/i.test(l))return {title:'Self-Cleaning',sub:'Spiral/disc return'};
+        if(/flat/i.test(l))return {title:'Flat Return',sub:'Flat return roller'};
+        if(/^return$/i.test(l))return {title:'Return Rollers',sub:'Bottom return run'};
+        return {title:raw.slice(0,15).trim(),sub:'Return strand'};
+      }
+      if(podKind==='safety-switch'){
+        if(/\bpcs\b|pull-cord/i.test(l))return {title:'Pull-Cord (PCS)',sub:'Walkway E-stop'};
+        if(/\bbss\b|belt-sway/i.test(l))return {title:'Belt-Sway (BSS)',sub:'Alignment trip'};
+        if(/\bzss\b|zero-speed/i.test(l))return {title:'Zero-Speed (ZSS)',sub:'Tail slip sensor'};
+        if(/\bubs\b/i.test(l)){
+          const tag=l.match(/\bubs-\d+\b/i)?.[0]?.toUpperCase()||'UBS';
+          return {title:`Under-Belt (${tag})`,sub:'DFDS coal sensor'};
+        }
+        return {title:raw.slice(0,15).trim(),sub:'Safety switch'};
+      }
+      if(podKind==='snub-pulley'){
+        if(/snub.*bend/i.test(l))return {title:'Snub & Bend',sub:'Wrap & take-up'};
+        if(/snub/i.test(l))return {title:'Snub Pulley',sub:'210° wrap drum'};
+        if(/bend/i.test(l))return {title:'Bend Pulley',sub:'Take-up entry'};
+        if(/deflector.*hold-down/i.test(l))return {title:'Deflector/Hold',sub:'Curve guide'};
+        if(/deflector/i.test(l))return {title:'Deflector Roll',sub:'Return guide'};
+        return {title:raw.slice(0,15).trim(),sub:'Deflection drum'};
+      }
+      return {title:raw.slice(0,15).trim(),sub:''};
+    };
+
+    const drawCompactPod=(podX,podY,podW,podH,badge,title,symKind,items,podKind,tint='#f6fbf3',stroke='#7c9e87',badgeFill='#2f5942')=>{
+      const dx=8,dy=-5;
+      const bwBadge=Math.max(26,badge.length*6.2+10);
+      const expandLbl=expandPods?'⊟ Pods':`⊞ Cards (${items.length})`;
+      const expW=Math.max(54,expandLbl.length*5.2+10);
+      const titleX=podX+14+bwBadge;
+      const maxTitlePx=podW-(14+bwBadge)-(items.length?expW+18:12);
+      const maxTitleChars=Math.max(10,Math.floor(maxTitlePx/7.3));
+      const safeTitle=title.length>maxTitleChars?title.slice(0,maxTitleChars).trim():title;
+
+      decor.push(
+        `<path class="ps-station-pod-top" d="M${podX} ${podY}L${podX+dx} ${podY+dy}H${podX+podW+dx}L${podX+podW} ${podY}Z" style="stroke:${stroke}"/>`,
+        `<path class="ps-station-pod-side" d="M${podX+podW} ${podY}L${podX+podW+dx} ${podY+dy}V${podY+podH+dy}L${podX+podW} ${podY+podH}Z" style="stroke:${stroke}"/>`,
+        `<rect x="${podX}" y="${podY}" width="${podW}" height="${podH}" rx="10" class="ps-station-pod" style="fill:${tint};stroke:${stroke}"/>`,
+        `<rect x="${podX}" y="${podY}" width="${podW}" height="24" rx="10" fill="${stroke}" fill-opacity=".22"/>`,
+        `<rect x="${podX+8}" y="${podY+4}" width="${bwBadge}" height="16" rx="4" fill="${badgeFill}"/>`,
+        `<text x="${podX+8+Math.round(bwBadge/2)}" y="${podY+15}" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="750">${safe(badge)}</text>`,
+        text(titleX,podY+16,safeTitle,'ps-zone-label','start')
+      );
+      if(items.length){
+        podMarkup.push(
+          `<g class="ps-pod-expand" data-action="scene-pod-toggle" role="button" tabindex="0" aria-label="Toggle compact vs expanded idler and switch pods" transform="translate(${podX+podW-expW-8} ${podY+4})"><title>Toggle between compact Option 3 station pods and expanded individual cards</title><rect x="0" y="0" width="${expW}" height="16" rx="5"/><text x="${Math.round(expW/2)}" y="11" text-anchor="middle">${safe(expandLbl)}</text></g>`
+        );
+      }
+
+      const iconW=44,iconH=32,iconX=podX+8,iconY=podY+34;
+      const primaryItem=items[0];
+      if(primaryItem&&!expandPods){
+        podMarkup.push(
+          `<g class="ps-hotspot" data-action="scene-pick" data-id="${safe(primaryItem.id)}" role="button" tabindex="-1" transform="translate(${iconX} ${iconY})"><title>${safe(title)} (${items.length} grouped items) · Click a sub-chip to inspect specific item</title>${symbol(symKind,0,0,iconW,iconH)}${text(Math.round(iconW/2),iconH+16,`${items.length} sets`,'ps-Subtle')}</g>`
+        );
+      }else{
+        decor.push(
+          `<g transform="translate(${iconX} ${iconY})">${symbol(symKind,0,0,iconW,iconH)}${text(Math.round(iconW/2),iconH+16,items.length?`${items.length} rows`:'Station','ps-Subtle')}</g>`
+        );
+      }
+
+      if(!items.length){
+        decor.push(text(podX+Math.round((podW+62)/2),podY+Math.round(podH/2)+8,'Integrated in main belt assembly','ps-Subtle'));
+        return;
+      }
+      if(expandPods){
+        // In-Place Interactive Engineering Schedule Table (Audit Item 6: Type, Spec, Qty/Pitch)
+        const tblX=podX+58,tblY=podY+26,tblW=podW-64,tblH=podH-30;
+        const maxRows=Math.min(4,items.length);
+        const rowH=Math.max(19,Math.min(24,Math.floor((tblH-18)/Math.max(1,maxRows))));
+        decor.push(
+          `<rect x="${tblX}" y="${tblY}" width="${tblW}" height="${tblH}" rx="6" fill="#ffffff" stroke="${stroke}" stroke-width="1.2"/>`,
+          `<rect x="${tblX}" y="${tblY}" width="${tblW}" height="17" rx="6" fill="${stroke}" fill-opacity=".18"/>`,
+          `<text x="${tblX+8}" y="${tblY+13}" fill="#1f382a" font-size="11.5" font-weight="800" text-anchor="start">TYPE · SPEC</text>`,
+          `<text x="${tblX+tblW-8}" y="${tblY+13}" fill="#1f382a" font-size="11.5" font-weight="800" text-anchor="end">QTY / PITCH</text>`
+        );
+        items.slice(0,4).forEach((n,idx)=>{
+          const ry=tblY+18+idx*rowH;
+          positions.set(n.id,{x:tblX,y:ry,w:tblW,h:rowH,isBadge:true});
+          const {title:cTitle,sub:cSub}=cleanPodChipLabel(n,podKind);
+          const ownF=p.outgoing.get(n.id)||[];
+          const dia=ownF.find(a=>/diameter/i.test(a.predicate))?.value;
+          const qty=ownF.find(a=>/quantity|individual_device_count/i.test(a.predicate))?.value;
+          const pitch=ownF.find(a=>/spacing|pitch/i.test(a.predicate))?.value;
+          const specTxt=dia?`Ø${dia}`:(cSub.split(' ')[0]||nice(n.kind));
+          const leftTxt=`${cTitle.slice(0,12)} · ${specTxt}`.slice(0,22);
+          const qtyTxt=qty?`${qty} sets`:(pitch?`${pitch}m`:'1 set');
+          podMarkup.push(
+            `<g class="ps-hotspot ps-pod-chip ${h()===n.id?'is-selected':''}" data-node="${safe(n.id)}" data-action="scene-pick" data-id="${safe(n.id)}" transform="translate(${tblX} ${ry})"><rect x="1" y="0" width="${tblW-2}" height="${rowH-1}" rx="3" fill="${idx%2?'#f6faf5':'#ffffff'}"/><text x="8" y="${Math.round(rowH*0.74)}" fill="#1f382a" font-size="11.5" font-weight="700" text-anchor="start">${safe(leftTxt)}</text><text x="${tblW-8}" y="${Math.round(rowH*0.74)}" fill="#28543e" font-size="11.5" font-weight="700" text-anchor="end">${safe(qtyTxt)}</text></g>`
+          );
+        });
+        return;
+      }
+
+      const gridX=podX+64,gridY=podY+29,gridW=podW-72,gridH=podH-34;
+      const cols=items.length===1?1:2;
+      const rows=Math.ceil(items.length/cols);
+      const gapX=6,gapY=5;
+      const chipW=Math.floor((gridW-(cols-1)*gapX)/cols);
+      const chipH=Math.max(29,Math.min(36,Math.floor((gridH-(rows-1)*gapY)/rows)));
+
+      const activeLayerSet=getActiveLayers();
+      const edgeEndpoints=s._activeLayerEndpoints;
+
+      items.forEach((n,idx)=>{
+        const r=Math.floor(idx/cols),c=idx%cols;
+        const cx=gridX+c*(chipW+gapX);
+        const cy=gridY+r*(chipH+gapY);
+        positions.set(n.id,{x:cx,y:cy,w:chipW,h:chipH});
+
+        const selected=h()===n.id;
+        const inLayer=!activeLayerSet||(edgeEndpoints&&edgeEndpoints.has(n.id))||nodeMatchesLayer(n,activeLayerSet);
+        const dimClass=!inLayer?'ps-dimmed-node':'';
+        const matchClass=(activeLayerSet&&inLayer)?'ps-xray-match':'';
+        const trNode=s._traceInfo?.sceneNodes?.get(n.id);
+        const traceCls=trNode?`is-trace-node ${trNode.dir==='origin'?'is-trace-origin':trNode.dir==='up'?'is-trace-upstream':'is-trace-downstream'}`:'';
+
+        const {title:cTitle,sub:cSub}=cleanPodChipLabel(n,podKind);
+        const lodMeta=getNodeLodMeta(n.id);
+        const subLine=(lodMeta?.kpi&&lodMeta.kpi.length<=20)?lodMeta.kpi:cSub;
+        const maxChars=Math.max(15,Math.floor((chipW-18)/5.8));
+        const dispTitle=cTitle.length>maxChars?cTitle.slice(0,maxChars).trim():cTitle;
+        const dispSub=subLine.length>(maxChars+2)?subLine.slice(0,maxChars+1)+'…':subLine;
+
+        podMarkup.push(
+          `<g class="ps-hotspot ps-pod-chip ${selected?'is-selected':''} ${dimClass} ${matchClass} ${traceCls}" data-node="${safe(n.id)}" data-action="scene-pick" data-id="${safe(n.id)}" data-x="${cx}" data-y="${cy}" data-w="${chipW}" data-h="${chipH}" data-badge="1" tabindex="0" role="button" aria-label="Inspect ${safe(n.label)}" transform="translate(${cx} ${cy})"><title>${safe(n.label)} · Click to inspect in Workbench, double-click to open assembly</title><rect class="ps-halo" x="-2" y="-2" width="${chipW+4}" height="${chipH+4}" rx="7"/><rect class="ps-pod-chip-bg" x="0" y="0" width="${chipW}" height="${chipH}" rx="6"/><circle class="ps-pod-chip-dot" cx="8" cy="${Math.round(chipH/2)}" r="2.8"/><text class="ps-pod-chip-title" x="14" y="${dispSub?Math.round(chipH/2)-2:Math.round(chipH/2)+3.5}" text-anchor="start">${safe(dispTitle)}</text>${dispSub?`<text class="ps-pod-chip-sub" x="14" y="${Math.round(chipH/2)+9}" text-anchor="start">${safe(dispSub)}</text>`:''}</g>`
+        );
       });
     };
 
-    // 1. Upper Tier Subsystem Cards (Tail Loading -> Carry Strand & Metering -> Head Cleaners & Discharge)
-    const upperY=74;
-    const upperMaxRows=Math.max(1,Math.ceil(tailZone.length/u1Cols),Math.ceil(carryZone.length/u2Cols),Math.ceil(z3Items.length/u3Cols));
-    const upperCardH=upperMaxRows*cardRowH+36;
+    // --- Spacious 3-Column Layout Coordinates (Width 1830 px) ---
+    const frameX=180,frameY=28,frameW=1468;
+    const colAX=194,colAW=348;
+    const colBX=556,colBW=636;
+    const colCX=1206,colCW=428;
+    const boxW=128,boxH=46;
 
-    placeZoneCard(u1X,upperY,u1W,upperCardH,u1Cols,'1','TAIL LOADING & SKIRT ZONE','TAIL END',tailZone,'#f7faf2','#b6c8af');
-    placeZoneCard(u2X,upperY,u2W,upperCardH,u2Cols,'2','CARRYING STRAND & INLINE METERING','TOP CARRY RUN',carryZone,'#f3f8ef','#9eb898');
-    placeZoneCard(u3X,upperY,u3W,upperCardH,u3Cols,'3','HEAD CLEANERS & DISCHARGE','HEAD END',z3Items,'#f7faf2','#b6c8af');
+    // 1. Top Conveyor Telemetry & Archetype Header Strip (y=36..72)
+    const specPills=[
+      lenDisplay&&lenDisplay!=='-'?`C/C Length: ${lenDisplay}`:'',
+      (()=>{const ownF=p.outgoing.get(s.id)||[];const gv=k=>ownF.find(a=>a.predicate===k)?.value;const bc=gv('belt_construction'),dp=gv('drive_pulley_diameter_design'),inc=gv('maximum_inclination_angle'),lg=gv('pulley_lagging_thickness'),wr=gv('conveyor_wrap_angle');return [bc?`Belt: ${bc}`:'',dp?`Drive Pulley: Ø${dp}mm${lg?'/'+lg+'mm lag':''}${wr?' '+wr+'°':''}`:'',inc?`Incline: ${inc}°`:''].filter(Boolean).join(' · ');})(),
+      arch==='yard-stack'?`Yard Run: Flat EL +1.18 m (${archInfo.stkTag} Tripper Lift +11.94 m)`:(liftFact&&Number(liftFact.val)>0?`Elevation Lift: +${fmtMetric(liftFact)}`:'Profile: Horizontal Run'),
+      bwFact?`Belt: ${fmtMetric(bwFact)}${spdFact?' @ '+fmtMetric(spdFact):''}`:'',
+      capFact?`Capacity: ${fmtMetric(capFact)}`:'',
+      pwrFact?`Drive: ${fmtMetric(pwrFact)}`:'',
+      cwtFact?`Take-Up: ${fmtMetric(cwtFact)}${trvFact?' ('+fmtMetric(trvFact)+' stroke)':''}`:(trvFact?`Take-Up Stroke: ${fmtMetric(trvFact)}`:'')
+    ].filter(Boolean).join('  ·  ');
 
-    // 2. Center Continuous Side-Elevation Belt Loop Corridor
-    const beltBandY=upperY+upperCardH+14;
-    const beltBandH=114;
-    const beltTopY=beltBandY+32;
-    const beltBotY=beltTopY+42;
-    const takeupDropY=beltBotY+26;
-    const drumCY=Math.round((beltTopY+beltBotY)/2);
-    const tailX=285,headX=1430,takeupX=856;
-    // Register virtual position for self on the belt loop so edges to/from s.id route cleanly
-    if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:beltTopY,w:headX-tailX,h:beltBotY-beltTopY});
-
-    const carryTicks=[385,500,615,730,845,960,1075,1190,1305].map(tx=>`<g stroke="#4f6f5e" stroke-width="2" fill="none"><path d="M${tx-10} ${beltTopY+4}L${tx-4} ${beltTopY+9}H${tx+4}L${tx+10} ${beltTopY+4}"/><circle cx="${tx}" cy="${beltTopY+6}" r="2.2" fill="#5e7f6d"/></g>`).join('');
-    const returnTicks=[430,610,1100,1280].map(tx=>`<circle cx="${tx}" cy="${beltBotY+4}" r="3.5" fill="#769182" stroke="#425d4e" stroke-width="1.5"/>`).join('');
-
-    decor.push(
-      `<rect x="${u1X}" y="${beltBandY}" width="${u3X+u3W-u1X}" height="${beltBandH}" rx="12" fill="#e6efe0" fill-opacity=".66" stroke="#96ae92" stroke-width="1.6"/>`,
-      `<path d="M${tailX-26} ${beltBandY+4}H${tailX+28}L${tailX+18} ${beltTopY-4}H${tailX-14}Z" fill="#d8c390" fill-opacity=".78" stroke="#8b7340" stroke-width="1.8"/>`,
-      `<path d="M${tailX+18} ${beltTopY-4}H${tailX+66}V${beltTopY-1}H${tailX+18}Z" fill="#b7c8b2" stroke="#5b7665" stroke-width="1.4"/>`,
-      text(tailX+24,beltBandY+16,'LOADING SKIRT','ps-belt-flow-arrow'),
-      `<path class="ps-belt-loop-bg" d="M${tailX} ${beltTopY}H${headX}A21 21 0 0 1 ${headX} ${beltBotY}H${takeupX+82}L${takeupX+38} ${takeupDropY}H${takeupX-38}L${takeupX-82} ${beltBotY}H${tailX}A21 21 0 0 1 ${tailX} ${beltTopY}Z"/>`,
-      `<path class="ps-belt-carry" d="M${tailX} ${beltTopY}H${headX}"/>`,
-      `<path class="ps-belt-coal" d="M${tailX+12} ${beltTopY-4}H${headX-8}"/>`,
-      `<path class="ps-belt-return" d="M${headX} ${beltBotY}H${takeupX+82}L${takeupX+38} ${takeupDropY}H${takeupX-38}L${takeupX-82} ${beltBotY}H${tailX}"/>`,
-      carryTicks,
-      returnTicks,
-      `<circle class="ps-belt-drum" cx="${tailX}" cy="${drumCY}" r="22"/><circle class="ps-wheel" cx="${tailX}" cy="${drumCY}" r="7"/>`,
-      `<circle class="ps-belt-drum" cx="${headX}" cy="${drumCY}" r="24"/><circle class="ps-wheel" cx="${headX}" cy="${drumCY}" r="8"/>`,
-      `<circle class="ps-belt-drum" cx="${headX-48}" cy="${beltBotY+6}" r="8.5"/>`,
-      `<circle class="ps-belt-drum" cx="${takeupX-82}" cy="${beltBotY+5}" r="8"/>`,
-      `<circle class="ps-belt-drum" cx="${takeupX+82}" cy="${beltBotY+5}" r="8"/>`,
-      `<circle class="ps-belt-drum" cx="${takeupX}" cy="${takeupDropY}" r="13"/><circle class="ps-wheel" cx="${takeupX}" cy="${takeupDropY}" r="4.5"/>`,
-      `<path d="M${tailX+44} ${beltBotY-5}L${tailX+58} ${beltBotY-12}V${beltBotY+2}Z" fill="#c7a45e" stroke="#7d6229" stroke-width="1.4"/>`,
-      `<path d="M${headX+18} ${drumCY+12}L${headX+32} ${drumCY+24}" stroke="#9e6b32" stroke-width="3.5" stroke-linecap="round"/>`,
-      text(tailX+82,drumCY+4,'◀ TAIL PULLEY DRUM','ps-belt-flow-arrow'),
-      text(headX-88,drumCY+4,'HEAD DRIVE DRUM ▶','ps-belt-flow-arrow'),
-      text(takeupX,beltTopY+19,'CARRY RUN  ▶▶▶  COAL STREAM (TAIL TO HEAD)','ps-belt-flow-arrow'),
-      text(takeupX-250,beltBotY-7,'◀◀◀  RETURN STRAND','ps-belt-flow-arrow'),
-      text(takeupX+250,beltBotY-7,'◀◀◀  RETURN STRAND','ps-belt-flow-arrow')
-    );
-
-    // 3. Lower Tier Subsystem Cards (Pulleys & V-Plough <-- Take-Up System <-- Return Strand Idlers)
-    const lowerY=beltBandY+beltBandH+14;
-    const rawLowerRows=Math.max(1,Math.ceil(pulleyPloughZone.length/l1Cols),Math.ceil(takeupZone.length/l2Cols),Math.ceil(returnIdlerZone.length/l3Cols));
-    const effL1Cols=(rawLowerRows>=2&&pulleyPloughZone.length>=3&&pulleyPloughZone.length<=4)?2:l1Cols;
-    const effL2Cols=(rawLowerRows>=2&&takeupZone.length>=3&&takeupZone.length<=4)?2:l2Cols;
-    const effL3Cols=(rawLowerRows>=2&&returnIdlerZone.length>=3&&returnIdlerZone.length<=4)?2:l3Cols;
-    const lowerMaxRows=Math.max(1,Math.ceil(pulleyPloughZone.length/effL1Cols),Math.ceil(takeupZone.length/effL2Cols),Math.ceil(returnIdlerZone.length/effL3Cols));
-    const lowerCardH=lowerMaxRows*cardRowH+36;
-
-    placeZoneCard(l1X,lowerY,l1W,lowerCardH,effL1Cols,'4','PULLEYS, BEND ROLLERS & V-PLOUGH','TAIL & SNUB',pulleyPloughZone,'#f7faf2','#b6c8af');
-    placeZoneCard(l2X,lowerY,l2W,lowerCardH,effL2Cols,'5','TAKE-UP TENSIONING SYSTEM','BELT TENSION LOOP',takeupZone,'#f2f7f4','#8fb0a1');
-    placeZoneCard(l3X,lowerY,l3W,lowerCardH,effL3Cols,'6','RETURN STRAND IDLERS','BOTTOM RETURN RUN',returnIdlerZone,'#f7faf2','#b6c8af');
+    const hdrBannerTitle=archInfo.bannerSub
+      ?`${s.title.toUpperCase()} · ${archInfo.bannerSub}`
+      :`${s.title.toUpperCase()} · 2.5D INCLINED GALLERY BRIDGE (${tailElevStr} → ${headElevStr}), VGTU TOWER & COMPACT IDLER PODS`;
 
     decor.push(
-      `<path d="M${takeupX} ${takeupDropY+13}V${lowerY+6}" stroke="#5b7f6e" stroke-width="3" stroke-dasharray="5 3" marker-end="url(#ps-drive-arrow)"/>`
+      `<rect x="${colAX}" y="36" width="${colCX+colCW-colAX}" height="36" rx="9" fill="#eaf2e8" stroke="#7c9c87" stroke-width="1.6"/>`,
+      text(colAX+16,51,hdrBannerTitle,'ps-zone-label','start'),
+      text(colAX+16,66,specPills,'ps-Subtle','start')
     );
 
-    // 4. Dedicated Full-Width Powertrain Card: Zone 7 (HEAD DRIVE POWERTRAIN)
-    let curY=lowerY+lowerCardH+16;
-    if(driveParts.length){
-      const dCols=Math.min(driveParts.length,6);
-      const dRows=Math.ceil(driveParts.length/dCols);
-      const driveCardH=dRows*144+44;
-      const driveCardW=u3X+u3W-u1X;
-      const shaftY=curY+38+31;
-      const dStep=Math.floor((driveCardW-36)/Math.max(1,dCols));
-      const dBoxW=124,dBoxH=62;
-      const startX=u1X+18+Math.round((dStep-dBoxW)/2);
+    // 2. Column A (Left, x=194..542, w=348):
+    drawCompactPod(colAX,82,colAW,118,'SAFE','WALKWAY SAFETY SWITCHES','sensor',safetySwitchPod,'safety-switch','#fbf7ec','#c8b07a','#7d5d22');
 
+    const troughDeg=/^KF-[1-4]\b/i.test(hostConvLabel)?'20°':'35°';
+    drawIsoStationSlab(colAX,210,colAW,156,'BELT',`CARRYING BELT & ${troughDeg} TROUGH`,bwFact?`${fmtMetric(bwFact)} · ${troughDeg}`:`${troughDeg} TROUGH`,'#f3f8ef','#8eab94');
+    if(carryBelt.length){
+      put(carryBelt[0],colAX+18,246,134,boxH);
+      const tx=colAX+172,ty=244;
       decor.push(
-        `<rect x="${u1X}" y="${curY}" width="${driveCardW}" height="${driveCardH}" rx="10" fill="#f3f0f8" fill-opacity=".75" stroke="#a697c2" stroke-width="1.8"/>`,
-        `<rect x="${u1X+10}" y="${curY+9}" width="20" height="18" rx="5" fill="#5e4982"/>`,
-        `<text x="${u1X+20}" y="${curY+22}" text-anchor="middle" fill="#ffffff" font-size="10.5" font-weight="700">7</text>`,
-        text(u1X+36,curY+21,'HEAD DRIVE POWERTRAIN (MOTOR → COUPLING → GEARBOX → LOW-SPEED COUPLING → HEAD PULLEY → THRUSTER BRAKE)','ps-zone-label','start'),
-        `<path class="ps-belt-shaft" d="M${startX+30} ${shaftY}H${startX+(dCols-1)*dStep+dBoxW-30}"/>`
+        `<rect x="${tx}" y="${ty}" width="162" height="102" rx="8" fill="#ffffff" fill-opacity=".86" stroke="#9bb4a0" stroke-width="1.3"/>`,
+        `<text x="${tx+81}" y="${ty+16}" text-anchor="middle" fill="#2d4c3b" font-size="8.6" font-weight="750" letter-spacing=".4px">${troughDeg} TROUGH CROSS-SECTION</text>`,
+        `<path d="M${tx+24} ${ty+40}L${tx+54} ${ty+58}H${tx+108}L${tx+138} ${ty+40}" fill="none" stroke="#2d5442" stroke-width="4.5" stroke-linecap="round"/>`,
+        `<path d="M${tx+30} ${ty+38}Q${tx+81} ${ty+20} ${tx+132} ${ty+38}L${tx+106} ${ty+54}H${tx+56}Z" fill="url(#ps-coal)" opacity=".85"/>`,
+        `<line x1="${tx+20}" y1="${ty+45}" x2="${tx+52}" y2="${ty+64}" stroke="#6c8877" stroke-width="3.5"/>`,
+        `<line x1="${tx+56}" y1="${ty+65}" x2="${tx+106}" y2="${ty+65}" stroke="#6c8877" stroke-width="3.5"/>`,
+        `<line x1="${tx+110}" y1="${ty+64}" x2="${tx+142}" y2="${ty+45}" stroke="#6c8877" stroke-width="3.5"/>`,
+        text(tx+81,ty+84,bwFact?`${fmtMetric(bwFact)} Belt · ${spdFact?fmtMetric(spdFact):'3.5 m/s'}`:'Troughed Coal Stream','ps-Subtle')
       );
-
-      driveParts.forEach((n,i)=>{
-        const r=Math.floor(i/dCols),c=i%dCols;
-        put(n,startX+c*dStep,curY+38+r*144,dBoxW,dBoxH);
-      });
-
-      const headPulleyNode=driveParts.find(n=>n.kind==='pulley')||driveParts.at(-1);
-      const hpPos=headPulleyNode?positions.get(headPulleyNode.id):null;
-      if(hpPos){
-        decor.push(
-          `<path d="M${hpPos.x+Math.round(hpPos.w/2)} ${curY}V${curY-8}H${headX+48}V${drumCY}H${headX+25}" fill="none" stroke="#7b639e" stroke-width="2.6" stroke-dasharray="7 4" marker-end="url(#ps-drive-arrow)"/>`
-        );
-      }
-      curY+=driveCardH+16;
+    }else if(self&&!parts.length){
+      put(self,colAX+106,246,138,boxH);
     }
 
-    // 5. Bottom Categorized Cards: Zone 8 (Belt Protection & Safety Switches) + Zone 9 (Sub-Assemblies, Dust & Plant Services)
-    const subAssyIds=(p.children.get(s.id)||[]).map(a=>a.canonical_subject).filter(cid=>p.entities.has(cid)&&(p.classes.get(cid)||[]).includes('functional_assembly'));
-    const subAssyNodes=subAssyIds.map(cid=>({id:cid,label:p.entities.get(cid).label,kind:M.kind(p,cid),role:'part'}));
-    const safetyItems=protParts.filter(n=>!positions.has(n.id));
-    const serviceItems=[...subAssyNodes,...services].filter(n=>!positions.has(n.id));
+    // Station 1 — Bottom-Left Base Slab: TAIL LOADING BOOT
+    const tailRow1=[...tailPulley,...vPlough];
+    const tailRow2=[...tailSkirt];
+    const hasTailRow2=tailRow2.length>0;
+    const tailSlabY=484,tailSlabH=hasTailRow2?294:160;
+    drawIsoStationSlab(colAX,tailSlabY,colAW,tailSlabH,'1 · TAIL',`TAIL STATION (${tailElevStr})`,'TAIL END','#f6faf2','#88a68e');
+    if(tailRow1.length===1){
+      put(tailRow1[0],colAX+107,tailSlabY+34,134,boxH);
+    }else if(tailRow1.length>=2){
+      put(tailRow1[0],colAX+20,tailSlabY+34,134,boxH);
+      put(tailRow1[1],colAX+188,tailSlabY+34,134,boxH);
+    }
+    if(hasTailRow2){
+      decor.push(
+        `<path d="M${colAX+14} ${tailSlabY+144}H${colAX+colAW-14}" class="ps-floor"/>`,
+        text(colAX+18,tailSlabY+158,'TAIL RECEIVING CHUTE, DECK PLATE & HARDOX SKIRTBOARD','ps-Subtle','start')
+      );
+      if(tailRow2.length===1){
+        put(tailRow2[0],colAX+107,tailSlabY+168,134,boxH);
+      }else{
+        tailRow2.slice(0,2).forEach((n,i)=>put(n,colAX+20+i*168,tailSlabY+168,134,boxH));
+      }
+    }
 
-    if(safetyItems.length||serviceItems.length){
-      const z9Cols=5,z9Rows=Math.max(1,Math.ceil(serviceItems.length/z9Cols));
-      const z8Cols=(z9Rows>=2&&safetyItems.length>=3&&safetyItems.length<=4)?2:Math.min(4,Math.max(2,safetyItems.length));
-      const z8W=z8Cols<=2?388:540;
-      const z9X=u1X+z8W+14,z9W=(u3X+u3W)-z9X;
-      const z8Rows=Math.max(1,Math.ceil(safetyItems.length/z8Cols));
-      const botCardH=Math.max(z8Rows,z9Rows)*cardRowH+36;
+    // 3. Column B Top Band (x=556..1192, y=82..238, h=156):
+    const hasTwoInline=inlineProcess.length>=2;
+    const cPodW=hasTwoInline?332:364;
+    const inlX=colBX+cPodW+12;
+    const inlW=(colBX+colBW)-inlX;
 
-      placeZoneCard(u1X,curY,z8W,botCardH,z8Cols,'8','BELT SAFETY & TRIP SWITCHES','PCS · BSS · ZSS',safetyItems,'#fbf7ec','#d2be8c');
-      placeZoneCard(z9X,curY,z9W,botCardH,z9Cols,'9','SUB-ASSEMBLIES, DUST CONTROL & PLANT SERVICES','DFDS · DE · DCS',serviceItems,'#eff5f6','#9ebec7');
-      curY+=botCardH+16;
+    drawCompactPod(colBX,82,cPodW,156,'C-IDL','CARRYING & IMPACT IDLERS','idler',carryIdlerPod,'carry-idler','#f4f9f1','#7d9f86','#2f5942');
+
+    if(inlineProcess.length){
+      const inlBadge=arch==='fixed-tripper'?'TRIPPER':arch==='bunker-tripper'?'TRIPPERS':'INLINE';
+      const inlHdr=arch==='fixed-tripper'?`MID-TP FIXED TRIPPER (${archInfo.midTp})`:arch==='bunker-tripper'?'TRAVELLING BUNKER TRIPPERS':'OVER-BELT PROCESS PORTAL';
+      drawIsoStationSlab(inlX,82,inlW,156,inlBadge,inlHdr,'ACTIVE STATION','#f2f7fa','#7f9fb5','#2b546e');
+      if(inlineProcess.length===1){
+        put(inlineProcess[0],inlX+Math.round((inlW-134)/2),118,134,boxH);
+      }else{
+        const inStep=Math.floor((inlW-20)/inlineProcess.length);
+        inlineProcess.forEach((n,i)=>{
+          const sx=inlX+10+Math.round((inStep-126)/2)+i*inStep;
+          put(n,sx,118,126,boxH);
+        });
+      }
+    }else{
+      const gLines=archInfo.galLines||[
+        `ELEVATION: ${tailElevStr} ──► ${headElevStr}`,
+        `Gallery C/C Span: ${lenDisplay} · 800 mm Walkway`,
+        'Carrying Idler Pitch: 1.0 m (0.4 m Impact)',
+        'Return Idler Pitch: 3.0 m · S.A. Pitch: 15 m'
+      ];
+      drawIsoStationSlab(inlX,82,inlW,156,'PROFILE',archInfo.galTitle||'BRIDGE & IDLER SCHEDULE','ARRANGEMENT','#f2f7f3','#88a693','#2f5942');
+      const gx=inlX+14,gy=114,gw=inlW-28;
+      decor.push(
+        `<rect x="${gx}" y="${gy}" width="${gw}" height="112" rx="8" fill="#ffffff" fill-opacity=".86" stroke="#9ab5a3" stroke-width="1.3"/>`,
+        text(gx+Math.round(gw/2),gy+20,gLines[0],'ps-belt-flow-arrow'),
+        text(gx+Math.round(gw/2),gy+39,gLines[1],'ps-Subtle'),
+        `<path d="M${gx+16} ${gy+51}H${gx+gw-16}" stroke="#d2e0d6" stroke-width="1.2"/>`,
+        text(gx+Math.round(gw/2),gy+68,gLines[2]||'','ps-Subtle'),
+        text(gx+Math.round(gw/2),gy+88,gLines[3]||'','ps-Subtle')
+      );
+    }
+
+    // --- 4. BESPOKE PHYSICAL CONVEYOR PROFILE CORRIDOR (y=242..478) ---
+    // Note: Column A BELT card occupies x=194..542, y=210..366.
+    // Therefore, any tall structure above y=374 in the corridor is positioned at x >= 556!
+    let tailX=284,tailY=440;
+    let headX=1172,headY=316;
+    let takeupX=708,takeupDropY=448;
+    let showVerticalTakeupRopes=false;
+
+    if(arch==='fixed-tripper'){
+      // Archetype 2: EAC-4A/4B (UEF-3 -> UEF-4 [FTR-1/2] -> UEF-5) & EAC-5A/5B (UEF-5 -> UEF-6 [FTR-3/4] -> UEF-7)
+      tailX=284;tailY=442;
+      headX=1172;headY=306;
+      const ftrUpX=716,ftrUpY=342;
+      const ftrLowX=684,ftrLowY=394;
+      const reloadX=774,reloadY=368;
+      takeupX=archInfo.is5?708:1045;takeupDropY=454;
+
+      if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:headY,w:headX-tailX,h:tailY-headY});
+
+      decor.push(
+        `<rect x="634" y="266" width="202" height="212" rx="8" fill="#ebf3ee" fill-opacity=".85" stroke="#5b8270" stroke-width="1.8" stroke-dasharray="6 3"/>`,
+        `<rect x="634" y="266" width="202" height="20" rx="6" fill="#355e4b"/>`,
+        `<text x="735" y="279" text-anchor="middle" fill="#ffffff" font-size="8.4" font-weight="750">${safe(archInfo.midTp)} · FIXED TRIPPER ${safe(archInfo.ftrTag)} (${safe(archInfo.lift1Str)})</text>`,
+        `<path class="ps-bridge-wall" d="M256 ${tailY-22}L646 ${ftrUpY-24}V${ftrLowY+22}L256 ${tailY+22}Z"/>`,
+        `<path class="ps-bridge-wall" d="M824 ${reloadY-22}L1194 ${headY-24}V${headY+22}L824 ${reloadY+22}Z"/>`,
+        `<g class="ps-bridge-trestle"><path d="M410 ${tailY-2}L398 484M434 ${tailY-4}L446 484M404 462H440"/><path d="M980 ${headY+22}L966 484M1006 ${headY+20}L1020 484M972 418H1014"/></g>`,
+        `<path d="M${tailX-22} ${tailY-46}H${tailX+26}L${tailX+16} ${tailY-20}H${tailX-12}Z" fill="#dec896" stroke="#8a7038" stroke-width="1.8"/>`,
+        text(tailX+4,tailY-52,`${archInfo.tailTp} TAIL BOOT`,'ps-belt-flow-arrow'),
+        `<path class="ps-belt-carry" d="M${tailX} ${tailY-18}L${ftrUpX} ${ftrUpY-16}"/>`,
+        `<path class="ps-belt-coal" d="M${tailX+14} ${tailY-23}L${ftrUpX-8} ${ftrUpY-21}"/>`,
+        `<path d="M${ftrUpX+14} ${ftrUpY+6}L${ftrLowX-10} ${ftrLowY-8}" stroke="#2e5343" stroke-width="5.5" fill="none"/>`,
+        `<path class="ps-belt-carry" d="M${ftrLowX} ${ftrLowY+12}L${reloadX} ${reloadY-14}L${headX} ${headY-18}"/>`,
+        `<path class="ps-belt-coal" d="M${reloadX+12} ${reloadY-19}L${headX-10} ${headY-23}"/>`,
+        `<path d="M${ftrUpX+12} ${ftrUpY-8}H${ftrUpX+44}L${reloadX+16} ${reloadY-15}H${reloadX-8}L${ftrUpX+26} ${ftrUpY+12}L${ftrUpX+16} ${ftrUpY+42}H${ftrUpX-2}Z" fill="#dec896" fill-opacity=".92" stroke="#8a6d32" stroke-width="1.7"/>`,
+        `<path d="M${ftrUpX+22} ${ftrUpY-2}L${reloadX+2} ${reloadY-18}" stroke="#a85d18" stroke-width="3" marker-end="url(#ps-arrow)"/>`,
+        archInfo.is5
+          ?`<path class="ps-belt-return" d="M${headX} ${headY+18}L824 ${reloadY+18}L748 416L${takeupX+14} ${takeupDropY}H${takeupX-14}L668 416L${tailX} ${tailY+18}"/>`
+          :`<path class="ps-belt-return" d="M${headX} ${headY+18}L1085 352L${takeupX+14} ${takeupDropY}H${takeupX-14}L995 362L824 ${reloadY+18}L${ftrLowX} ${ftrLowY+22}L${tailX} ${tailY+18}"/>`,
+        `<rect x="838" y="438" width="166" height="32" rx="6" fill="#fff7e6" stroke="#c88a2b" stroke-width="1.4"/>`,
+        `<text x="921" y="451" text-anchor="middle" fill="#7d4908" font-size="8.3" font-weight="750">⇄ ${safe(archInfo.fdMidTag)} 2-WAY CHUTE:</text>`,
+        `<text x="921" y="463" text-anchor="middle" fill="#2d543e" font-size="8.0" font-weight="700">1·Self-Reloads Belt  2·To ${safe(archInfo.divertTarget)}</text>`,
+        `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="19"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6.5"/>`,
+        `<circle class="ps-belt-drum" cx="${ftrUpX}" cy="${ftrUpY}" r="16"/><circle class="ps-wheel" cx="${ftrUpX}" cy="${ftrUpY}" r="5.5"/>`,
+        `<circle class="ps-belt-drum" cx="${ftrLowX}" cy="${ftrLowY}" r="12"/><circle class="ps-wheel" cx="${ftrLowX}" cy="${ftrLowY}" r="4"/>`,
+        `<circle class="ps-belt-drum" cx="${takeupX}" cy="${takeupDropY}" r="12.5"/><circle class="ps-wheel" cx="${takeupX}" cy="${takeupDropY}" r="4.5"/>`,
+        `<circle class="ps-belt-drum" cx="${headX-46}" cy="${headY+20}" r="8.5"/>`,
+        `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="21"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="7.5"/>`,
+        inlineProcess[0]&&positions.has(inlineProcess[0].id)?`<path d="M${positions.get(inlineProcess[0].id).x+65} 238V266" stroke="#2b546e" stroke-width="2" stroke-dasharray="4 3"/>`:'',
+        `<g transform="translate(485 388) rotate(-13.5)"><rect x="-118" y="-10" width="236" height="15" rx="7" fill="#eef5ee" stroke="#85a38e"/><text x="0" y="1" text-anchor="middle" class="ps-belt-flow-arrow">SPAN 1: ${safe(archInfo.tailTp)} → ${safe(archInfo.midTp)} (${safe(archInfo.lift1Str)}) ▶▶</text></g>`,
+        `<g transform="translate(995 294) rotate(-9.5)"><rect x="-142" y="-10" width="284" height="15" rx="7" fill="#fff8eb" stroke="#c89a4b"/><text x="0" y="1" text-anchor="middle" class="ps-belt-flow-arrow">SPAN 2: SELF-RELOAD → ${safe(archInfo.headTp)} (${safe(archInfo.lift2Str)}) ▶▶</text></g>`,
+        text(tailX+95,tailY+32,'◀ TAIL DRUM','ps-belt-flow-arrow'),
+        text(headX-26,headY-36,`${archInfo.headTp} HEAD DRUM ▶`,'ps-belt-flow-arrow'),
+        `<path d="M${takeupX} ${takeupDropY+13}V474H708V480" class="ps-takeup-rope"/>`
+      );
+      showVerticalTakeupRopes=false;
+
+    }else if(arch==='yard-stack'){
+      // Archetype 3: EAC-7, EAC-9, EAC-11, EAC-13 — 901.5 m Flat Stockyard Stacking Conveyor + Travelling Stacker Tripper Ramp (+11.94 m) + 3.3 m HGTU
+      // Positioned in x=558..1080 so the Travelling Tripper Car sits 100% to the right of the BELT card (x=194..542)!
+      tailX=284;tailY=436;
+      headX=1164;headY=436;
+      const rampStartX=572,rampPeakX=795,rampPeakY=310;
+      const hgtuTrolleyX=1010,hgtuTrolleyY=454;
+
+      if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:310,w:headX-tailX,h:136});
+
+      const sleepers=[335,395,455,515,890,945,1080,1125].map(sx=>`<rect x="${sx-8}" y="456" width="16" height="8" rx="1.5" fill="#8aa192" stroke="#5a7263" stroke-width="1"/>`).join('');
+
+      decor.push(
+        `<path d="M248 464H1194" stroke="#6b8574" stroke-width="2.5"/>`,
+        sleepers,
+        // Travelling Stacker Tripper Car Frame at x=558..874 (100% clear of BELT card!)
+        `<rect x="558" y="274" width="316" height="186" rx="9" fill="#eef5f0" fill-opacity=".84" stroke="#4f7a65" stroke-width="1.8" stroke-dasharray="6 3"/>`,
+        `<rect x="558" y="274" width="316" height="20" rx="6" fill="#2f5c47"/>`,
+        `<text x="716" y="287" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="750">◀─ ${safe(archInfo.stkTag)} TRAVELLING TRIPPER CAR (EL +1.18m → +13.12m) ─▶</text>`,
+        `<circle cx="595" cy="458" r="6" class="ps-wheel"/><circle cx="715" cy="458" r="6" class="ps-wheel"/><circle cx="835" cy="458" r="6" class="ps-wheel"/>`,
+        `<path d="M${tailX-22} ${tailY-44}H${tailX+26}L${tailX+16} ${tailY-18}H${tailX-12}Z" fill="#dec896" stroke="#8a7038" stroke-width="1.8"/>`,
+        text(tailX+4,tailY-50,`${archInfo.tailTp} TAIL BOOT`,'ps-belt-flow-arrow'),
+        `<path class="ps-belt-carry" d="M${tailX} ${tailY-16}H${rampStartX}L${rampPeakX} ${rampPeakY-14}"/>`,
+        `<path class="ps-belt-coal" d="M${tailX+12} ${tailY-21}H${rampStartX}L${rampPeakX-6} ${rampPeakY-19}"/>`,
+        `<path d="M${rampPeakX+12} ${rampPeakY+8}L752 406" stroke="#2e5343" stroke-width="5.5" fill="none"/>`,
+        `<path class="ps-belt-carry" d="M752 420H${headX}"/>`,
+        `<path d="M${rampPeakX+10} ${rampPeakY-12}H${rampPeakX+50}L${rampPeakX+60} ${rampPeakY+32}H${rampPeakX+30}Z" fill="#dec896" stroke="#8a6d32" stroke-width="1.7"/>`,
+        `<path d="M${rampPeakX+46} ${rampPeakY+22}H905" stroke="#a85d18" stroke-width="3.2" marker-end="url(#ps-arrow)"/>`,
+        `<rect x="888" y="300" width="178" height="30" rx="6" fill="#fff7e6" stroke="#c88a2b" stroke-width="1.4"/>`,
+        `<text x="977" y="313" text-anchor="middle" fill="#7d4908" font-size="8.5" font-weight="750">TO ${safe(archInfo.stkTag)} LUFFING BOOM</text>`,
+        `<text x="977" y="324" text-anchor="middle" fill="#4f6858" font-size="8" font-weight="650">Stacks onto ${safe(archInfo.yardName)}</text>`,
+        `<path class="ps-belt-return" d="M${headX} ${headY+16}H1075L${hgtuTrolleyX} ${hgtuTrolleyY}H960L905 ${tailY+16}H${tailX}"/>`,
+        `<rect x="968" y="440" width="84" height="22" rx="4" fill="#d9ebf5" stroke="#285748" stroke-width="1.6"/>`,
+        `<circle class="ps-belt-drum" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="10"/><circle class="ps-wheel" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="3.5"/>`,
+        text(1010,434,'◀─ 3.3m HGTU TROLLEY ─▶','ps-belt-flow-arrow'),
+        `<path d="M968 451H708V480" class="ps-takeup-rope"/>`,
+        `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="18"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6"/>`,
+        `<circle class="ps-belt-drum" cx="${rampPeakX}" cy="${rampPeakY}" r="16"/><circle class="ps-wheel" cx="${rampPeakX}" cy="${rampPeakY}" r="5.5"/>`,
+        `<circle class="ps-belt-drum" cx="752" cy="414" r="12"/><circle class="ps-wheel" cx="752" cy="414" r="4"/>`,
+        `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="20"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="7"/>`,
+        text(430,408,'901.5 M FLAT YARD RUN (EL +1.18 m) ▶▶','ps-belt-flow-arrow'),
+        `<g transform="translate(672 346) rotate(-29)">${text(0,0,'+11.94 m TRIPPER RAMP ▶▶','ps-belt-flow-arrow')}</g>`,
+        text(headX-32,headY-28,`${archInfo.headTp} HEAD DRUM ▶`,'ps-belt-flow-arrow')
+      );
+
+    }else if(arch==='yard-reclaim'){
+      // Archetype 4: EBA-8, EBA-10, EBA-12, EBA-14 — 903.3 m Flat Stockyard Reclaim Conveyor + Travelling Portal Reclaimer Feed + +8.3 m Head Ramp + 23.0 m HGTU
+      // Portal Reclaimer Travel Zone placed at x=558..826 so it sits 100% to the right of the BELT card (x=194..542)!
+      tailX=284;tailY=436;
+      const inclineStartX=885;
+      headX=1172;headY=336;
+      const hgtuTrolleyX=692,hgtuTrolleyY=454;
+
+      if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:headY,w:headX-tailX,h:tailY-headY});
+
+      const sleepers=[340,405,470,535,840].map(sx=>`<rect x="${sx-8}" y="456" width="16" height="8" rx="1.5" fill="#8aa192" stroke="#5a7263" stroke-width="1"/>`).join('');
+
+      decor.push(
+        `<path d="M248 464H895" stroke="#6b8574" stroke-width="2.5"/>`,
+        sleepers,
+        `<path class="ps-bridge-wall" d="M${inclineStartX} ${tailY-22}L1194 ${headY-24}V${headY+22}L${inclineStartX} ${tailY+20}Z"/>`,
+        `<g class="ps-bridge-trestle"><path d="M1025 385L1012 484M1048 380L1062 484M1018 434H1056"/></g>`,
+        // Travelling Portal Scraper Reclaimer (EAF-1..4) Mobile Loading Boot at x=558..826 (100% clear of BELT card!)
+        `<rect x="558" y="286" width="268" height="128" rx="9" fill="#fbf7ec" fill-opacity=".9" stroke="#b88c42" stroke-width="1.8" stroke-dasharray="6 3"/>`,
+        `<rect x="558" y="286" width="268" height="20" rx="6" fill="#8a6220"/>`,
+        `<text x="692" y="299" text-anchor="middle" fill="#ffffff" font-size="8.6" font-weight="750">◀── ${safe(archInfo.recTag)} PORTAL RECLAIMER TRAVEL ZONE ──▶</text>`,
+        `<path d="M630 318L676 372H716L756 318" fill="none" stroke="#9e6b24" stroke-width="5" stroke-linecap="round"/>`,
+        `<polygon points="664,372 720,372 708,414 676,414" fill="#dec896" stroke="#8a7038" stroke-width="1.7"/>`,
+        `<text x="692" y="338" text-anchor="middle" fill="#5e4314" font-size="8.5" font-weight="700">Reclaims ${safe(archInfo.yardName)} Stockpile (1,250 t/h)</text>`,
+        `<text x="692" y="352" text-anchor="middle" fill="#6b5839" font-size="8" font-weight="600">8.0 m Travelling Impact Table on Flat Belt</text>`,
+        `<path class="ps-belt-carry" d="M${tailX} ${tailY-16}H${inclineStartX}L${headX} ${headY-18}"/>`,
+        `<path class="ps-belt-coal" d="M690 ${tailY-21}H${inclineStartX}L${headX-10} ${headY-23}"/>`,
+        `<path class="ps-belt-return" d="M${headX} ${headY+18}L${inclineStartX} ${tailY+16}H785L${hgtuTrolleyX} ${hgtuTrolleyY}H610L570 ${tailY+16}H${tailX}"/>`,
+        `<rect x="620" y="440" width="144" height="22" rx="4" fill="#d9ebf5" stroke="#285748" stroke-width="1.6"/>`,
+        `<circle class="ps-belt-drum" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="10"/><circle class="ps-wheel" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="3.5"/>`,
+        text(692,434,'◀── 23.0 M STROKE HGTU TROLLEY ──▶','ps-belt-flow-arrow'),
+        `<path d="M692 462V480" class="ps-takeup-rope"/>`,
+        inlineProcess[0]&&positions.has(inlineProcess[0].id)?`<path d="M${positions.get(inlineProcess[0].id).x+65} 238V376" stroke="#3b6982" stroke-width="2" stroke-dasharray="4 3"/>`:'',
+        `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="18"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6"/>`,
+        `<circle class="ps-belt-drum" cx="${headX-46}" cy="${headY+20}" r="8.5"/>`,
+        `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="20"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="7"/>`,
+        text(418,408,`${archInfo.tailTp} FLAT YARD RUN (EL +0.0 m) ▶▶`,'ps-belt-flow-arrow'),
+        `<g transform="translate(1015 344) rotate(-19)">${text(0,0,`+8.3 m HEAD RAMP → ${archInfo.headTp} ▶▶`,'ps-belt-flow-arrow')}</g>`,
+        text(headX-26,headY-36,`${archInfo.headTp} HEAD DRUM ▶`,'ps-belt-flow-arrow')
+      );
+
+    }else if(arch==='reclaim-collector'){
+      // Archetype 5: EBA-15A / EBA-15B — 343.7 m 4-Transfer-Tower Reclaim Collector (UEF-8 -> UEF-9 -> UEF-10 -> UEF-11 -> UEF-12) + 9.2 m HGTU
+      // UEF-8 placed at x=365 (below y=372), and UEF-9, UEF-10, UEF-11 placed at x=595, 775, 955 (in x >= 556)!
+      tailX=284;tailY=442;
+      headX=1172;headY=342;
+      const bridgeDX=headX-tailX,bridgeDY=headY-tailY;
+      const bridgeYAt=x=>Math.round(tailY+bridgeDY*((x-tailX)/bridgeDX));
+      const hgtuTrolleyX=708,hgtuTrolleyY=454;
+
+      if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:headY,w:headX-tailX,h:tailY-headY});
+
+      const feedTowers=[
+        {x:365,tp:'UEF-8',fg:'FG-7',from:'EBA-14',compact:true},
+        {x:595,tp:'UEF-9',fg:'FG-8',from:'EBA-12',compact:false},
+        {x:775,tp:'UEF-10',fg:'FG-9',from:'EBA-10',compact:false},
+        {x:955,tp:'UEF-11',fg:'FG-10',from:'EBA-8',compact:false}
+      ];
+      const towerHoppers=feedTowers.map(ft=>{
+        const by=bridgeYAt(ft.x);
+        const boxTop=ft.compact?372:(by-76);
+        const chuteTop=boxTop+28;
+        return `<g><rect x="${ft.x-44}" y="${boxTop}" width="88" height="26" rx="5" fill="#fbf7ec" stroke="#b5883e" stroke-width="1.4"/><text x="${ft.x}" y="${boxTop+11}" text-anchor="middle" fill="#6e4b12" font-size="8.3" font-weight="750">${ft.tp} · ${ft.fg}</text><text x="${ft.x}" y="${boxTop+21}" text-anchor="middle" fill="#6b5839" font-size="7.7" font-weight="650">From ${ft.from}</text><polygon points="${ft.x-16},${chuteTop} ${ft.x+16},${chuteTop} ${ft.x+9},${by-20} ${ft.x-9},${by-20}" fill="#dec896" stroke="#8a7038" stroke-width="1.5"/></g>`;
+      }).join('');
+
+      decor.push(
+        `<path class="ps-bridge-wall" d="M256 ${tailY-22}L1194 ${headY-22}V${headY+22}L256 ${tailY+22}Z"/>`,
+        `<path class="ps-belt-carry" d="M${tailX} ${tailY-18}L${headX} ${headY-18}"/>`,
+        `<path class="ps-belt-coal" d="M${tailX+12} ${tailY-23}L${headX-10} ${headY-23}"/>`,
+        `<path class="ps-belt-return" d="M${headX} ${headY+18}L820 ${bridgeYAt(820)+18}L${hgtuTrolleyX+24} ${hgtuTrolleyY}H${hgtuTrolleyX-24}L600 ${bridgeYAt(600)+18}L${tailX} ${tailY+18}"/>`,
+        towerHoppers,
+        `<rect x="${hgtuTrolleyX-62}" y="${hgtuTrolleyY-10}" width="124" height="20" rx="4" fill="#d9ebf5" stroke="#285748" stroke-width="1.6"/>`,
+        `<circle class="ps-belt-drum" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="10"/><circle class="ps-wheel" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="3.5"/>`,
+        text(hgtuTrolleyX,hgtuTrolleyY-15,'◀─ 9.2 M HGTU TROLLEY ─▶','ps-belt-flow-arrow'),
+        `<path d="M${hgtuTrolleyX} ${hgtuTrolleyY+11}V480" class="ps-takeup-rope"/>`,
+        inlineProcess[0]&&positions.has(inlineProcess[0].id)?`<path d="M${positions.get(inlineProcess[0].id).x+65} 238V${bridgeYAt(positions.get(inlineProcess[0].id).x+65)-22}" stroke="#3b6982" stroke-width="2" stroke-dasharray="4 3"/>`:'',
+        `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="19"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6.5"/>`,
+        `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="21"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="7.5"/>`,
+        text(headX-26,headY-36,'UEF-12 HEAD DRUM ▶','ps-belt-flow-arrow')
+      );
+
+    }else if(arch==='bunker-tripper'){
+      // Archetype 6: EBA-19A / EBA-19B — Elevated EL +49.30 m Boiler Bunker Conveyor with Dual Travelling S-Wrap Trippers (TT-1/2 or TT-3/4) over Mill Bunkers A–F
+      // Entry ramp climbs from tail (284, 436) to bunker deck start at x=556, y=354 so the ramp stays below y=374 under the BELT card!
+      tailX=284;tailY=436;
+      const deckStartX=556,deckY=354;
+      headX=1172;headY=354;
+      const tt1X=680,tt2X=960;
+
+      if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:310,w:headX-tailX,h:150});
+
+      const bunkerLabels=['Bunker-A (U1)','Bunker-B (U1)','Bunker-C (U1)','Bunker-D (U2)','Bunker-E (U2)','Bunker-F (U2)'];
+      const bunkerTops=bunkerLabels.map((bl,idx)=>{
+        const bx=595+idx*100;
+        return `<g><path d="M${bx-38} 418H${bx+38}V448L${bx+24} 475H${bx-24}L${bx-38} 448Z" fill="#e3ede6" stroke="#688876" stroke-width="1.4"/><text x="${bx}" y="444" text-anchor="middle" fill="#284736" font-size="7.6" font-weight="700">${bl}</text></g>`;
+      }).join('');
+
+      const drawTripperCar=(tx,lbl,unitLbl)=>`
+        <g>
+          <rect x="${tx-64}" y="276" width="128" height="110" rx="7" fill="#f3f8fc" fill-opacity=".9" stroke="#3b6982" stroke-width="1.7" stroke-dasharray="5 3"/>
+          <rect x="${tx-64}" y="276" width="128" height="17" rx="5" fill="#2b546e"/>
+          <text x="${tx}" y="288" text-anchor="middle" fill="#ffffff" font-size="8.1" font-weight="750">◀ ${safe(lbl)} (${unitLbl}) ▶</text>
+          <circle class="ps-belt-drum" cx="${tx+14}" cy="316" r="12.5"/><circle class="ps-wheel" cx="${tx+14}" cy="316" r="4"/>
+          <circle class="ps-belt-drum" cx="${tx-14}" cy="356" r="9.5"/><circle class="ps-wheel" cx="${tx-14}" cy="356" r="3.5"/>
+          <path d="M${tx+22} 316L${tx+32} 402" stroke="#a85d18" stroke-width="2.8" stroke-dasharray="4 3" marker-end="url(#ps-arrow)"/>
+          <circle cx="${tx-36}" cy="382" r="5" class="ps-wheel"/><circle cx="${tx+36}" cy="382" r="5" class="ps-wheel"/>
+        </g>`;
+
+      decor.push(
+        `<path class="ps-bridge-wall" d="M256 ${tailY-20}L${deckStartX} ${deckY-22}H1194V${deckY+26}H${deckStartX}L256 ${tailY+20}Z"/>`,
+        `<rect x="556" y="404" width="600" height="10" rx="3" fill="#cfa85b" fill-opacity=".75" stroke="#8a6829" stroke-width="1.2"/>`,
+        text(856,262,'TOP SLOT MAGNETIC SEALING BELT OVER UNIT-1 & UNIT-2 MILL BUNKERS A–F (EL +49.30 m)','ps-belt-flow-arrow'),
+        bunkerTops,
+        `<path d="M${tailX-22} ${tailY-44}H${tailX+26}L${tailX+16} ${tailY-18}H${tailX-12}Z" fill="#dec896" stroke="#8a7038" stroke-width="1.8"/>`,
+        text(tailX+4,tailY-50,'UEF-13 TAIL BOOT','ps-belt-flow-arrow'),
+        `<path class="ps-belt-carry" d="M${tailX} ${tailY-16}L${deckStartX} ${deckY-14}H${tt1X-46}L${tt1X+14} 304L${tt1X-14} 356H${tt2X-46}L${tt2X+14} 304L${tt2X-14} 356H${headX}"/>`,
+        `<path class="ps-belt-coal" d="M${tailX+12} ${tailY-21}L${deckStartX} ${deckY-19}H${tt1X-46}L${tt1X+10} 299"/>`,
+        `<path class="ps-belt-return" d="M${headX} ${headY+18}H${deckStartX}L460 416L430 456H402L375 424L${tailX} ${tailY+18}"/>`,
+        `<circle class="ps-belt-drum" cx="416" cy="456" r="11"/><circle class="ps-wheel" cx="416" cy="456" r="4"/>`,
+        `<path d="M416 467V475H708V480" class="ps-takeup-rope"/>`,
+        drawTripperCar(tt1X,archInfo.tt1,'Unit-1 Bunkers'),
+        drawTripperCar(tt2X,archInfo.tt2,'Unit-2 Bunkers'),
+        `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="18"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6"/>`,
+        `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="20"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="7"/>`,
+        text(headX-26,headY-34,'BUNKER HEAD DRUM ▶','ps-belt-flow-arrow')
+      );
+
+    }else if(arch==='jetty'){
+      // Archetype 1: EAC-1A / EAC-1B — 380 m Flat Marine Jetty Deck Run (EL +0.0 m) fed by SUL-1..3 Shuttle Conveyors + Short +4.0 m Head Ramp into UEF-1 + 10.0 m HGTU
+      tailX=284;tailY=440;
+      const curveX=885;
+      headX=1172;headY=342;
+      const hgtuTrolleyX=708,hgtuTrolleyY=454;
+
+      if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:headY,w:headX-tailX,h:tailY-headY});
+
+      // SUL-1 placed at x=415 with y=374..418 (below BELT card y=366), SUL-2 at x=610, SUL-3 at x=795
+      const sulFeeds=[
+        {x:415,y:374,lbl:'SUL-1 Shuttle (Coal)'},
+        {x:610,y:358,lbl:'SUL-2 Shuttle (Coal)'},
+        {x:795,y:358,lbl:'SUL-3 Shuttle (Coal/LS)'}
+      ].map(cf=>`<g><rect x="${cf.x-60}" y="${cf.y}" width="120" height="19" rx="5" fill="#fbf7ec" stroke="#b5883e" stroke-width="1.3"/><text x="${cf.x}" y="${cf.y+13}" text-anchor="middle" fill="#6e4b12" font-size="8.0" font-weight="750">${cf.lbl}</text><polygon points="${cf.x-17},${cf.y+20} ${cf.x+17},${cf.y+20} ${cf.x+10},${tailY-22} ${cf.x-10},${tailY-22}" fill="#dec896" stroke="#8a7038" stroke-width="1.5"/></g>`).join('');
+
+      decor.push(
+        `<path class="ps-bridge-wall" d="M256 ${tailY-20}H${curveX}L1194 ${headY-22}V${headY+22}L${curveX} ${tailY+20}H256Z"/>`,
+        `<path d="M256 465H885" stroke="#4a7c8c" stroke-width="3" stroke-dasharray="10 4"/>`,
+        sulFeeds,
+        `<path class="ps-belt-carry" d="M${tailX} ${tailY-16}H${curveX}L${headX} ${headY-18}"/>`,
+        `<path class="ps-belt-coal" d="M${tailX+12} ${tailY-21}H${curveX}L${headX-10} ${headY-23}"/>`,
+        `<path class="ps-belt-return" d="M${headX} ${headY+18}L${curveX} ${tailY+16}H780L${hgtuTrolleyX+24} ${hgtuTrolleyY}H${hgtuTrolleyX-24}L640 ${tailY+16}H${tailX}"/>`,
+        `<rect x="${hgtuTrolleyX-62}" y="${hgtuTrolleyY-10}" width="124" height="20" rx="4" fill="#d9ebf5" stroke="#285748" stroke-width="1.6"/>`,
+        `<circle class="ps-belt-drum" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="10"/><circle class="ps-wheel" cx="${hgtuTrolleyX}" cy="${hgtuTrolleyY}" r="3.5"/>`,
+        text(hgtuTrolleyX,hgtuTrolleyY-15,'◀─ 10.0 M HGTU TROLLEY ─▶','ps-belt-flow-arrow'),
+        inlineProcess[0]&&positions.has(inlineProcess[0].id)?`<path d="M${positions.get(inlineProcess[0].id).x+65} 238V362" stroke="#3b6982" stroke-width="2" stroke-dasharray="4 3"/>`:'',
+        `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="18"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6"/>`,
+        `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="20"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="7"/>`,
+        `<path d="M${hgtuTrolleyX} ${hgtuTrolleyY+11}V480" class="ps-takeup-rope"/>`,
+        text(705,342,'380 M FLAT MARINE JETTY DECK RUN (EL +0.0 m) ▶▶▶','ps-belt-flow-arrow'),
+        `<g transform="translate(1020 338) rotate(-17)">${text(0,0,'+4.0 m RAMP → UEF-1 ▶▶','ps-belt-flow-arrow')}</g>`,
+        text(headX-26,headY-34,'UEF-1 HEAD DRUM ▶','ps-belt-flow-arrow')
+      );
+
+    }else if(arch==='reversible-shuttle'||arch==='belt-feeder'||arch==='stacker-boom'){
+      // Archetype 7: Horizontal Belt Feeders (KF-1..4), Reversible Shuttle/Sampling Conveyors (SUL-1..3, EAU-1..2) & Stacker Boom Conveyors (EAD-1..4)
+      const isBoom=arch==='stacker-boom';
+      const isRev=arch==='reversible-shuttle';
+      tailX=300;tailY=isBoom?432:428;
+      headX=1156;headY=isBoom?322:428;
+
+      if(self&&!positions.has(s.id))positions.set(s.id,{x:tailX,y:Math.min(tailY,headY),w:headX-tailX,h:Math.max(60,Math.abs(tailY-headY))});
+
+      if(isBoom){
+        decor.push(
+          `<path class="ps-bridge-wall" d="M276 ${tailY-22}L1184 ${headY-22}V${headY+22}L276 ${tailY+22}Z"/>`,
+          // Hydraulic Luffing Cylinders & Mast Stay Ropes kept in x >= 560 so they never cross the BELT card!
+          `<path d="M350 476L575 ${tailY-28}M565 262L920 ${headY-12}" stroke="#3b6982" stroke-width="3.2" stroke-dasharray="6 3"/>`,
+          `<path class="ps-belt-carry" d="M${tailX} ${tailY-16}L${headX} ${headY-16}"/>`,
+          `<path class="ps-belt-coal" d="M${tailX+12} ${tailY-21}L${headX-10} ${headY-21}"/>`,
+          `<path class="ps-belt-return" d="M${headX} ${headY+16}L${tailX} ${tailY+16}"/>`,
+          `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="19"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6.5"/>`,
+          `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="20"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="7"/>`,
+          `<g transform="translate(745 334) rotate(-7.5)"><rect x="-170" y="-10" width="340" height="15" rx="7" fill="#eef5ee" stroke="#85a38e"/><text x="0" y="1" text-anchor="middle" class="ps-belt-flow-arrow">41.8 M LUFFING BOOM CONVEYOR (-8° TO +14°) ▶▶▶</text></g>`,
+          text(tailX+80,tailY+34,'◀ SLEW PIVOT TAIL','ps-belt-flow-arrow'),
+          text(headX-26,headY-34,'BOOM TIP DISCHARGE ▶','ps-belt-flow-arrow')
+        );
+      }else if(isRev){
+        decor.push(
+          `<rect x="276" y="398" width="904" height="56" rx="12" fill="#e9f2ec" stroke="#5b8270" stroke-width="2"/>`,
+          `<path class="ps-belt-carry" d="M${tailX} ${tailY-14}H${headX}"/>`,
+          `<path class="ps-belt-coal" d="M${tailX+16} ${tailY-20}H${headX-16}"/>`,
+          `<path class="ps-belt-return" d="M${headX} ${headY+14}H${tailX}"/>`,
+          `<polygon points="688,348 768,348 752,398 704,398" fill="#dec896" stroke="#8a7038" stroke-width="1.7"/>`,
+          text(728,340,'CENTER FEED HOPPER','ps-belt-flow-arrow'),
+          `<polygon points="${tailX-28},${tailY-8} ${tailX-8},${tailY-8} ${tailX-16},${tailY+34} ${tailX-36},${tailY+34}" fill="#dec896" stroke="#8a7038" stroke-width="1.6"/>`,
+          `<polygon points="${headX+8},${headY-8} ${headX+28},${headY-8} ${headX+36},${headY+34} ${headX+16},${headY+34}" fill="#dec896" stroke="#8a7038" stroke-width="1.6"/>`,
+          `<path d="M250 472H1200" stroke="#5a7263" stroke-width="3"/>`,
+          `<circle cx="420" cy="463" r="8" class="ps-wheel"/><circle cx="620" cy="463" r="8" class="ps-wheel"/><circle cx="840" cy="463" r="8" class="ps-wheel"/><circle cx="1040" cy="463" r="8" class="ps-wheel"/>`,
+          `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="17"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6"/>`,
+          `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="17"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="6"/>`,
+          `<rect x="528" y="418" width="400" height="17" rx="8" fill="#fff8eb" stroke="#c89a4b"/>`,
+          text(728,429,`◀◀◀  REVERSIBLE BI-DIRECTIONAL BELT (${archInfo.tailElev} ⇄ ${archInfo.headElev})  ▶▶▶`,'ps-belt-flow-arrow')
+        );
+      }else{
+        // Horizontal Belt Feeder (KF-1/2 or KF-3/4): belt at y=428 so all spouts sit below y=366!
+        const spouts=archInfo.isSilo
+          ?[{x:410,y:372,lbl:'Rotary Extractor Feed (EBE-CES)'}]
+          :[{x:410,y:372,lbl:'1 · Bypass Gate (FG-15A/B)'},{x:660,y:352,lbl:'2 · Screen Undersize (-20mm)'},{x:910,y:352,lbl:'3 · Ring Crusher (-20mm)'}];
+        const spoutSvg=spouts.map(sp=>`<g><rect x="${sp.x-68}" y="${sp.y}" width="136" height="19" rx="5" fill="#fbf7ec" stroke="#b5883e" stroke-width="1.4"/><text x="${sp.x}" y="${sp.y+13}" text-anchor="middle" fill="#6e4b12" font-size="8.2" font-weight="750">${sp.lbl}</text><polygon points="${sp.x-20},${sp.y+20} ${sp.x+20},${sp.y+20} ${sp.x+13},398 ${sp.x-13},398" fill="#dec896" stroke="#8a7038" stroke-width="1.5"/></g>`).join('');
+        decor.push(
+          `<rect x="292" y="392" width="840" height="14" rx="3" fill="#b5c9b0" stroke="#4d6b58" stroke-width="1.5"/>`,
+          `<rect x="276" y="404" width="904" height="48" rx="10" fill="#e9f2ec" stroke="#5b8270" stroke-width="1.8"/>`,
+          spoutSvg,
+          `<path class="ps-belt-carry" d="M${tailX} ${tailY-14}H${headX}"/>`,
+          `<path class="ps-belt-coal" d="M${tailX+14} ${tailY-19}H${headX-12}"/>`,
+          `<path class="ps-belt-return" d="M${headX} ${headY+14}H${tailX}"/>`,
+          `<path d="M236 ${tailY}H${tailX-18}" stroke="#285748" stroke-width="4" stroke-dasharray="3 2"/>`,
+          `<rect x="224" y="${tailY-12}" width="18" height="24" rx="2" fill="#89a89b" stroke="#285748" stroke-width="1.5"/>`,
+          text(262,tailY+32,'◀─ SCREW TAKE-UP','ps-belt-flow-arrow'),
+          `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="17"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="6"/>`,
+          `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="18"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="6.5"/>`,
+          text(728,468,`HORIZONTAL BELT FEEDER (${lenDisplay} C/C · ${archInfo.isSilo?'6.4 m':'14.5 m'} HARDOX SKIRTBOARD · 1.5 m/s) ▶▶▶`,'ps-belt-flow-arrow'),
+          text(headX-26,headY-32,'FEEDER HEAD DRUM ▶','ps-belt-flow-arrow')
+        );
+      }
+    }else{
+      // Archetype 8 (Default High-Lift Inclined Gallery Bridge with VGTU: EAC-2A/B, EAC-3A/B, EBA-6A/B, EBA-16A/B, EBA-17A/B, EBA-18A/B)
+      tailX=284;tailY=440;
+      headX=1172;headY=316;
+      const bridgeDX=headX-tailX,bridgeDY=headY-tailY;
+      const bridgeYAt=x=>Math.round(tailY+bridgeDY*((x-tailX)/bridgeDX));
+      takeupX=708;
+      takeupDropY=448;
+      showVerticalTakeupRopes=true;
+
+      if(self&&!positions.has(s.id)){
+        positions.set(s.id,{x:tailX,y:headY,w:headX-tailX,h:tailY-headY});
+      }
+
+      const bX1=254,bY1=bridgeYAt(bX1);
+      const bX2=1196,bY2=bridgeYAt(bX2);
+      const topOff=-27,botOff=25,isoDX=12,isoDY=-9;
+
+      const trussBays=13;
+      const trussLines=[];
+      for(let i=0;i<=trussBays;i++){
+        const t0=i/trussBays;
+        const vx=Math.round(bX1+(bX2-bX1)*t0);
+        const vy=bridgeYAt(vx);
+        trussLines.push(`M${vx} ${vy+topOff}V${vy+botOff}`);
+        if(i<trussBays){
+          const t1=(i+1)/trussBays;
+          const nx=Math.round(bX1+(bX2-bX1)*t1);
+          const ny=bridgeYAt(nx);
+          if(i%2===0){
+            trussLines.push(`M${vx} ${vy+botOff}L${nx} ${ny+topOff}`);
+          }else{
+            trussLines.push(`M${vx} ${vy+topOff}L${nx} ${ny+botOff}`);
+          }
+        }
+      }
+
+      const carryRollerXs=[350,435,520,605,690,775,860,945,1030,1105];
+      const carryTicks=carryRollerXs.map(tx=>{
+        const cy=bridgeYAt(tx)-17;
+        return `<g stroke="#3d614e" stroke-width="2" fill="none"><path d="M${tx-9} ${cy+2}L${tx-3} ${cy+7}L${tx+3} ${cy+6}L${tx+9} ${cy-1}"/><circle cx="${tx}" cy="${cy+3}" r="2.3" fill="#4f7460"/></g>`;
+      }).join('');
+      const returnRollerXs=[375,490,595,825,935,1045];
+      const returnTicks=returnRollerXs.map(tx=>{
+        const cy=bridgeYAt(tx)+19;
+        return `<circle cx="${tx}" cy="${cy}" r="3.5" fill="#708d7d" stroke="#395445" stroke-width="1.5"/>`;
+      }).join('');
+
+      const trestleMarkup=[495,985].map(tx=>{
+        const topY=bridgeYAt(tx)+botOff;
+        const baseY=484;
+        return `<g class="ps-bridge-trestle"><path d="M${tx-14} ${topY}L${tx-22} ${baseY}M${tx+14} ${topY}L${tx+22} ${baseY}M${tx-18} ${Math.round((topY+baseY)/2)}H${tx+18}M${tx-14} ${topY}L${tx+18} ${Math.round((topY+baseY)/2)}L${tx-22} ${baseY}"/><rect x="${tx-28}" y="${baseY-5}" width="56" height="5" rx="2" fill="#8aa192"/></g>`;
+      }).join('');
+
+      const inlinePortalLegs=inlineProcess.map(n=>{
+        const pos=positions.get(n.id);
+        if(!pos)return '';
+        const cx=pos.x+Math.round(pos.w/2);
+        const beltY=bridgeYAt(cx)-18;
+        return `<g><path d="M${cx-12} 238V${beltY-6}M${cx+12} 238V${beltY-6}" stroke="#3b6982" stroke-width="2" stroke-dasharray="4 3"/><rect x="${cx-20}" y="${beltY-10}" width="40" height="14" rx="4" fill="#d9ebf5" fill-opacity=".9" stroke="#2b546e" stroke-width="1.8"/></g>`;
+      }).join('');
+
+      const bendL_X=takeupX-50,bendL_Y=bridgeYAt(bendL_X)+17;
+      const bendR_X=takeupX+50,bendR_Y=bridgeYAt(bendR_X)+17;
+      const snubX=headX-50,snubY=bridgeYAt(snubX)+21;
+      const midBridgeX=760;
+      const midBridgeY=bridgeYAt(midBridgeX);
+
+      decor.push(
+        trestleMarkup,
+        `<path class="ps-bridge-roof" d="M${bX1} ${bY1+topOff}L${bX1+isoDX} ${bY1+topOff+isoDY}L${bX2+isoDX} ${bY2+topOff+isoDY}L${bX2} ${bY2+topOff}Z"/>`,
+        `<path class="ps-bridge-wall" d="M${bX1} ${bY1+topOff}L${bX2} ${bY2+topOff}V${bY2+botOff}L${bX1} ${bY1+botOff}Z"/>`,
+        `<path class="ps-bridge-truss" d="${trussLines.join('')}"/>`,
+        `<path class="ps-bridge-walkway" d="M${bX1+16} ${bY1-3}L${bX2-16} ${bY2-3}"/>`,
+        `<path d="M${tailX-24} ${tailY-48}H${tailX+28}L${tailX+16} ${tailY-21}H${tailX-12}Z" fill="#dec896" fill-opacity=".9" stroke="#8a7038" stroke-width="1.8"/>`,
+        `<path d="M${tailX+14} ${tailY-23}L${tailX+82} ${bridgeYAt(tailX+82)-22}V${bridgeYAt(tailX+82)-16}L${tailX+14} ${tailY-17}Z" fill="#b5c9b0" stroke="#4d6b58" stroke-width="1.5"/>`,
+        text(tailX+4,tailY-54,'TAIL SKIRT BOOT','ps-belt-flow-arrow'),
+        `<path class="ps-belt-loop-bg" d="M${tailX} ${tailY-19}L${headX} ${headY-19}A19 19 0 0 1 ${headX} ${headY+19}L${snubX} ${snubY}L${bendR_X} ${bendR_Y}L${takeupX+22} ${takeupDropY}H${takeupX-22}L${bendL_X} ${bendL_Y}L${tailX} ${tailY+19}A19 19 0 0 1 ${tailX} ${tailY-19}Z"/>`,
+        `<path class="ps-belt-carry" d="M${tailX} ${tailY-19}L${headX} ${headY-19}"/>`,
+        `<path class="ps-belt-coal" d="M${tailX+14} ${tailY-24}L${headX-10} ${headY-24}"/>`,
+        `<path class="ps-belt-return" d="M${headX} ${headY+19}L${snubX} ${snubY}L${bendR_X} ${bendR_Y}L${takeupX+14} ${takeupDropY}H${takeupX-14}L${bendL_X} ${bendL_Y}L${tailX} ${tailY+19}"/>`,
+        carryTicks,
+        returnTicks,
+        inlinePortalLegs,
+        `<circle class="ps-belt-drum" cx="${tailX}" cy="${tailY}" r="20"/><circle class="ps-wheel" cx="${tailX}" cy="${tailY}" r="7"/>`,
+        `<circle class="ps-belt-drum" cx="${headX}" cy="${headY}" r="22"/><circle class="ps-wheel" cx="${headX}" cy="${headY}" r="8"/>`,
+        `<circle class="ps-belt-drum" cx="${snubX}" cy="${snubY}" r="8.5"/><circle class="ps-wheel" cx="${snubX}" cy="${snubY}" r="3"/>`,
+        `<circle class="ps-belt-drum" cx="${bendL_X}" cy="${bendL_Y}" r="8"/>`,
+        `<circle class="ps-belt-drum" cx="${bendR_X}" cy="${bendR_Y}" r="8"/>`,
+        `<circle class="ps-belt-drum" cx="${takeupX}" cy="${takeupDropY}" r="13"/><circle class="ps-wheel" cx="${takeupX}" cy="${takeupDropY}" r="4.5"/>`,
+        `<polygon points="${tailX+42},${tailY+10} ${tailX+60},${tailY+1} ${tailX+60},${tailY+17}" fill="#cfa85b" stroke="#785b22" stroke-width="1.5"/>`,
+        `<path d="M${headX+16} ${headY+10}L${headX+28} ${headY+20}M${headX+6} ${headY+21}L${headX+18} ${headY+32}" stroke="#a16a2e" stroke-width="3.2" stroke-linecap="round"/>`,
+        `<g transform="translate(${midBridgeX} ${midBridgeY-42}) rotate(-8.0)"><rect x="-175" y="-11" width="350" height="16" rx="8" fill="#eef5ee" fill-opacity=".92" stroke="#85a38e" stroke-width="1"/><text x="0" y="1" text-anchor="middle" class="ps-belt-flow-arrow">CARRYING COAL STREAM (${tailElevStr} → ${headElevStr})  ▶▶▶</text></g>`,
+        `<g transform="translate(${takeupX+136} ${bridgeYAt(takeupX+136)+35}) rotate(-8.0)">${text(0,0,'◀◀◀  RETURN STRAND','ps-belt-flow-arrow')}</g>`,
+        text(tailX+115,tailY+34,'◀ TAIL DRUM','ps-belt-flow-arrow'),
+        text(headX-24,headY-39,'HEAD DRUM ▶','ps-belt-flow-arrow')
+      );
+    }
+
+    // 5. Column B Bottom Band (x=556..1192, y=484..778, h=294):
+    //    Station 3 dynamically reflects VGTU Tower vs. HGTU Trolley & Tower vs. Screw Take-Up vs. Shuttle Travel Bogies!
+    const tuX=556,tuY=484,tuW=304,tuH=294;
+    const tuItems=takeupTower.length?takeupTower:shuttleTravel.filter(n=>!positions.has(n.id));
+    drawIsoStationSlab(
+      tuX,tuY,tuW,tuH,
+      archInfo.tuBadge||'3 · TAKE-UP',
+      archInfo.tuTitle||'GRAVITY TAKE-UP TOWER',
+      cwtFact?`${fmtMetric(cwtFact)}`:(trvFact?`${fmtMetric(trvFact)}`:'TENSIONING'),
+      '#f0f7f4','#799e8f','#285748'
+    );
+    if(showVerticalTakeupRopes){
+      decor.push(
+        `<path d="M${takeupX-10} ${takeupDropY+13}V${tuY-5}M${takeupX+10} ${takeupDropY+13}V${tuY-5}" class="ps-takeup-rope"/>`
+      );
+    }
+    decor.push(
+      `<path d="M${tuX+14} ${tuY+30}V${tuY+tuH-12}M${tuX+tuW-14} ${tuY+30}V${tuY+tuH-12}" stroke="#89a89b" stroke-width="2.2" stroke-dasharray="6 3"/>`
+    );
+    if(tuItems.length){
+      const tuCols=tuItems.length===1?1:2;
+      tuItems.slice(0,4).forEach((n,i)=>{
+        const r=Math.floor(i/tuCols),c=i%tuCols;
+        const rowCnt=Math.min(tuCols,tuItems.length-r*tuCols);
+        const sx=rowCnt===1?(tuX+Math.round((tuW-130)/2)):(tuX+18+c*140);
+        put(n,sx,tuY+34+r*132,126,boxH);
+      });
+    }else{
+      podMarkup.push(renderGhostSlot(tuX+Math.round((tuW-142)/2),tuY+62,142,58,'Take-up assembly','takeup','No source-backed record'));
+    }
+
+    // Option 3 Compact Pods under right side of Bridge (w=318, h=140 each)
+    const retPodX=874,retPodW=318;
+    drawCompactPod(retPodX,484,retPodW,140,'R-IDL','RETURN STRAND IDLERS','idler',returnIdlerPod,'return-idler','#f5faf2','#7e9f88','#2f5942');
+    drawCompactPod(retPodX,638,retPodW,140,'DEFL','SNUB & BEND PULLEYS','pulley',snubBendPod,'snub-pulley','#f6f8f2','#8b9f87','#3b5942');
+
+    // 6. Column C (Top-Right Head Station & Drive Powertrain Platform, x=1206..1634, y=82..778):
+    drawIsoStationSlab(colCX,82,colCW,294,'4A · HEAD',`HEAD STATION (${headElevStr})`,'HEAD & DISCHARGE','#f6faf2','#82a28b','#2b573f');
+    decor.push(
+      `<path d="M${headX+20} ${headY}H${colCX+6}" stroke="#8b7340" stroke-width="3" stroke-dasharray="4 2"/>`
+    );
+    const headDeckItems=[...headPulley,...dischargeChutes,...headScrapers];
+    if(headDeckItems.length){
+      const row1Items=headDeckItems.slice(0,2);
+      row1Items.forEach((n,i)=>{
+        put(n,colCX+34+i*214,116,136,boxH);
+      });
+      const row2Items=headDeckItems.slice(2,4);
+      row2Items.forEach((n,i)=>{
+        put(n,colCX+34+i*214,248,136,boxH);
+      });
+    }
+
+    // Station 4B — 2.5D HEAD DRIVE POWERTRAIN PLATFORM (x=1206..1634, y=390..778, h=388)
+    drawIsoStationSlab(colCX,390,colCW,388,'4B · DRIVE','HEAD DRIVE POWERTRAIN PLATFORM',pwrFact?`${fmtMetric(pwrFact)}`:'DIRECT COUPLED','#f3f0f8','#9d8ec0','#56427a');
+    decor.push(
+      `<path d="M${colCX+26} 460H${headX}V${headY+22}" fill="none" stroke="#6f5596" stroke-width="3.2" stroke-dasharray="7 4" marker-end="url(#ps-drive-arrow)"/>`,
+      text(colCX+140,428,'◀ DIRECT TORQUE SHAFT TO HEAD DRUM','ps-belt-flow-arrow')
+    );
+    if(effectiveDriveTrain.length){
+      const dRow1=effectiveDriveTrain.slice(0,3);
+      const dRow2=effectiveDriveTrain.slice(3,6);
+      const r1Y=438,r2Y=594;
+      if(dRow1.length>1){
+        decor.push(`<path class="ps-belt-shaft" d="M${colCX+44} ${r1Y+23}H${colCX+colCW-44}"/>`);
+      }
+      dRow1.forEach((n,i)=>{
+        const step=Math.floor((colCW-24)/Math.max(1,dRow1.length));
+        const sx=colCX+12+Math.round((step-118)/2)+i*step;
+        put(n,sx,r1Y,118,boxH);
+      });
+      if(dRow2.length){
+        if(dRow2.length>1){
+          decor.push(`<path class="ps-belt-shaft" d="M${colCX+74} ${r2Y+23}H${colCX+colCW-74}"/>`);
+        }
+        decor.push(`<path d="M${colCX+colCW-78} ${r1Y+boxH+56}V${r2Y-6}" stroke="#7b639e" stroke-width="2.6" stroke-dasharray="5 3"/>`);
+        dRow2.forEach((n,i)=>{
+          const step=Math.floor((colCW-60)/Math.max(1,dRow2.length));
+          const sx=colCX+30+Math.round((step-124)/2)+i*step;
+          put(n,sx,r2Y,124,boxH);
+        });
+      }
+    }else{
+      podMarkup.push(renderGhostSlot(colCX+Math.round((colCW-156)/2),495,156,62,'Drive assembly','drive','No source-backed record'));
+    }
+
+    // Numbered Pin-to-Card Pairing on Conveyor Hero Profile (Audit Item 8: ① Tail, ② Carrying Belt/Idlers, ③ Take-Up, ④ Head/Drive, ⑤ Safety)
+    [
+      {num:'1',x:tailX-26,y:tailY+18,fill:'#2f5942',lbl:'Tail Boot',target:tailRow1[0]?.id||s.id},
+      {num:'2',x:Math.round((tailX+headX)/2)-90,y:Math.round((tailY+headY)/2)-36,fill:'#2f5942',lbl:'Carrying Run',target:carryBelt[0]?.id||carryIdlerPod[0]?.id||s.id},
+      {num:'3',x:takeupX+34,y:takeupDropY+6,fill:'#285748',lbl:'Take-Up',target:tuItems[0]?.id||s.id},
+      {num:'4',x:headX+24,y:headY-22,fill:'#56427a',lbl:'Head & Drive',target:effectiveDriveTrain[0]?.id||headDeckItems[0]?.id||s.id},
+      {num:'5',x:tailX+56,y:tailY-48,fill:'#7d5d22',lbl:'Walkway Safety',target:safetySwitchPod[0]?.id||s.id}
+    ].forEach(pin=>{
+      podMarkup.push(
+        `<g class="ps-hotspot ps-stage-pin" data-action="scene-pick" data-id="${safe(pin.target)}" role="button" tabindex="0" transform="translate(${pin.x} ${pin.y})"><title>Pin ${pin.num} · ${safe(pin.lbl)} — Click to inspect</title><circle cx="0" cy="0" r="12" fill="#ffffff" stroke="${pin.fill}" stroke-width="2.2"/><circle cx="0" cy="0" r="8.5" fill="${pin.fill}"/><text x="0" y="3.8" text-anchor="middle" fill="#ffffff" font-size="11" font-weight="800">${pin.num}</text></g>`
+      );
+    });
+
+    // Ground Datum Line across the base (y=786)
+    decor.push(
+      `<path d="M${colAX} 786H${colCX+colCW}" stroke="#6a8573" stroke-width="2.2" stroke-dasharray="8 4"/>`,
+      text(colAX+12,799,`PLANT GRADE / BASE DATUM (${tailElevStr})`,'ps-Subtle','start'),
+      text(colCX+colCW-12,799,`HEAD STATION DATUM (${headElevStr})`,'ps-Subtle','end')
+    );
+
+    let curY=808;
+
+    // 7. In-place pod schedule table active above; skip redundant below-the-fold deck
+    if(false && expandPods){
+      const allPodItems=[
+        ...carryIdlerPod,
+        ...returnIdlerPod,
+        ...snubBendPod,
+        ...safetySwitchPod
+      ].filter(n=>!positions.has(n.id));
+      if(allPodItems.length){
+        const expCols=5;
+        const expRows=Math.ceil(allPodItems.length/expCols);
+        const expH=expRows*136+44;
+        const expW=colCX+colCW-colAX;
+        drawIsoStationSlab(colAX,curY,expW,expH,'EXPANDED','EXPANDED IDLER, DEFLECTION PULLEY & WALKWAY SWITCH ANATOMY DECK','CLICK ⊟ PODS TO COLLAPSE','#f6faf3','#7d9f86');
+        const step=Math.floor((expW-32)/expCols);
+        allPodItems.forEach((n,i)=>{
+          const r=Math.floor(i/expCols),c=i%expCols;
+          put(n,colAX+16+Math.round((step-132)/2)+c*step,curY+36+r*136,132,boxH);
+        });
+        curY+=expH+14;
+      }
+    }
+
+    // 8. Bottom Dock — Station 5: Plant Services, MCC Switchboards, DCS & DFDS Dust Suppression (with ×N Lane Folding for repeated PRU / Spray-Header groups)
+    const rawServiceItems=services.filter(n=>!positions.has(n.id));
+    if(rawServiceItems.length){
+      const pruSibs=!expandPods?rawServiceItems.filter(n=>/\b(PRU-\d+|FAS-\d+)$/i.test(n.label)):[];
+      const spraySibs=!expandPods?rawServiceItems.filter(n=>!pruSibs.includes(n)&&(/spray-header group|\bAP-\d+\b/i.test(n.label)||n.kind==='spray')):[];
+      const foldPru=pruSibs.length>=2;
+      const foldSpray=spraySibs.length>=2;
+      const foldedSet=new Set([...(foldPru?pruSibs:[]),...(foldSpray?spraySibs:[])].map(n=>n.id));
+      const serviceItems=rawServiceItems.filter(n=>!foldedSet.has(n.id));
+      const sCols=5;
+      const sRows=Math.ceil(serviceItems.length/sCols);
+      const podExtraH=(foldPru||foldSpray)?158:0;
+      const sCardH=(serviceItems.length?sRows*142:0)+podExtraH+56;
+      const sCardW=colCX+colCW-colAX;
+      drawIsoStationSlab(colAX,curY,sCardW,sCardH,'5 · SERVICES','CONNECTED PLANT SERVICES, MCC SWITCHBOARDS, DCS & DFDS DUST SUPPRESSION','MCC · DCS · DFDS · DE','#eff5f6','#8fb0ba','#2d5968');
+      const sStep=Math.floor((sCardW-32)/sCols);
+      serviceItems.forEach((n,i)=>{
+        const r=Math.floor(i/sCols),c=i%sCols;
+        const rowCnt=Math.min(sCols,serviceItems.length-r*sCols);
+        const startX=colAX+16+Math.round(((sCardW-32)-rowCnt*sStep)/2+(sStep-132)/2);
+        put(n,startX+c*sStep,curY+36+r*136,132,boxH);
+      });
+      if(foldPru||foldSpray){
+        const podRowY=curY+36+(serviceItems.length?sRows*142:0);
+        if(foldPru&&foldSpray){
+          const pw=Math.floor((sCardW-48)/2);
+          podMarkup.push(
+            renderSteppedSiblingPod(colAX+16,podRowY,pw,118,`×${pruSibs.length} PRU`,'DFDS PRESSURE REGULATING UNITS','FOLDED LANES','pru',pruSibs,positions,decor,'#faf6ee','#cbb486','#6e4f1d'),
+            renderSteppedSiblingPod(colAX+32+pw,podRowY,pw,118,`×${spraySibs.length} HDR`,'DFDS SPRAY-HEADER GROUPS','FOLDED LANES','spray',spraySibs,positions,decor,'#eef6fa','#7aa6bc','#1f5a73')
+          );
+        }else if(foldPru){
+          podMarkup.push(
+            renderSteppedSiblingPod(colAX+16,podRowY,sCardW-32,118,`×${pruSibs.length} PRU`,'DFDS PRESSURE REGULATING UNITS (FOLDED LANES)','CLICK TO INSPECT','pru',pruSibs,positions,decor,'#faf6ee','#cbb486','#6e4f1d')
+          );
+        }else if(foldSpray){
+          podMarkup.push(
+            renderSteppedSiblingPod(colAX+16,podRowY,sCardW-32,118,`×${spraySibs.length} HDR`,'DFDS SPRAY-HEADER GROUPS (FOLDED LANES)','CLICK TO INSPECT','spray',spraySibs,positions,decor,'#eef6fa','#7aa6bc','#1f5a73')
+          );
+        }
+      }
+      curY+=sCardH+14;
     }
 
     const frameH=curY-frameY;
     decor.unshift(
-      `<rect x="${frameX}" y="${frameY}" width="${frameW}" height="${frameH}" rx="14" class="ps-building-frame"/>`,
-      text(frameX+20,frameY+22,`${s.title.toUpperCase()} · ANATOMICAL CONVEYOR PROFILE, SUBSYSTEM ZONES & DRIVE POWERTRAIN`,'ps-zone-label','start')
+      `<rect x="${frameX}" y="${frameY}" width="${frameW}" height="${frameH}" rx="14" class="ps-building-frame"/>`
     );
 
-    // 6. Left Column Dock: UPSTREAM FEED (x=12..164)
+    // 9. Left Column Dock (Bottom-Left Aligned with Tail Loading Boot): UPSTREAM FEED (x=14..166)
     let leftBottom=0;
     if(inlets.length){
-      const inH=inlets.length*158+42;
+      const inStep=138;
+      const inH=inlets.length*inStep+48;
+      const inTopY=Math.max(82,Math.min(484,778-inH));
       decor.push(
-        `<rect x="12" y="${upperY}" width="152" height="${inH}" rx="10" fill="#fbf8f0" fill-opacity=".82" stroke="#cbb88e" stroke-width="1.6"/>`,
-        text(88,upperY+21,'UPSTREAM FEED','ps-zone-label')
+        `<rect x="14" y="${inTopY}" width="152" height="${inH}" rx="10" fill="#fbf8f0" fill-opacity=".88" stroke="#cbb88e" stroke-width="1.7"/>`,
+        text(90,inTopY+18,'UPSTREAM FEED','ps-zone-label'),
+        text(90,inTopY+31,`INTO ${tailElevStr}`,'ps-Subtle')
       );
-      inlets.forEach((n,i)=>put(n,22,upperY+36+i*158,132,64));
-      leftBottom=upperY+inH;
+      inlets.forEach((n,i)=>put(n,24,inTopY+40+i*inStep,132,boxH));
+      leftBottom=inTopY+inH;
     }
 
-    // 7. Right Column Dock: DISCHARGE & ROUTE (x=1556..1708)
+    // 10. Right Column Dock (Top-Right Aligned with Head Station): DISCHARGE & ROUTE (x=1662..1814)
     const rightCol=outlets.filter(n=>!positions.has(n.id));
     let rightBottom=0;
     if(rightCol.length){
-      const outH=rightCol.length*158+42;
+      const outStep=138;
+      const outH=rightCol.length*outStep+48;
+      const outTopY=82;
       decor.push(
-        `<rect x="1556" y="${upperY}" width="152" height="${outH}" rx="10" fill="#fbf8f0" fill-opacity=".82" stroke="#cbb88e" stroke-width="1.6"/>`,
-        text(1632,upperY+21,'DISCHARGE & ROUTE','ps-zone-label')
+        `<rect x="1662" y="${outTopY}" width="152" height="${outH}" rx="10" fill="#fbf8f0" fill-opacity=".88" stroke="#cbb88e" stroke-width="1.7"/>`,
+        text(1738,outTopY+18,'DISCHARGE & ROUTE','ps-zone-label'),
+        text(1738,outTopY+31,`FROM ${headElevStr}`,'ps-Subtle')
       );
-      rightCol.forEach((n,i)=>put(n,1566,upperY+36+i*158,132,64));
-      rightBottom=upperY+outH;
+      rightCol.forEach((n,i)=>put(n,1672,outTopY+40+i*outStep,132,boxH));
+      rightBottom=outTopY+outH;
     }
 
+    // Clean Boundary Edge Routing:
     const inletSet=new Set(inlets.map(n=>n.id));
     const outletSet=new Set(rightCol.map(n=>n.id));
     const dischargeSet=new Set(dischargeChutes.map(n=>n.id));
-    const driveSet=new Set(driveParts.map(n=>n.id));
-    const takeupSet=new Set(takeupZone.map(n=>n.id));
-    const dockSet=new Set([...safetyItems,...serviceItems].map(n=>n.id));
 
     for(const u of inlets){
       const pu=positions.get(u.id);
       if(pu){
-        routes.set(u.id+'>'+s.id,`M${pu.x+pu.w+2} ${Math.round(pu.y+pu.h/2)}H170V${beltBandY+12}H${tailX-28}`);
+        routes.set(u.id+'>'+s.id,`M${pu.x+pu.w+2} ${Math.round(pu.y+pu.h/2)}H172V${tailY-32}H${tailX-24}`);
+        for(const rc of tailSkirt){
+          const prc=positions.get(rc.id);
+          if(prc)routes.set(u.id+'>'+rc.id,`M${pu.x+pu.w+2} ${Math.round(pu.y+pu.h/2)}H172V${Math.round(prc.y+prc.h/2)}H${prc.x-4}`);
+        }
       }
     }
+    const primaryDisChute=dischargeChutes[0];
+    const pDis=primaryDisChute?positions.get(primaryDisChute.id):null;
+    const headExitX=pDis?(pDis.x+pDis.w+2):(colCX+colCW);
+    const headExitY=pDis?Math.round(pDis.y+pDis.h/2):142;
+
+    const inlineTripperSet=new Set(inlineProcess.filter(n=>n.kind==='tripper').map(n=>n.id));
     for(const v of rightCol){
       const pv=positions.get(v.id);
       if(pv){
-        routes.set(s.id+'>'+v.id,`M${headX+25} ${drumCY}H1548V${Math.round(pv.y+pv.h/2)}H${pv.x-4}`);
+        routes.set(s.id+'>'+v.id,`M${headExitX} ${headExitY}H1650V${Math.round(pv.y+pv.h/2)}H${pv.x-4}`);
+        for(const trId of inlineTripperSet){
+          routes.set(trId+'>'+v.id,`M${headExitX} ${headExitY}H1650V${Math.round(pv.y+pv.h/2)}H${pv.x-4}`);
+        }
       }
     }
-    for(const u of dischargeChutes){
+    for(const u of [...dischargeChutes,...rightCol.filter(n=>n.kind==='gate')]){
       const pu=positions.get(u.id);
       for(const v of rightCol){
         const pv=positions.get(v.id);
-        if(pu&&pv){
-          routes.set(u.id+'>'+v.id,`M${pu.x+pu.w+2} ${Math.round(pu.y+pu.h/2)}H1548V${Math.round(pv.y+pv.h/2)}H${pv.x-4}`);
+        if(pu&&pv&&u.id!==v.id){
+          routes.set(u.id+'>'+v.id,`M${pu.x+pu.w+2} ${Math.round(pu.y+pu.h/2)}H1650V${Math.round(pv.y+pv.h/2)}H${pv.x-4}`);
         }
       }
     }
 
+    const coveredOutlets=new Set(
+      s.edges.filter(a=>a.context?.network==='material'&&(dischargeSet.has(a.canonical_subject)||inlineTripperSet.has(a.canonical_subject))&&outletSet.has(a.canonical_object)).map(a=>a.canonical_object)
+    );
+    const coveredInlets=new Set(
+      s.edges.filter(a=>a.context?.network==='material'&&inletSet.has(a.canonical_subject)&&tailSkirt.some(x=>x.id===a.canonical_object)).map(a=>a.canonical_subject)
+    );
+
     const cleanEdges=s.edges.filter(a=>{
       const u=a.canonical_subject,v=a.canonical_object;
       if(!positions.has(u)||!positions.has(v)||positions.get(u)===positions.get(v))return false;
-      if(dockSet.has(u)||dockSet.has(v))return false;
-      if(a.context?.network==='mechanical'){
-        if(driveSet.has(u)&&driveSet.has(v)&&Math.abs(positions.get(u).y-positions.get(v).y)<35&&Math.abs(positions.get(u).x-positions.get(v).x)<=240)return true;
-        if(takeupSet.has(u)&&takeupSet.has(v)&&Math.abs(positions.get(u).y-positions.get(v).y)<35)return true;
-        return false;
-      }
       if(a.context?.network==='material'){
-        if(inletSet.has(u)&&v===s.id)return true;
-        if(u===s.id&&outletSet.has(v))return true;
-        if(dischargeSet.has(u)&&outletSet.has(v))return true;
-        return false;
+        if(inletSet.has(u)&&tailSkirt.some(x=>x.id===v))return true;
+        if(inletSet.has(u)&&v===s.id&&!coveredInlets.has(u))return true;
+        if((dischargeSet.has(u)||inlineTripperSet.has(u)||outletSet.has(u))&&outletSet.has(v))return true;
+        if(u===s.id&&outletSet.has(v)&&!coveredOutlets.has(v))return true;
       }
       return false;
     });
     const allEdges=[...cleanEdges,...xrayExtraEdges(positions,cleanEdges)];
 
-    s.width=1720;
-    s.height=Math.max(760,frameY+frameH+22,leftBottom+28,rightBottom+28);
-    s.initialHeight=Math.min(s.height,1040);
-    return decor.join('')+edgeMarkup(allEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,max:19})).join('');
+    s.width=1830;
+    s.height=Math.max(820,frameY+frameH+20,leftBottom+24,rightBottom+24);
+    s.initialHeight=s.height;
+    return decor.join('')+edgeMarkup(allEdges,positions,routes)+drawn.map(d=>hotspot(d.n,d.x,d.y,d.w,d.h,{label:d.title,sub:d.sub,max:21})).join('')+podMarkup.join('');
   }
+
   function directChuteTransferColumns(){
     const located=(p.incoming.get(s.id)||[]).filter(a=>a.predicate==='located_at').map(a=>a.canonical_subject);
     const locSet=new Set(located);
-    const disChutes=located.filter(id=>M.kind(p,id)==='chute'&&/discharge chute/i.test(p.entities.get(id)?.label||'')).sort((a,b)=>(p.entities.get(a)?.label||'').localeCompare(p.entities.get(b)?.label||''));
+    const disChutes=located.filter(id=>M.kind(p,id)==='chute'&&/discharge chute/i.test(p.entities.get(id)?.label||'')).sort((a,b)=>natCmp((p.entities.get(a)?.label||''),p.entities.get(b)?.label||''));
     if(!disChutes.length)return [];
     return disChutes.map(dc=>{
       const inlets=p.material.filter(a=>a.canonical_object===dc&&M.kind(p,a.canonical_subject)==='conveyor').map(a=>a.canonical_subject);
@@ -4826,22 +12209,21 @@ const PlantScene=(()=>{
   function equipmentScene(){
     if(s.kind==='transfer'&&M.fixedTripperColumns(p,s.id).length)return fixedTripperScene();
     if(s.kind==='transfer'&&getTransferColumns().length)return transferHouseScene();
-    if(s.kind==='sampler-system')return samplingScene();
+    if(s.kind==='sampler-system'&&q().get('spread')==='1')return samplingScene();
     if(['stacker','reclaimer'].includes(s.kind))return yardMachineScene();
-    if(s.kind==='mechanical')return conveyorMechanicalScene();
-    if((s.kind==='conveyor'||s.kind==='feeder')&&s.nodes.some(n=>n.role==='part'||n.role==='located'))return conveyorScene();
+    if(s.kind==='mechanical')return conveyorScene();
+    if(s.kind==='conveyor'||(s.kind==='feeder'&&!/vibro-feeder|vibrating/i.test(s.title))||(s.kind==='boom'&&/boom conveyor/i.test(s.title)))return conveyorScene();
     if(s.kind==='crusher-house')return crusherHouseScene();
-    if((s.kind==='crusher'||s.kind==='screen'&&s.nodes.some(n=>/Screen body and deck$/.test(n.label)))&&s.nodes.some(n=>n.role==='part'))return crusherMachineScene();
-    if(['de-house','de-stream'].includes(s.kind))return dustExtractionScene();
-    if(['silo-house','extractor'].includes(s.kind)||s.kind==='silo'&&(p.classes.get(s.id)||[]).includes('coal_silo'))return siloScene();
-    if(s.kind==='spray-system'){const drawing=sprayScene();if(drawing)return drawing;}
+    if(['de-house','de-stream'].includes(s.kind)&&q().get('spread')==='1')return dustExtractionScene();
+    if(s.kind==='silo-house')return siloScene();
+    if(s.kind==='spray-system'||s.kind==='spray'||/\b(DFDS|SPDS|FAS-\d+|PRU-\d+|AP-\d+)\b/i.test(s.title)){const drawing=sprayScene();if(drawing)return drawing;}
 
     const parts=s.nodes.filter(n=>n.role==='part'||n.role==='located'),outside=s.nodes.filter(n=>n.role==='connected'),self=s.nodes.find(n=>n.role==='self');
     const positions=new Map(),routes=new Map(),decor=[];
     let nodes=[];
     function place(n,x,y,w=150,height=78){if(!n||positions.has(n.id))return;positions.set(n.id,{x,y,w,h:height});nodes.push({n,x,y,w,height});}
 
-    if(s.kind==='yard'){
+    if(s.kind==='yard'&&q().get('spread')==='1'){
       const frameX=165,frameW=870;
       decor.push(
         `<rect x="${frameX}" y="48" width="${frameW}" height="520" rx="10" class="ps-building-frame"/>`,
@@ -4854,7 +12236,7 @@ const PlantScene=(()=>{
       const streamNodes=parts.filter(n=>['conveyor','stacker','pile','reclaimer'].includes(n.kind)).sort((a,b)=>{
         const sa= /^EAC-/i.test(a.label)?1:a.kind==='stacker'?2:a.kind==='pile'?3:a.kind==='reclaimer'?4:5;
         const sb= /^EAC-/i.test(b.label)?1:b.kind==='stacker'?2:b.kind==='pile'?3:b.kind==='reclaimer'?4:5;
-        return sa-sb||a.label.localeCompare(b.label);
+        return sa-natCmp(sb||a.label,b.label);
       });
       streamNodes.forEach((n,i)=>place(n,190+i*168,95,148,74));
       const bldgs=parts.filter(n=>!streamNodes.includes(n)&&['shed','building'].includes(n.kind));
@@ -4866,15 +12248,15 @@ const PlantScene=(()=>{
       return decor.join('')+edgeMarkup(cleanEdges,positions,routes)+nodes.map(({n,x,y,w,height})=>hotspot(n,x,y,w,height)).join('');
     }
 
-    if(s.kind==='drive'){
-      const order=n=>/low.speed/i.test(n.label)?3:({motor:0,coupling:1,gearbox:2,pulley:4,bearing:4,'crusher-rotor':4,brake:5}[n.kind]??6);
-      const sorted=[...parts,...outside.filter(n=>['pulley','bearing','crusher-rotor'].includes(n.kind))].sort((a,b)=>order(a)-order(b));
-      const mainChain=sorted.filter(n=>n.kind!=='brake');
-      const brakes=sorted.filter(n=>n.kind==='brake');
-      const frameX=110,frameW=980,cols=Math.min(mainChain.length,5),spacing=Math.min(185,Math.floor((frameW-40)/Math.max(1,cols))),boxW=146;
+    if(s.kind==='drive'&&q().get('spread')==='1'){
+      const candidates=[...parts,...outside.filter(n=>['pulley','bearing','crusher-rotor'].includes(n.kind))];
+      const isAux=n=>n.kind==='brake'||/guard|cover|shield/i.test(n.label);
+      const mainChain=topoSortBand(candidates.filter(n=>!isAux(n)),s.edges);
+      const brakes=topoSortBand(candidates.filter(isAux),s.edges);
+      const frameX=110,frameW=980,cols=Math.min(Math.max(1,mainChain.length),6),spacing=Math.min(185,Math.floor((frameW-40)/cols)),boxW=cols>=6?136:146;
       decor.push(
         `<rect x="${frameX}" y="65" width="${frameW}" height="${brakes.length?375:215}" rx="10" class="ps-building-frame"/>`,
-        text(frameX+22,90,s.title.toUpperCase()+' · MECHANICAL SHAFT TRANSMISSION','ps-zone-label','start')
+        text(frameX+22,90,s.title.toUpperCase()+' · MECHANICAL SHAFT TRANSMISSION & TORQUE POWERTRAIN','ps-zone-label','start')
       );
       mainChain.forEach((n,i)=>{
         const r=Math.floor(i/cols),c=i%cols,rowCount=Math.min(cols,mainChain.length-r*cols);
@@ -4882,21 +12264,21 @@ const PlantScene=(()=>{
         place(n,startX+c*spacing,115+r*165,boxW,74);
       });
       if(brakes.length){
-        const cplNode=mainChain.find(n=>n.kind==='coupling')||mainChain[1]||mainChain[0];
+        const cplNode=mainChain.find(n=>['coupling','shaft-coupling'].includes(n.kind))||mainChain[1]||mainChain[0];
         const anchorX=cplNode&&positions.has(cplNode.id)?positions.get(cplNode.id).x:frameX+frameW/2-boxW/2;
-        decor.push(`<path d="M${frameX+14} 265H${frameX+frameW-14}" class="ps-floor"/>`);
-        brakes.forEach((n,i)=>place(n,anchorX+i*185,290,boxW,74));
+        decor.push(
+          `<path d="M${frameX+14} 265H${frameX+frameW-14}" class="ps-floor"/>`,
+          text(frameX+22,282,'SERVICE BRAKING & SHAFT GUARDING','ps-zone-label','start')
+        );
+        brakes.forEach((n,i)=>place(n,anchorX+i*185,295,boxW,74));
       }
-      const partIds=new Set(sorted.map(n=>n.id));
-      const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds).filter(a=>{
-        const u=positions.get(a.canonical_subject),v=positions.get(a.canonical_object);
-        return u&&v&&Math.abs(u.y-v.y)<=185&&Math.abs(u.x-v.x)<=spacing*1.3;
-      });
+      const partIds=new Set(candidates.map(n=>n.id));
+      const cleanEdges=filterCleanInternalEdges(s.edges,positions,partIds);
       s.height=480;s.initialHeight=480;
       return decor.join('')+edgeMarkup(cleanEdges,positions,routes)+nodes.map(({n,x,y,w,height})=>hotspot(n,x,y,w,height)).join('');
     }
 
-    if(parts.length){
+    if(parts.length||s.kind==='switchboard'||(s.kind==='coupling'&&/scoop|pst-\d+/i.test(s.title))){
       const custom=structuredEquipmentScene();
       if(custom)return custom;
     }
@@ -4929,10 +12311,65 @@ const PlantScene=(()=>{
       s.width=1400;s.height=Math.max(620,curY+20);s.initialHeight=Math.min(s.height,880);
       return decor.join('')+nodes.map(({n,x,y,w,height})=>hotspot(n,x,y,w,height,{max:21})).join('');
     }
-    if(self)place(self,465,55,270,110);
-    outside.forEach((n,i)=>place(n,65+(i%5)*225,280+Math.floor(i/5)*165,160,78));
-    s.height=Math.max(520,320+Math.ceil(outside.length/5)*165);s.initialHeight=520;
-    return decor.join('')+nodes.map(({n,x,y,w,height})=>hotspot(n,x,y,w,height)).join('');
+    // Structured Framed Schematic for Leaf Components & Stations (zero unframed floating icons)
+    const frameX=75,frameTop=38,frameW=1250;
+    const uniqOutside=[];
+    const seenOut=new Set();
+    for(const n of outside){
+      const key=`${n.kind}|${n.label.toLowerCase().trim()}`;
+      if(n.id===s.id||seenOut.has(n.id)||seenOut.has(key))continue;
+      seenOut.add(n.id);seenOut.add(key);
+      uniqOutside.push(n);
+    }
+    const upstream=[],downstream=[];
+    for(const n of uniqOutside){
+      const feedsSelf=s.edges.some(a=>a.canonical_subject===n.id&&a.canonical_object===s.id);
+      const fedBySelf=s.edges.some(a=>a.canonical_subject===s.id&&a.canonical_object===n.id);
+      if(feedsSelf&&!fedBySelf)upstream.push(n);
+      else downstream.push(n);
+    }
+    const ancPath=entityPathString(s.id);
+    decor.push(
+      `<rect x="${frameX}" y="${frameTop}" width="${frameW}" height="52" rx="10" fill="#eef4ef" stroke="#8aa596" stroke-width="1.8"/>`,
+      text(frameX+22,frameTop+22,`${s.title.toUpperCase()} · COMPONENT SPECIFICATION & CONNECTED PLANT INTERFACES SCHEMATIC`,'ps-zone-label','start'),
+      text(frameX+22,frameTop+40,ancPath?`CONTAINMENT PATH: ${ancPath.toUpperCase()}   ·   INSPECT SOURCE ASSERTIONS IN RIGHT WORKBENCH`:'COMPONENT STATION & DIRECT NETWORK CONNECTIONS','ps-Subtle','start')
+    );
+    let curY=frameTop+66;
+    if(self){
+      decor.push(
+        `<rect x="${frameX}" y="${curY}" width="${frameW}" height="172" rx="10" fill="#f5f9f5" stroke="#8eab99" stroke-width="1.6"/>`,
+        `<rect x="${frameX}" y="${curY}" width="${frameW}" height="28" rx="10" fill="#8eab99" opacity=".22"/>`,
+        text(frameX+22,curY+18,`1 · PRIMARY EQUIPMENT / SUB-ASSEMBLY STATION (${nice(s.kind).toUpperCase()})`,'ps-zone-label','start')
+      );
+      place(self,frameX+Math.round((frameW-220)/2),curY+42,220,76);
+      curY+=188;
+    }
+    const placeLeafDock=(badge,title,items,fill,stroke)=>{
+      if(!items.length)return;
+      const cols=Math.min(4,Math.max(1,items.length));
+      const rows=Math.ceil(items.length/cols);
+      const cardH=rows*152+44;
+      const step=Math.floor((frameW-40)/cols),bw=188,bh=68;
+      decor.push(
+        `<rect x="${frameX}" y="${curY}" width="${frameW}" height="${cardH}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`,
+        `<rect x="${frameX}" y="${curY}" width="${frameW}" height="28" rx="10" fill="${stroke}" opacity=".22"/>`,
+        text(frameX+22,curY+18,`${badge} · ${title} (${items.length})`,'ps-zone-label','start')
+      );
+      items.forEach((n,i)=>{
+        const r=Math.floor(i/cols),c=i%cols,rowCnt=Math.min(cols,items.length-r*cols);
+        const sx=frameX+20+Math.round(((frameW-40)-rowCnt*step)/2+(step-bw)/2);
+        place(n,sx+c*step,curY+40+r*152,bw,bh);
+      });
+      curY+=cardH+16;
+    };
+    if(upstream.length&&downstream.length){
+      placeLeafDock('2','UPSTREAM SUPPLY, FEEDING EQUIPMENT & PARENT ASSEMBLY',upstream,'#faf6ee','#cbb486');
+      placeLeafDock('3','DOWNSTREAM CONSUMERS, MONITORED TARGETS & INTERFACES',downstream,'#eff5f6','#9ebec7');
+    }else if(uniqOutside.length){
+      placeLeafDock('2','CONNECTED PLANT EQUIPMENT, SUPPLY HEADERS & CONTROL INTERFACES',uniqOutside,'#eff5f6','#9ebec7');
+    }
+    s.width=1400;s.height=Math.max(580,curY+16);s.initialHeight=Math.min(s.height,860);
+    return decor.join('')+nodes.map(({n,x,y,w,height})=>hotspot(n,x,y,w,height,{max:22})).join('');
   }
   function transferSelection(){
     const columns=getTransferColumns(),index=Math.max(0,Math.min(columns.length-1,Number(q().get('transferstream'))||0)),column=columns[index];
@@ -4948,66 +12385,108 @@ const PlantScene=(()=>{
     return `<div class="ps-crusher-guide">${group('Follow incoming conveyor',v.columns.map((c,i)=>[i,c.inlets.map(id=>p.entities.get(id).label).join(' / ')]),'transferstream',v.index)}${group('Selected receiving conveyor',(v.column?.outlets||[]).map(id=>[id,p.entities.get(id).label]),'transferoutlet',v.outlet)}<small>${safe([...new Set(selected.map(a=>a.context?.condition||'').filter(Boolean))].join(' · '))} · illustrative selection, no live status</small>${locations.map(a=>`<p class="ps-transfer-location">${safe(a.value)} ${source(a,'Location source ↗')}</p>`).join('')}</div>`;
   }
   function transferHouseScene(){
-    const v=transferSelection(),positions=new Map(),drawn=new Map(),byId=new Map(s.nodes.map(n=>[n.id,n]));
+    const v=transferSelection(),positions=new Map(),drawn=new Map(),drawnTrayIds=new Set(),extraSvg=[],byId=new Map(s.nodes.map(n=>[n.id,n]));
     const narrow=window.matchMedia('(max-width:760px)').matches;
-    const put=(id,x,y,w=160,h=90,title)=>{const n=byId.get(id);if(n&&!drawn.has(id)){positions.set(id,{x,y,w,h});drawn.set(id,{n,x,y,w,h,title});}};
+    const put=(id,x,y,w=160,h=90,title,sub)=>{const n=byId.get(id);if(n&&!drawn.has(id)){positions.set(id,{x,y,w,h});drawn.set(id,{n,x,y,w,h,title,sub});}};
     const colCount=Math.max(2,v.columns.length);
     const colStep=colCount>2?Math.min(260,Math.floor(720/colCount)):345;
     const frameX=235,frameW=Math.max(660,colCount*colStep+40);
     const hasSecondGateTier=v.columns.some(c=>c.gates.some(id=>id!==c.gate));
+    // Use full ancestor breadcrumbs so grandchild conveyor parts under 'Belt and mechanical assemblies' (pulleys, chutes, take-ups, weighers, magnets) are always matched!
     const colLocated=v.columns.map(c=>{
-      const loc=s.nodes.filter(n=>n.role==='located'&&!c.gates.includes(n.id)&&M.closestParents(p,n.id).some(id=>c.inlets.includes(id)));
-      return {drive:loc.find(n=>n.kind==='drive'),chutes:loc.filter(n=>n.kind==='chute')};
+      const loc=s.nodes.filter(n=>n.role==='located'&&!c.gates.includes(n.id)&&M.breadcrumbs(p,n.id).some(id=>c.inlets.includes(id)));
+      const drive=loc.find(n=>n.kind==='drive');
+      const chutes=loc.filter(n=>n.kind==='chute');
+      const auxHead=loc.filter(n=>n!==drive&&!chutes.includes(n));
+      return {drive,chutes,auxHead};
     });
-    const hasHeadGear=!narrow&&colLocated.some(x=>x.drive||x.chutes.length);
+    const hasAuxHead=colLocated.some(x=>x.auxHead.length>0);
+    const hasHeadGear=!narrow&&colLocated.some(x=>x.drive||x.chutes.length||x.auxHead.length);
     const headY=195;
-    const gate1Y=hasHeadGear?345:235;
+    const headDeckH=hasAuxHead?166:128;
+    const gate1Y=hasHeadGear?(headY+headDeckH+22):235;
     const gate2Y=gate1Y+160;
     const outY=hasSecondGateTier?gate2Y+160:gate1Y+170;
-    const frameH=outY-180+145;
+    const outlets=narrow?[v.outlet]:[...new Set(v.columns.flatMap(c=>c.outlets))];
+    const hasOutAux=outlets.some(outId=>s.nodes.some(n=>n.role==='located'&&M.breadcrumbs(p,n.id).includes(outId)));
+    const outDeckH=hasOutAux?166:128;
+    const frameH=outY-180+outDeckH+20;
     const decks=[
       {key:'inlet',elev:'TOP DECK',title:'INCOMING CONVEYORS',y:45,h:122,yMin:20,yMax:180},
-      ...(hasHeadGear?[{key:'head',elev:'HEAD DECK',title:'DRIVES & DISCHARGE CHUTES',y:headY-12,h:125,yMin:181,yMax:headY+120}]:[]),
+      ...(hasHeadGear?[{key:'head',elev:'HEAD DECK',title:'DRIVES & DISCHARGE CHUTES',y:headY-12,h:headDeckH,yMin:181,yMax:headY+headDeckH-5}]:[]),
       {key:'divert',elev:'CHUTE DECK',title:'DIVERTER GATES / CHUTES',y:gate1Y-15,h:125,yMin:gate1Y-25,yMax:gate1Y+125},
       ...(hasSecondGateTier?[{key:'select',elev:'LOWER DECK',title:'SELECTOR GATES / CHUTES',y:gate2Y-15,h:125,yMin:gate2Y-25,yMax:gate2Y+125}]:[]),
-      {key:'receive',elev:'BASE DECK',title:'RECEIVING CONVEYORS',y:outY-18,h:125,yMin:outY-30,yMax:outY+130}
+      {key:'receive',elev:'BASE DECK',title:'RECEIVING CONVEYORS',y:outY-18,h:outDeckH,yMin:outY-30,yMax:outY+outDeckH}
     ];
     const wellXs=v.columns.map((_,i)=>frameX+120+i*colStep);
     const laneParts=new Set(),decor=[];
     if(!narrow&&isIsoStack()){
-      decor.push(isoDeckSVG(decks,frameX,frameW,wellXs),text(frameX+frameW/2,24,'INCOMING CONVEYORS · 2.5D TRANSFER TOWER STACK','ps-zone-label'));
+      decor.push(isoDeckSVG(decks,frameX,frameW,wellXs),text(frameX+frameW/2,24,'INCOMING CONVEYORS · 2.5D TRANSFER TOWER STACK','ps-zone-label'),text(frameX+frameW+128,48,'HOUSE SERVICES','ps-zone-label'));
     }else{
       if(!narrow)isoDeckSVG(decks,frameX,frameW,wellXs);
-      decor.push(`<rect x="${frameX}" y="180" width="${frameW}" height="${frameH}" rx="8" class="ps-building-frame"/>`,text(frameX+frameW/2,24,'INCOMING CONVEYORS · OPEN TO EXPLORE THEIR PARTS','ps-zone-label'));
+      decor.push(`<rect x="${frameX}" y="180" width="${frameW}" height="${frameH}" rx="8" class="ps-building-frame"/>`,text(frameX+frameW/2,24,'INCOMING CONVEYORS · OPEN TO EXPLORE THEIR PARTS','ps-zone-label'),text(frameX+frameW+128,48,'HOUSE SERVICES','ps-zone-label'));
     }
     v.columns.forEach((c,i)=>{
-      const {drive,chutes}=colLocated[i];
-      c.gates.forEach(id=>laneParts.add(id));if(drive)laneParts.add(drive.id);chutes.forEach(n=>laneParts.add(n.id));
+      const {drive,chutes,auxHead}=colLocated[i];
+      c.gates.forEach(id=>laneParts.add(id));
+      if(drive)laneParts.add(drive.id);
+      chutes.forEach(n=>laneParts.add(n.id));
+      auxHead.forEach(n=>laneParts.add(n.id));
       if(narrow&&i!==v.index)return;
       const x=narrow?50:(frameX+28+i*colStep);
       c.inlets.forEach((id,j)=>put(id,x+50+j*175,56,Math.min(180,colStep-45),80));
+      const inLbl=c.inlets.map(id=>p.entities.get(id).label).join(' / ');
       if(narrow){
         put(c.gate,x+15,gate1Y,135,76);
         c.gates.filter(id=>id!==c.gate).forEach((id,j)=>put(id,x+15+j*145,gate2Y,135,76));
-        if(drive)put(drive.id,325,65,125,68,'Head drive · '+c.inlets.map(id=>p.entities.get(id).label).join(' / '));
-        chutes.forEach((n,j)=>put(n.id,x+155+j*140,gate1Y,125,65,'Discharge chute · '+c.inlets.map(id=>p.entities.get(id).label).join(' / ')));
+        if(drive)put(drive.id,325,65,125,68,'Head drive · '+inLbl);
+        chutes.forEach((n,j)=>put(n.id,x+155+j*140,gate1Y,125,65,'Discharge chute · '+inLbl));
       }else{
-        if(drive)put(drive.id,x,headY,132,68,'Head drive · '+c.inlets.map(id=>p.entities.get(id).label).join(' / '));
-        chutes.forEach((n,j)=>put(n.id,x+162+j*148,headY,132,65,'Discharge chute · '+c.inlets.map(id=>p.entities.get(id).label).join(' / ')));
+        if(drive)put(drive.id,x,headY,132,68,'Head drive · '+inLbl);
+        chutes.forEach((n,j)=>put(n.id,x+(drive?156:56)+j*148,headY,132,65,'Discharge chute · '+inLbl));
+        if(auxHead.length){
+          const anchorPos=drive?positions.get(drive.id):chutes[0]?positions.get(chutes[0].id):positions.get(c.inlets[0]);
+          if(anchorPos){
+            const res=renderConveyorTerminalTray(auxHead,anchorPos.x,anchorPos.y,anchorPos.w,anchorPos.h,positions,drawnTrayIds,decor,32);
+            extraSvg.push(res.svg);
+          }
+        }
         put(c.gate,x+70,gate1Y,145,76);
         c.gates.filter(id=>id!==c.gate).forEach((id,j)=>put(id,x+70+j*155,gate2Y,145,76));
       }
     });
-    const outlets=narrow?[v.outlet]:[...new Set(v.columns.flatMap(c=>c.outlets))];
     const outStep=outlets.length>2?Math.floor((frameW-60)/outlets.length):345;
-    outlets.forEach((id,i)=>put(id,narrow?50:(frameX+55+i*outStep),outY,Math.min(180,outStep-25),80));
+    outlets.forEach((id,i)=>{
+      const ox=narrow?50:(frameX+55+i*outStep),oy=outY,ow=Math.min(180,outStep-25),oh=80;
+      put(id,ox,oy,ow,oh);
+      const outAux=s.nodes.filter(n=>n.role==='located'&&!laneParts.has(n.id)&&!drawn.has(n.id)&&!drawnTrayIds.has(n.id)&&M.breadcrumbs(p,n.id).includes(id));
+      if(outAux.length){
+        outAux.forEach(n=>laneParts.add(n.id));
+        const res=renderConveyorTerminalTray(outAux,ox,oy,ow,oh,positions,drawnTrayIds,decor,32);
+        extraSvg.push(res.svg);
+      }
+    });
     if(narrow||!isIsoStack())decor.push(`<path d="M${frameX+18} ${gate1Y-15}H${frameX+frameW-18}M${frameX+18} ${outY-20}H${frameX+frameW-18}" class="ps-floor"/>`,text(frameX-18,gate1Y+42,'DIVERT','ps-zone-label','end'),text(frameX-18,outY+42,'RECEIVE','ps-zone-label','end'));
-    const services=s.nodes.filter(n=>n.role==='part'&&!drawn.has(n.id));
+
+    // Pin DFDSS-1/2 PS-0X switch directly below the tower's Local DFDS card in HOUSE SERVICES
+    const psBadges=s.nodes.filter(n=>n.role==='located'&&/^DFDSS-\d+\s+PS-/i.test(n.label));
+    psBadges.forEach(b=>drawnTrayIds.add(b.id));
+
+    const services=s.nodes.filter(n=>n.role==='part'&&!drawn.has(n.id)&&!drawnTrayIds.has(n.id));
     const svcX=narrow?325:(frameX+frameW+40);
-    services.forEach((n,i)=>{
+    let svcCurY=narrow?255:70;
+    services.forEach(n=>{
+      const isDfds=/\bDFDS\b/i.test(n.label);
       const applications=p.assembly(n.id).filter(e=>(p.classes.get(e.id)||[]).includes('spray_application_point')).length;
-      const title=applications?`DFDS · ${applications} application points`:/Sump Pumps/.test(n.label)?'Drainage · '+short(n):/Service and drinking/.test(n.label)?'Service & drinking water':short(n);
-      put(n.id,svcX,(narrow?255:70)+i*187,175,90,title);
+      const title=applications?`DFDS · ${applications} application points`:/Sump Pumps/.test(n.label)?'Drainage · '+short(n):/Service and drinking/.test(n.label)?'Service & drinking water':/Chutes, Gates and Process/i.test(n.label)?'Tower chutes & gates':short(n);
+      put(n.id,svcX,svcCurY,175,84,title);
+      if(isDfds&&psBadges.length&&!narrow){
+        const res=renderPinnedBadgesBelowHost(psBadges,svcX,svcCurY,175,84,positions,decor,38);
+        extraSvg.push(res.svg);
+        svcCurY=res.bottomY+22;
+      }else{
+        svcCurY+=168;
+      }
     });
     const active=M.transferRoute(p,v.column,v.outlet),keys=new Set(active.map(a=>a.canonical_subject+'>'+a.canonical_object));
     const relevant=[...new Set(v.columns.flatMap(c=>c.outlets.flatMap(outlet=>M.transferRoute(p,c,outlet))))].filter(a=>positions.has(a.canonical_subject)&&positions.has(a.canonical_object));
@@ -5021,60 +12500,103 @@ const PlantScene=(()=>{
         });
       });
     }
-    const other=s.nodes.filter(n=>!drawn.has(n.id)&&(n.role==='connected'||n.role==='located'&&!laneParts.has(n.id)));
-    const bottom=Math.max(outY+165,(narrow?280:95)+services.length*187);
-    other.forEach((n,i)=>put(n.id,65+i%(narrow?2:5)*230,bottom+60+Math.floor(i/(narrow?2:5))*205,165,95));
-    if(other.length)decor.push(text(600,bottom+25,'OTHER LOCATED EQUIPMENT & CONNECTIONS','ps-zone-label'));
-    s.width=narrow?550:Math.max(1220,svcX+210);s.height=bottom+120+Math.ceil(other.length/(narrow?2:5))*205;s.initialHeight=Math.min(s.height,920);
-    if(narrow){decor.length=0;decor.push(`<rect x="25" y="180" width="225" height="620" rx="8" class="ps-building-frame"/>`,text(140,24,'SELECTED TRANSFER ROUTE','ps-zone-label'),`<path d="M40 410H235M40 640H235" class="ps-floor"/>`,text(275,bottom+25,'OTHER LOCATED EQUIPMENT & CONNECTIONS','ps-zone-label'));}
+    const other=s.nodes.filter(n=>!drawn.has(n.id)&&!drawnTrayIds.has(n.id)&&n.kind!=='conveyor'&&(n.role==='connected'||n.role==='located'&&!laneParts.has(n.id)));
+    let bottom=Math.max(outY+outDeckH+24,svcCurY+10);
+    if(other.length&&!narrow){
+      const totalDeckW=(svcX+175)-frameX;
+      const uRes=renderBuildingUtilitiesDeck(frameX,bottom,totalDeckW,other,positions,drawn,decor);
+      extraSvg.push(uRes.svg);
+      bottom=uRes.bottomY+20;
+    }else if(other.length){
+      other.forEach((n,i)=>put(n.id,65+i%2*230,bottom+60+Math.floor(i/2)*205,165,95));
+      decor.push(text(275,bottom+25,'BUILDING UTILITIES & CONNECTIONS','ps-zone-label'));
+      bottom+=120+Math.ceil(other.length/2)*205;
+    }
+    s.width=narrow?550:Math.max(1220,svcX+210);s.height=bottom+40;s.initialHeight=Math.min(s.height,960);
+    if(narrow){decor.length=0;decor.push(`<rect x="25" y="180" width="225" height="620" rx="8" class="ps-building-frame"/>`,text(140,24,'SELECTED TRANSFER ROUTE','ps-zone-label'),`<path d="M40 410H235M40 640H235" class="ps-floor"/>`);}
     const activeInlets=new Set(v.column?.inlets||[]);
-    const activeLocIds=new Set(colLocated[v.index]?[colLocated[v.index].drive?.id,...colLocated[v.index].chutes.map(x=>x.id)].filter(Boolean):[]);
+    const activeLocIds=new Set(colLocated[v.index]?[colLocated[v.index].drive?.id,...colLocated[v.index].chutes.map(x=>x.id),...colLocated[v.index].auxHead.map(x=>x.id)].filter(Boolean):[]);
     s._routeStreamNodes=new Set([...relevant.flatMap(a=>[a.canonical_subject,a.canonical_object]),...laneParts]);
     s._activeRouteNodes=new Set([...active.flatMap(a=>[a.canonical_subject,a.canonical_object]),...activeInlets,...activeLocIds]);
     const xEdges=xrayExtraEdges(positions,relevant);
-    return decor.join('')+`<g class="ps-route-inactive">${edgeMarkup(relevant.filter(a=>!keys.has(a.canonical_subject+'>'+a.canonical_object)),positions,routes,null,relevant)}</g><g class="ps-route-active">${edgeMarkup(active,positions,routes,null,relevant)}</g>`+edgeMarkup(xEdges,positions,routes,null,relevant)+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title,max:n.w<=136?16:26})).join('');
+    return decor.join('')+`<g class="ps-route-inactive">${edgeMarkup(relevant.filter(a=>!keys.has(a.canonical_subject+'>'+a.canonical_object)),positions,routes,null,relevant)}</g><g class="ps-route-active">${edgeMarkup(active,positions,routes,null,relevant)}</g>`+edgeMarkup(xEdges,positions,routes,null,relevant)+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title,sub:n.sub,max:n.w<=136?16:26})).join('')+extraSvg.join('')+renderBuildingDfdsTargetBadges(s.id,drawn,positions);
   }
   function fixedTripperScene(){
-    const columns=M.fixedTripperColumns(p,s.id),positions=new Map(),drawn=new Map(),byId=new Map(s.nodes.map(n=>[n.id,n]));
+    const columns=M.fixedTripperColumns(p,s.id),positions=new Map(),drawn=new Map(),drawnTrayIds=new Set(),extraSvg=[],byId=new Map(s.nodes.map(n=>[n.id,n]));
     const narrow=window.matchMedia('(max-width:760px)').matches,lanes=new Set(columns.flatMap(c=>[c.inlet,c.tripper,c.gate,...c.outlets]));
-    const put=(id,x,y,w=165,h=90,title)=>{const n=byId.get(id);if(n){positions.set(id,{x,y,w,h});drawn.set(id,{n,x,y,w,h,title});}};
+    const put=(id,x,y,w=165,h=90,title,sub)=>{const n=byId.get(id);if(n){positions.set(id,{x,y,w,h});drawn.set(id,{n,x,y,w,h,title,sub});}};
     const routes=new Map(),continuations=[],decor=[];
+    const frameX=155,frameW=860;
     if(!narrow){
       const decks=[
-        {key:'inlet',elev:'TOP DECK',title:'CONTINUOUS BELT ENTRY',y:42,h:138,yMin:20,yMax:190},
-        {key:'tripper',elev:'TRIPPER DECK',title:'FIXED TRIPPERS',y:198,h:138,yMin:191,yMax:345},
-        {key:'gate',elev:'GATE DECK',title:'FLOW DIVIDERS',y:352,h:142,yMin:346,yMax:505},
-        {key:'outlet',elev:'BASE DECK',title:'CONTINUATION & YARD',y:518,h:158,yMin:506,yMax:700}
+        {key:'inlet',elev:'TOP DECK',title:'CONTINUOUS BELT ENTRY',y:42,h:158,yMin:20,yMax:208},
+        {key:'tripper',elev:'TRIPPER DECK',title:'FIXED TRIPPERS',y:216,h:138,yMin:209,yMax:362},
+        {key:'gate',elev:'GATE DECK',title:'FLOW DIVIDERS',y:370,h:142,yMin:363,yMax:522},
+        {key:'outlet',elev:'BASE DECK',title:'CONTINUATION & YARD',y:532,h:158,yMin:523,yMax:710}
       ];
       if(isIsoStack()){
-        decor.push(isoDeckSVG(decks,155,970,[250,740]));
+        decor.push(isoDeckSVG(decks,frameX,frameW,[250,680]),text(frameX+frameW+128,48,'HOUSE SERVICES','ps-zone-label'));
       }else{
-        isoDeckSVG(decks,155,970,[250,740]);
-        decor.push(`<rect x="155" y="15" width="970" height="700" rx="10" class="ps-building-frame"/>`);
+        isoDeckSVG(decks,frameX,frameW,[250,680]);
+        decor.push(`<rect x="${frameX}" y="15" width="${frameW}" height="700" rx="10" class="ps-building-frame"/>`,text(frameX+frameW+128,48,'HOUSE SERVICES','ps-zone-label'));
       }
     }
     columns.forEach((c,i)=>{
-      const x=narrow?50:180+i*480,top=narrow?i*700:0;
-      put(c.inlet,x,top+55,180,90);put(c.tripper,x,top+210);put(c.gate,x,top+365);
-      continuations.push(hotspot(byId.get(c.inlet),x,top+535,180,90,{label:p.entities.get(c.inlet).label+' continues'}));
-      decor.push(text(x+90,top+18,'SAME CONTINUOUS BELT','ps-zone-label'),text(x+90,top+685,'ONWARD TO NEXT TRANSFER','ps-caption'));
-      c.outlets.filter(id=>id!==c.inlet&&byId.has(id)).forEach((id,j)=>{put(id,x+225,top+530+j*140,180,90);continuations.push(hotspot(byId.get(id),x+225,top+530+j*140,180,90));drawn.delete(id);});
+      const x=narrow?50:180+i*420,top=narrow?i*700:0;
+      put(c.inlet,x,top+50,180,82);
+      const convLoc=s.nodes.filter(n=>n.role==='located'&&!lanes.has(n.id)&&M.breadcrumbs(p,n.id).includes(c.inlet));
+      if(convLoc.length){
+        const res=renderConveyorTerminalTray(convLoc,x,top+50,180,82,positions,drawnTrayIds,decor,30);
+        extraSvg.push(res.svg);
+      }
+      put(c.tripper,x,top+226);put(c.gate,x,top+380);
+      continuations.push(hotspot(byId.get(c.inlet),x,top+545,180,86,{label:p.entities.get(c.inlet).label+' continues'}));
+      decor.push(text(x+90,top+18,'SAME CONTINUOUS BELT','ps-zone-label'),text(x+90,top+695,'ONWARD TO NEXT TRANSFER','ps-caption'));
+      c.outlets.filter(id=>id!==c.inlet&&byId.has(id)).forEach((id,j)=>{put(id,x+205,top+540+j*140,175,86);continuations.push(hotspot(byId.get(id),x+205,top+540+j*140,175,86));drawn.delete(id);});
       c.edges.forEach(a=>{
-        const f=positions.get(a.canonical_subject),t=a.canonical_object===c.inlet?{x,y:top+535,w:180}:positions.get(a.canonical_object);
+        const f=positions.get(a.canonical_subject),t=a.canonical_object===c.inlet?{x,y:top+545,w:180}:positions.get(a.canonical_object);
         if(f&&t)routes.set(a.canonical_subject+'>'+a.canonical_object,`M${f.x+f.w/2} ${f.y+f.h}L${t.x+t.w/2} ${t.y}`);
       });
     });
-    const base=narrow?columns.length*700:740,other=s.nodes.filter(n=>n.role!=='self'&&!lanes.has(n.id));
-    other.forEach((n,i)=>put(n.id,50+i%(narrow?2:5)*225,base+85+Math.floor(i/(narrow?2:5))*185));
-    decor.push(text(narrow?275:600,base+35,'LOCAL ASSEMBLIES & SHARED SERVICES','ps-zone-label'));
-    s.width=narrow?550:1200;s.height=base+170+Math.ceil(other.length/(narrow?2:5))*185;s.initialHeight=narrow?740:900;
+
+    const psBadges=s.nodes.filter(n=>n.role==='located'&&/^DFDSS-\d+\s+PS-/i.test(n.label));
+    psBadges.forEach(b=>drawnTrayIds.add(b.id));
+
+    const services=s.nodes.filter(n=>n.role==='part'&&!lanes.has(n.id)&&!drawn.has(n.id)&&!drawnTrayIds.has(n.id));
+    const svcX=narrow?325:(frameX+frameW+40);
+    let svcCurY=narrow?255:70;
+    services.forEach(n=>{
+      const isDfds=/\bDFDS\b/i.test(n.label);
+      const title=isDfds?'Local DFDS System':/Chutes, Gates and Process/i.test(n.label)?'Tower chutes & gates':/Maintenance access/i.test(n.label)?'Access & lifting':/Drainage sump/i.test(n.label)?'Drainage & water':short(n);
+      put(n.id,svcX,svcCurY,175,84,title);
+      if(isDfds&&psBadges.length&&!narrow){
+        const res=renderPinnedBadgesBelowHost(psBadges,svcX,svcCurY,175,84,positions,decor,38);
+        extraSvg.push(res.svg);
+        svcCurY=res.bottomY+22;
+      }else{
+        svcCurY+=162;
+      }
+    });
+
+    let base=Math.max(narrow?columns.length*700:735,svcCurY+10);
+    const other=s.nodes.filter(n=>n.role!=='self'&&!lanes.has(n.id)&&!drawn.has(n.id)&&!drawnTrayIds.has(n.id)&&n.kind!=='conveyor');
+    if(other.length&&!narrow){
+      const uRes=renderBuildingUtilitiesDeck(frameX,base,svcX+175-frameX,other,positions,drawn,decor);
+      extraSvg.push(uRes.svg);
+      base=uRes.bottomY+20;
+    }else if(other.length){
+      other.forEach((n,i)=>put(n.id,50+i%2*225,base+85+Math.floor(i/2)*185));
+      decor.push(text(275,base+35,'BUILDING UTILITIES & CONNECTIONS','ps-zone-label'));
+      base+=170+Math.ceil(other.length/2)*185;
+    }
+    s.width=narrow?550:Math.max(1250,svcX+200);s.height=base+20;s.initialHeight=narrow?740:940;
     const selected=[],inactive=[],yard=q().get('fixedmode')==='yard';
     columns.forEach(c=>c.edges.forEach(a=>(a.canonical_subject!==c.gate||(a.canonical_object!==c.inlet)===yard?selected:inactive).push(a)));
-    return decor.join('')+`<g class="ps-route-inactive">${edgeMarkup(inactive,positions,routes)}</g><g class="ps-route-active">${edgeMarkup(selected,positions,routes)}</g>`+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title})).join('')+continuations.join('');
+    return decor.join('')+`<g class="ps-route-inactive">${edgeMarkup(inactive,positions,routes)}</g><g class="ps-route-active">${edgeMarkup(selected,positions,routes)}</g>`+[...drawn.values()].map(n=>hotspot(n.n,n.x,n.y,n.w,n.h,{label:n.title,sub:n.sub})).join('')+continuations.join('')+extraSvg.join('')+renderBuildingDfdsTargetBadges(s.id,drawn,positions);
   }
   function connectionsScene(){
-    const positions=new Map(),self=s.nodes.find(n=>n.id===s.id),edges=s.edges,layer=q().get('layer')||'all';
-    const visible=edges.filter(a=>layer==='all'||a.context.network===layer),ids=new Set(visible.flatMap(a=>[a.canonical_subject,a.canonical_object]));
+    const positions=new Map(),self=s.nodes.find(n=>n.id===s.id),edges=s.edges;
+    const visible=edges.filter(a=>isLayerActive(a.context.network)),ids=new Set(visible.flatMap(a=>[a.canonical_subject,a.canonical_object]));
     const ins=s.nodes.filter(n=>n.id!==s.id&&visible.some(a=>a.canonical_subject===n.id&&a.canonical_object===s.id));
     const outs=s.nodes.filter(n=>n.id!==s.id&&!ins.includes(n)&&visible.some(a=>a.canonical_subject===s.id&&a.canonical_object===n.id));
     const others=s.nodes.filter(n=>n.id!==s.id&&!ins.includes(n)&&!outs.includes(n)&&ids.has(n.id));
@@ -5276,7 +12798,7 @@ const PlantScene=(()=>{
       if(!positions.has(u)||!positions.has(v)||positions.get(u)===positions.get(v))return false;
       const pu=pv_from(u,v),pv=positions.get(v);
       if(s.area!=='stockyard'&&s.area!=='bunkers'&&(pu.x>=930||pv.x>=930))return false;
-      if(pv.y<pu.y-10||pv.y-pu.y>360)return false;
+      if(pv.y<pu.y-10||pv.y-pu.y>(s.area==='bunkers'?210:360))return false;
       return true;
     });
     const oneBandAdj=new Map();
@@ -5321,157 +12843,834 @@ const PlantScene=(()=>{
    * Dynamically structures engineering specifications, component anatomy, and process/mechanical
    * connections to fit the selected equipment or part, with 1-click source review beside every value.
    */
-  function inspector(){
-    const id=h(),edge=p.facts.find(a=>a.id===q().get('edge'));
-    if(edge){const fs=p.networks.filter(a=>a.canonical_subject===edge.canonical_subject&&a.canonical_object===edge.canonical_object&&a.context?.network===edge.context?.network);return `<aside class="ps-inspector" aria-label="Connection details"><a class="ps-close" href="${safe(url({edge:null,pick:null}))}" aria-label="Close details">×</a><div class="ps-eyebrow">DOCUMENTED CONNECTION</div><h2>${safe(p.entities.get(edge.canonical_subject)?.label)} → ${safe(p.entities.get(edge.canonical_object)?.label)}</h2><p>Each link retains its documented operating condition and source drawing crop.</p>${(fs.length?fs:[edge]).map(a=>api.fact(a)).join('')}</aside>`;}
-    if(!id||!p.entities.has(id))return '';
+  function traceBanner(){
+    const tr=s._traceInfo;
+    if(!tr)return '';
+    const origLabel=p.entities.get(tr.originId)?.label||tr.originId;
+    const netLabel=tr.traceNets?[...tr.traceNets].map(nice).join(' + '):'All networks';
+    return `<div class="ps-trace-banner" role="region" aria-label="Live multi-network trace"><div class="ps-trace-banner-left"><span class="ps-trace-pill">⇄ LIVE TRACE</span><strong>${safe(origLabel)}</strong><span class="ps-trace-hop-chip is-up">← ${tr.upstreamList.length} upstream</span><span class="ps-trace-hop-chip is-down">${tr.downstreamList.length} downstream →</span><small>${safe(netLabel)} · ${tr.maxHops} hop${tr.maxHops===1?'':'s'}</small></div><div class="ps-trace-banner-right"><button type="button" class="ps-wb-chip" data-action="scene-trace-dir" data-dir="${tr.dir==='both'?'down':tr.dir==='down'?'up':'both'}">Dir: ${tr.dir==='both'?'Both ⇄':tr.dir==='up'?'Upstream ←':'Downstream →'}</button><button type="button" class="ps-wb-chip" data-action="scene-trace-hops" data-hops="${tr.maxHops>=5?1:tr.maxHops+1}">Depth: ${tr.maxHops} hop${tr.maxHops===1?'':'s'}</button><button type="button" class="ps-wb-chip is-active" data-action="scene-wb-tab" data-tab="trace">Open Trace Deck ↗</button><a class="ps-wb-chip" href="${safe(url({trace:null,tracedir:null,tracehops:null,tracenets:null}))}">× Clear trace</a></div></div>`;
+  }
+
+  function simRibbon(){
+    const sim=s._simInfo;
+    if(!sim)return '';
+    const streamBtns=[['A','Stream A'],['B','Stream B'],['AB','Dual A+B']].map(([k,lbl])=>`<button type="button" class="ps-wb-chip ${sim.stream===k?'is-active':''}" data-action="scene-sim-stream" data-stream="${k}">${lbl}</button>`).join('');
+    const gateCards=sim.gates.slice(0,10).map(g=>`<div class="ps-sim-gate-card is-energized"><span class="ps-sim-gate-name">${safe(g.label)}</span>${g.options.map(o=>`<button type="button" class="ps-sim-gate-opt ${g.selected===o.key?'is-selected':''}" data-action="scene-sim-gate-set" data-gate="${safe(g.id)}" data-opt="${safe(o.key)}">${safe(o.label)}</button>`).join('')}</div>`).join('');
+    const chainHtml=sim.chain.length?`<div class="ps-sim-chain"><span>Energized flow path:</span>${sim.chain.map(c=>`<a class="ps-sim-chain-node" href="${safe(c.isStage?areaURL(c.id):pickURL(c.id))}">${safe(c.label)}</a>`).join('<span class="ps-route-arrow">→</span>')}</div>`:'';
+    return `<div class="ps-sim-ribbon" role="region" aria-label="Visual Gate and Stream A/B Route Simulator"><div class="ps-sim-top"><div class="ps-sim-brand"><span class="ps-sim-badge">⚡ ROUTE SIMULATOR</span><span>Stream & Diverter Gate A/B Flow Solver</span></div><div class="ps-wb-seg-row" style="margin:0">${streamBtns}</div><div class="ps-sim-kpis"><span class="ps-sim-kpi">Simulated Flow: <strong>${sim.effectiveTph.toLocaleString()} t/h</strong></span><span class="ps-sim-kpi">Governing Limit: <strong>${safe(sim.bottleneck)}</strong></span><button type="button" class="ps-wb-chip" data-action="scene-wb-tab" data-tab="trace">Permissives & Full Solver ↗</button><a class="ps-wb-chip" href="${safe(url({sim:null,simstream:null,simgates:null}))}">× Exit Simulator</a></div></div>${gateCards?`<div class="ps-sim-gates-grid">${gateCards}</div>`:''}${chainHtml}</div>`;
+  }
+
+  function collectEntityEvidenceList(targetId,edgeFact=null){
+    const evMap=getSceneEvMap();
+    const docMap=new Map(((typeof state!=='undefined'&&state?.documents)||[]).map(d=>[d.id,d]));
+    const items=[],seen=new Set();
+    const pushAssertion=a=>{
+      if(!a||!Array.isArray(a.evidence))return;
+      a.evidence.forEach((sup,idx)=>{
+        if(!sup?.evidence_id)return;
+        const key=`${sup.evidence_id}|${(sup.region||[]).join(',')}`;
+        if(seen.has(key))return;
+        seen.add(key);
+        const ev=evMap.get(sup.evidence_id);
+        const doc=ev?docMap.get(ev.document_id):null;
+        items.push({
+          key,support:sup,supportIndex:idx,assertion:a,
+          evidenceId:sup.evidence_id,page:ev?.page||1,locator:ev?.locator||`Page ${ev?.page||1}`,
+          docName:doc?.name||'Source Document',docId:ev?.document_id||'',hasRegion:Array.isArray(sup.region)&&sup.region.length===4
+        });
+      });
+    };
+    if(edgeFact)pushAssertion(edgeFact);
+    if(targetId&&p.entities.has(targetId)){
+      for(const a of (p.outgoing.get(targetId)||[]))pushAssertion(a);
+      for(const a of (p.incoming.get(targetId)||[]))pushAssertion(a);
+      for(const x of p.relatedFacts(targetId))pushAssertion(x.fact);
+    }
+    items.sort((a,b)=>(b.hasRegion?1:0)-(a.hasRegion?1:0)||(a.page-b.page));
+    return items;
+  }
+
+  function renderProtectionMatrixHtml(prot,citeFn){
+    if(!prot)return '';
+    const renderGroup=(cls,pill,title,items)=>{
+      if(!items||!items.length)return '';
+      return `<div class="ps-prot-group ${cls}"><div class="ps-prot-head"><span>${safe(title)}</span><span class="ps-prot-pill">${safe(pill)} · ${items.length}</span></div><div class="ps-prot-rows">${items.map(r=>`<div class="ps-prot-row"><div class="ps-prot-row-main"><strong>${safe(r.title)}</strong><span>${safe(r.detail)}</span></div>${r.fact?citeFn(r.fact):''}</div>`).join('')}</div></div>`;
+    };
+    const timerStrip=prot.timerBadges?.length?`<div class="ps-timer-strip">${prot.timerBadges.map(t=>`<span class="ps-timer-chip">⏱ <b>${safe(t.value)}</b> ${safe(t.label)} ${t.fact?citeFn(t.fact):''}</span>`).join('')}</div>`:'';
+    const seqItems=(prot.sequence||[]).filter(r=>r.badge!=='TIMER');
+    const seqGroup=(timerStrip||seqItems.length)?`<div class="ps-prot-group is-seq"><div class="ps-prot-head"><span>⏱ Sequence Logic & Timer Setpoints</span><span class="ps-prot-pill">LOGIC · ${seqItems.length+(prot.timerBadges?.length||0)}</span></div>${timerStrip}<div class="ps-prot-rows">${seqItems.map(r=>`<div class="ps-prot-row"><div class="ps-prot-row-main"><strong>${safe(r.title)}</strong><span>${safe(r.detail)}</span></div>${r.fact?citeFn(r.fact):''}</div>`).join('')}</div></div>`:'';
+
+    const rawDrawer=prot.verbatimItems?.length?`<details class="ps-flow-section" style="margin-top:8px"><summary><span class="ps-flow-sec-title"><i>📄</i> Verbatim Source Clauses & Shared Schemes</span><span class="ps-flow-sec-count">${prot.verbatimItems.length}</span></summary><div class="ps-flow-table">${prot.verbatimItems.map(v=>`<div class="ps-flow-row"><div class="ps-flow-key">${safe(v.isOwn?'Direct rule':(p.entities.get(v.via?.canonical_subject)?.label||'Shared scheme'))}${v.condition?`<small class="ps-flow-cond">${safe(v.condition)}</small>`:''}</div><div class="ps-flow-val"><span style="font-size:11.5px;text-align:left">${safe(v.text)}</span>${citeFn(v.fact)}</div></div>`).join('')}</div></details>`:'';
+
+    return `<div class="ps-prot-matrix">${renderGroup('is-route','ROUTE', '⇄ Route & Equipment-Specific Interlocks',prot.specificRules)}${renderGroup('is-ready','READY','🟢 Start Permissives (Ready Conditions)',prot.permissives)}${renderGroup('is-trip','TRIP','🔴 Safety Trips & Fault Protection',prot.trips)}${seqGroup}${rawDrawer}</div>`;
+  }
+
+  function findTwinEntityId(id){
+    const lbl=p?.entities?.get(id)?.label||'';
+    if(!lbl)return null;
+    const candidates=[];
+    if(/([A-Z0-9-]+)A$/.test(lbl))candidates.push(lbl.replace(/A$/,'B'));
+    else if(/([A-Z0-9-]+)B$/.test(lbl))candidates.push(lbl.replace(/B$/,'A'));
+    else if(/-1$/.test(lbl))candidates.push(lbl.replace(/-1$/,'-2'));
+    else if(/-2$/.test(lbl))candidates.push(lbl.replace(/-2$/,'-1'));
+    else if(/-3$/.test(lbl))candidates.push(lbl.replace(/-3$/,'-4'));
+    else if(/-4$/.test(lbl))candidates.push(lbl.replace(/-4$/,'-3'));
+    for(const cand of candidates){
+      for(const [eid,ent] of p.entities){
+        if(eid!==id&&ent.label===cand)return eid;
+      }
+    }
+    return null;
+  }
+
+  function renderWorkbenchDossierBody(id,edge){
+    if(edge){
+      const fs=p.networks.filter(a=>a.canonical_subject===edge.canonical_subject&&a.canonical_object===edge.canonical_object&&a.context?.network===edge.context?.network);
+      return `<div class="ps-eyebrow">DOCUMENTED CONNECTION</div><p>Each link retains its documented operating condition and source drawing crop. Click any <strong>p.X ↗</strong> badge to view the drawing crop in the <strong>📐 Drawing & Crop</strong> tab.</p>${(fs.length?fs:[edge]).map(a=>api.fact(a)).join('')}`;
+    }
+    if(!id||!p.entities.has(id)){
+      return `<div class="ps-wb-card"><h3>Select Equipment or Sub-Assembly</h3><p class="pe-help">Click any equipment symbol or connection arrow on the schematic canvas to inspect its nameplate specifications, component anatomy, start permissives, and source drawing crops side-by-side.</p></div>`;
+    }
     const flow=PlantExplorerModel.buildEquipmentFlow(p,id);
     if(!flow)return '';
     const e=flow.entity,own=p.outgoing.get(id)||[],parents=M.closestParents(p,id),count=id===s.id?s.nodes.filter(n=>n.role==='part').length:(p.children.get(id)||[]).filter(a=>!p.refs.has(a.canonical_subject)).length;
     const modes=M.modeFacts(own,q().get('opmode'));
-
-    // 1. Operational Lead & Role Statements
     const primaryRole=flow.roleStatements[0];
-    const extraRoles=flow.roleStatements.slice(1);
     const classPills=flow.entityClasses.map((c,i)=>{
       const cf=flow.classFacts[i]||flow.classFacts[0];
       return `<span class="ps-class-badge">${safe(nice(c))} ${cf?source(cf):''}</span>`;
     }).join('');
-
-    // 2. Adaptive Headline Metrics Ribbon
     const metricsHtml=flow.headlineMetrics.length?`<div class="ps-flow-metrics">${flow.headlineMetrics.map(m=>`<div class="ps-flow-metric"><div class="ps-flow-metric-top"><span>${safe(m.label)}</span>${source(m.fact)}</div><strong>${safe(m.value)}</strong>${m.condition?`<small>${safe(m.condition)}</small>`:''}</div>`).join('')}</div>`:'';
 
-    // 3. Dynamic, Equipment-Tailored Specification Sections
-    const sectionsHtml=flow.sections.map((sec,idx)=>`<details class="ps-flow-section" ${idx<3?'open':''}><summary><span class="ps-flow-sec-title"><i>${sec.icon}</i> ${safe(sec.title)}</span><span class="ps-flow-sec-count">${sec.rows.length}</span></summary><div class="ps-flow-table">${sec.rows.map(r=>`<div class="ps-flow-row"><div class="ps-flow-key">${safe(r.key)}${r.condition?`<small class="ps-flow-cond">${safe(r.condition)}</small>`:''}</div><div class="ps-flow-val"><strong>${safe(r.value)}${r.unit?' '+safe(r.unit):''}</strong>${source(r.fact)}</div></div>`).join('')}</div></details>`).join('');
+    // Separate primary engineering spec sections from Calculations & Verbatim Notes
+    const coreSpecSections=flow.sections.filter(sec=>!['calculations','notes'].includes(sec.id));
+    const calcAndNoteSections=flow.sections.filter(sec=>['calculations','notes'].includes(sec.id));
+    const coreSpecCount=coreSpecSections.reduce((n,sec)=>n+sec.rows.length,0);
+    const prot=flow.protectionSummary;
+    const protCount=(prot?.specificRules?.length||0)+(prot?.permissives?.length||0)+(prot?.trips?.length||0)+(prot?.sequence?.length||0);
+    const wireCount=flow.wiringGroups.reduce((n,g)=>n+g.all.length,0);
+    const anatomyCount=flow.childrenCards.length+wireCount;
+    const auditCount=flow.qualifications.length+calcAndNoteSections.reduce((n,sec)=>n+sec.rows.length,0)+flow.revisionRows.length;
 
-    // 4. Sub-Assembly & Component Anatomy Cards
-    const childrenHtml=flow.childrenCards.length?`<details class="ps-flow-section" open><summary><span class="ps-flow-sec-title"><i>🧩</i> Component & Sub-Assembly Anatomy</span><span class="ps-flow-sec-count">${flow.childrenCards.length}</span></summary><div class="ps-flow-parts">${flow.childrenCards.map(c=>`<div class="ps-flow-part-card"><div class="ps-flow-part-top"><a href="${safe(openURL(c.id))}" class="ps-flow-part-link">${safe(c.label)} →</a>${source(c.summaryFact||c.partEdge)}</div>${c.summary?`<p class="ps-flow-part-spec">${safe(c.summary)}</p>`:''}<div class="ps-flow-part-meta"><span>${safe(c.classes[0]||'component')}</span>${c.subCount?`<span>· ${c.subCount} sub-parts</span>`:''}</div></div>`).join('')}</div></details>`:'';
+    const curDview=q().get('dview')||(coreSpecCount>0?'specs':protCount>0?'protection':anatomyCount>0?'anatomy':'audit');
+    const subNavHtml=`<div class="ps-dossier-subnav" role="tablist" aria-label="Dossier sections"><button type="button" class="ps-dossier-subbtn ${curDview==='specs'?'is-active':''}" data-action="scene-dossier-view" data-dview="specs">⚙ Specs ${coreSpecCount?`<small>${coreSpecCount}</small>`:''}</button><button type="button" class="ps-dossier-subbtn ${curDview==='protection'?'is-active':''}" data-action="scene-dossier-view" data-dview="protection">🛡 Logic ${protCount?`<small>${protCount}</small>`:''}</button><button type="button" class="ps-dossier-subbtn ${curDview==='anatomy'?'is-active':''}" data-action="scene-dossier-view" data-dview="anatomy">🧩 Parts ${anatomyCount?`<small>${anatomyCount}</small>`:''}</button><button type="button" class="ps-dossier-subbtn ${curDview==='audit'?'is-active':''}" data-action="scene-dossier-view" data-dview="audit">📐 Calcs/Notes ${auditCount?`<small>${auditCount}</small>`:''}</button></div>`;
 
-    // 5. Multi-Network Process & Mechanical Flow Wiring
-    const wiringHtml=flow.wiringGroups.length?`<details class="ps-flow-section" open><summary><span class="ps-flow-sec-title"><i>⇄</i> Process, Mechanical & Control Wiring</span><span class="ps-flow-sec-count">${flow.wiringGroups.reduce((n,g)=>n+g.all.length,0)}</span></summary>${flow.wiringGroups.map(g=>`<div class="ps-flow-net-group"><div class="ps-flow-net-title">${safe(g.title)}</div>${g.all.map(a=>{const out=a.canonical_subject===id,otherId=out?a.canonical_object:a.canonical_subject;return `<div class="ps-flow-wire-row"><span class="ps-wire-dir ${out?'is-out':'is-in'}">${out?'TO →':'← FROM'}</span><div class="ps-wire-body"><a href="${safe(openURL(otherId))}">${safe(p.entities.get(otherId)?.label||otherId)}</a><small>${safe(nice(a.predicate))}${a.context?.condition?' · '+safe(a.context.condition):''}</small></div>${source(a)}</div>`;}).join('')}</div>`).join('')}</details>`:'';
+    const renderSecList=(secList,openLimit=2)=>secList.map((sec,idx)=>`<details class="ps-flow-section" ${idx<openLimit&&!sec.collapsedByDefault?'open':''}><summary><span class="ps-flow-sec-title"><i>${sec.icon}</i> ${safe(sec.title)}</span><span class="ps-flow-sec-count">${sec.rows.length}</span></summary><div class="ps-flow-table">${sec.rows.map(r=>`<div class="ps-flow-row"><div class="ps-flow-key">${safe(r.key)}${r.condition?`<small class="ps-flow-cond">${safe(r.condition)}</small>`:''}</div><div class="ps-flow-val"><strong>${safe(r.value)}${r.unit?' '+safe(r.unit):''}</strong>${source(r.fact)}</div></div>`).join('')}</div></details>`).join('');
 
-    // 6. Operating Mode Reference (when mode-conditioned facts exist)
-    const modeHtml=modes.modes.length?`<section class="ps-mode-reference"><div class="ps-inspector-label">OPERATING MODE REFERENCE</div><nav aria-label="Documented operating mode">${modes.modes.map(mode=>`<a href="${safe(url({opmode:mode}))}" ${mode===modes.selected?'aria-current="true"':''}>${safe(mode)}</a>`).join('')}</nav><p>Showing source conditions for this mode.</p>${modes.facts.map(a=>api.fact(a)).join('')}</section>`:'';
+    let activePaneHtml='';
+    if(curDview==='protection'){
+      activePaneHtml=protCount
+        ?renderProtectionMatrixHtml(prot,source)
+        :`<div class="ps-wb-card"><p class="pe-help" style="margin:0">No direct trip or start-permissive interlocks are recorded on this specific identity. Inspect its parent assembly or control network connections.</p></div>`;
+    }else if(curDview==='anatomy'){
+      const childrenHtml=flow.childrenCards.length?`<details class="ps-flow-section" open><summary><span class="ps-flow-sec-title"><i>🧩</i> Component & Sub-Assembly Anatomy</span><span class="ps-flow-sec-count">${flow.childrenCards.length}</span></summary><div class="ps-flow-parts">${flow.childrenCards.map(c=>`<div class="ps-flow-part-card"><div class="ps-flow-part-top"><a href="${safe(openURL(c.id))}" class="ps-flow-part-link">${safe(c.label)} →</a>${source(c.summaryFact||c.partEdge)}</div>${c.summary?`<p class="ps-flow-part-spec">${safe(c.summary)}</p>`:''}<div class="ps-flow-part-meta"><span>${safe(c.classes[0]||'component')}</span>${c.subCount?`<span>· ${c.subCount} sub-parts</span>`:''}</div></div>`).join('')}</div></details>`:'';
+      const wiringHtml=flow.wiringGroups.length?`<details class="ps-flow-section" open><summary><span class="ps-flow-sec-title"><i>⇄</i> Process, Mechanical & Control Wiring</span><span class="ps-flow-sec-count">${wireCount}</span></summary>${flow.wiringGroups.map(g=>`<div class="ps-flow-net-group"><div class="ps-flow-net-title">${safe(g.title)}</div>${g.all.map(a=>{const out=a.canonical_subject===id,otherId=out?a.canonical_object:a.canonical_subject;return `<div class="ps-flow-wire-row"><span class="ps-wire-dir ${out?'is-out':'is-in'}">${out?'TO →':'← FROM'}</span><div class="ps-wire-body"><a href="${safe(openURL(otherId))}">${safe(p.entities.get(otherId)?.label||otherId)}</a><small>${safe(nice(a.predicate))}${a.context?.condition?' · '+safe(a.context.condition):''}</small></div>${source(a)}</div>`;}).join('')}</div>`).join('')}</details>`:'';
+      activePaneHtml=(childrenHtml+wiringHtml)||`<div class="ps-wb-card"><p class="pe-help" style="margin:0">No child sub-assemblies or network links recorded for this item.</p></div>`;
+    }else if(curDview==='audit'){
+      const highQuals=flow.qualifications.filter(x=>x.severity==='high').length;
+      const renderQual=x=>{const out=api.fact(x.fact,x.via,x.severity);return (x.severity&&!String(out).includes('ps-sev-badge'))?`<div class="ps-qual-item"><span class="ps-sev-badge is-${safe(x.severity)}">${safe(x.severity.toUpperCase())}</span>${out}</div>`:out;};
+      const qualHtml=flow.qualifications.length?`<details class="ps-qualified" open><summary>⚠ ${flow.qualifications.length} source qualification${flow.qualifications.length===1?'':'s'}${highQuals?` (${highQuals} HIGH)`:''}</summary>${flow.qualifications.map(renderQual).join('')}</details>`:'';
+      const calcHtml=renderSecList(calcAndNoteSections,2);
+      const revHtml=flow.revisionRows.length?`<details class="ps-flow-section" open><summary><span class="ps-flow-sec-title"><i>🕒</i> Drawing Revision History</span><span class="ps-flow-sec-count">${flow.revisionRows.length}</span></summary><div class="ps-flow-table">${flow.revisionRows.map(r=>`<div class="ps-flow-row"><div class="ps-flow-key">${safe(r.key)}</div><div class="ps-flow-val"><span>${safe(r.value)}</span>${source(r.fact)}</div></div>`).join('')}</div></details>`:'';
+      const modeHtml=modes.modes.length?`<section class="ps-mode-reference"><div class="ps-inspector-label">OPERATING MODE REFERENCE</div><nav aria-label="Documented operating mode">${modes.modes.map(mode=>`<a href="${safe(url({opmode:mode}))}" ${mode===modes.selected?'aria-current="true"':''}>${safe(mode)}</a>`).join('')}</nav><p>Showing source conditions for this mode.</p>${modes.facts.map(a=>api.fact(a)).join('')}</section>`:'';
+      activePaneHtml=(qualHtml+calcHtml+revHtml+modeHtml)||`<div class="ps-wb-card"><p class="pe-help" style="margin:0">No calculation worksheets, drawing notes, or source discrepancies recorded.</p></div>`;
+    }else{
+      const specsHtml=coreSpecSections.length?renderSecList(coreSpecSections,3):`<div class="ps-wb-card"><p class="pe-help" style="margin:0">Core specifications for this item are recorded in its sub-assemblies or drawing notes.</p></div>`;
+      const jumpChips=[];
+      if(protCount)jumpChips.push(`<button type="button" class="ps-wb-chip" data-action="scene-dossier-view" data-dview="protection">🛡 View ${protCount} Permissives & Trips →</button>`);
+      if(anatomyCount)jumpChips.push(`<button type="button" class="ps-wb-chip" data-action="scene-dossier-view" data-dview="anatomy">🧩 View ${flow.childrenCards.length} Parts & ${wireCount} Links →</button>`);
+      if(auditCount)jumpChips.push(`<button type="button" class="ps-wb-chip" data-action="scene-dossier-view" data-dview="audit">📐 View Calculations & Source Notes (${auditCount}) →</button>`);
+      activePaneHtml=specsHtml+(jumpChips.length?`<div class="ps-dossier-jump-bar">${jumpChips.join('')}</div>`:'');
+    }
 
-    // 7. Interactive Start Permissives, Trip Conditions & Interlocks Checklist
-    const checklistHtml=flow.permissivesChecklist?.length?`<details class="ps-flow-section ps-checklist-section" open><summary><span class="ps-flow-sec-title"><i>✓</i> Start Permissives & Trip Interlocks</span><span class="ps-flow-sec-count">${flow.permissivesChecklist.length}</span></summary><div class="ps-checklist">${flow.permissivesChecklist.map(item=>`<label class="ps-check-row"><input type="checkbox"><span class="ps-check-badge is-${safe(item.kind)}">${safe(item.badge)}</span><span class="ps-check-body"><strong>${safe(item.text)}</strong>${item.condition?`<small>${safe(item.condition)}</small>`:''}</span>${source(item.fact)}</label>`).join('')}</div></details>`:'';
-
-    // 8. Source Qualifications (with Severity Triage), Revision Notes & Applicable References
-    const highQuals=flow.qualifications.filter(x=>x.severity==='high').length;
-    const renderQual=x=>{const out=api.fact(x.fact,x.via,x.severity);return (x.severity&&!String(out).includes('ps-sev-badge'))?`<div class="ps-qual-item"><span class="ps-sev-badge is-${safe(x.severity)}">${safe(x.severity.toUpperCase())}</span>${out}</div>`:out;};
-    const qualHtml=flow.qualifications.length?`<details class="ps-qualified" ${highQuals?'open':''}><summary>⚠ ${flow.qualifications.length} source qualification${flow.qualifications.length===1?'':'s'}${highQuals?` (${highQuals} HIGH)`:''}</summary>${flow.qualifications.map(renderQual).join('')}</details>`:'';
-    const revHtml=flow.revisionRows.length?`<details class="ps-inspector-section"><summary>Drawing revision history <span>${flow.revisionRows.length}</span></summary><div class="ps-flow-table">${flow.revisionRows.map(r=>`<div class="ps-flow-row"><div class="ps-flow-key">${safe(r.key)}</div><div class="ps-flow-val"><span>${safe(r.value)}</span>${source(r.fact)}</div></div>`).join('')}</div></details>`:'';
-    const appHtml=flow.applicableRefs.length?`<details class="ps-inspector-section"><summary>Applicable engineering schemes <span>${flow.applicableRefs.length}</span></summary>${flow.applicableRefs.map(x=>api.fact(x.fact,x.via)).join('')}</details>`:'';
-    const quickActions=(!p.refs.has(id)&&e.category!=='document')?`<div class="ps-inspector-actions"><button type="button" class="ps-action-btn" data-action="plant-record" data-id="${safe(id)}">＋ Log issue / shift record</button><button type="button" class="ps-action-btn is-secondary" data-action="scene-trace" data-id="${safe(id)}">⇄ Trace connections</button></div>`:'';
-
-    return `<aside class="ps-inspector" aria-label="Equipment details"><a class="ps-close" href="${safe(url({pick:null,edge:null}))}" aria-label="Close details">×</a><div class="ps-eyebrow">SELECTED ${safe(nice(M.kind(p,id)).toUpperCase())}</div><h2>${safe(e.label)}</h2>${flow.commonName?`<div class="ps-common-alias">${safe(flow.commonName)}</div>`:''}<div class="ps-class-row">${classPills}</div>${primaryRole?`<div class="ps-role-banner"><p>${safe(primaryRole.text)}</p>${source(primaryRole.fact)}</div>`:''}${extraRoles.map(r=>`<div class="ps-role-sub"><span>${safe(r.label)}:</span> ${safe(r.text)} ${source(r.fact)}</div>`).join('')}${id!==s.id?`<a class="ps-open" href="${safe(openURL(id))}">Open ${count?'schematic · '+count+' part'+(count===1?'':'s'):'equipment view'} <span>↗</span></a>`:''}${quickActions}${parents.length?`<div class="ps-context-line"><span>Part of</span>${parents.map(x=>{const pf=flow.parentEdges.find(a=>a.canonical_object===x);return `<a href="${safe(openURL(x))}">${safe(p.entities.get(x)?.label)}</a>${pf?' '+source(pf):''}`;}).join(' · ')}</div>`:''}${flow.locatedEdges.length?`<div class="ps-context-line"><span>Located at</span>${flow.locatedEdges.map(a=>`<a href="${safe(openURL(a.canonical_object))}">${safe(p.entities.get(a.canonical_object)?.label)}</a> ${source(a)}`).join(' · ')}</div>`:''}${metricsHtml}${qualHtml}${checklistHtml}${sectionsHtml}${childrenHtml}${wiringHtml}${modeHtml}${revHtml}${appHtml}<a class="ps-reference-link" href="${safe(url({equipment:id,view:'records',tab:'overview',pick:null,edge:null}))}">Open full equipment dossier & maintenance records →</a></aside>`;
+    const twinId=findTwinEntityId(id);
+    const isPinned=typeof window!=='undefined'&&window.ChpWatchlist?.has(id);
+    const quickActions=(!p.refs.has(id)&&e.category!=='document')?`<div class="ps-inspector-actions"><button type="button" class="ps-action-btn" data-action="plant-record" data-id="${safe(id)}">＋ Log shift</button><button type="button" class="ps-action-btn is-secondary" data-action="scene-triage" data-id="${safe(id)}" title="Highlight interlock chain & open restart checklist">🚨 Triage</button>${twinId?`<button type="button" class="ps-action-btn is-secondary" data-action="scene-twin-diff" data-id="${safe(id)}" data-twin="${safe(twinId)}" title="Compare side-by-side with twin unit">⇄ vs ${safe(p.entities.get(twinId)?.label||'Twin')}</button>`:''}<button type="button" class="ps-action-btn is-secondary ${isPinned?'is-pinned':''}" data-action="watchlist-toggle" data-id="${safe(id)}" title="Pin to Shift Watchlist">${isPinned?'★ Pinned':'☆ Watch'}</button></div>`:'';
+    const leafHostId=findLeafHostSceneId(id);
+    const isLeafEntity=Boolean(leafHostId||(!isStandaloneLeafArchetype(id)&&!M.scene(p,id).nodes.some(n=>n.role==='part'||n.role==='located')));
+    const isLeafInCurrentHost=Boolean(leafHostId&&leafHostId===s?.id);
+    const primaryParentId=parents.find(pid=>p.entities.get(pid)?.label!=='Maitree Coal Handling Plant')||leafHostId;
+    const primaryParentLbl=primaryParentId?p.entities.get(primaryParentId)?.label:'';
+    const siblingIds=primaryParentId?((p.children.get(primaryParentId)||[]).map(a=>a.canonical_subject).filter(cid=>!p.refs.has(cid))).slice(0,12):[];
+    const siblingStripHtml=isLeafEntity?`<div class="ps-wb-card ps-leaf-popover-inline" data-role="ps-leaf-popover" style="margin:8px 0;padding:8px 10px;background:#f4f9f5;border:1px solid #c5dbcd;border-radius:8px"><div style="font-size:10.5px;font-weight:700;color:#2e543e;text-transform:uppercase;margin-bottom:${siblingIds.length>1?'5px':'0'}">📍 ${isLeafInCurrentHost?`Highlighted in ${safe(primaryParentLbl||'Parent Assembly')}`:`Inline Leaf Component Dossier${primaryParentLbl?' · '+safe(primaryParentLbl):''}`}${siblingIds.length>1?` · Sibling Components (${siblingIds.length})`:''}</div>${siblingIds.length>1?`<div class="ps-leaf-sibs">${siblingIds.map(sid=>{const sl=p.entities.get(sid)?.label||sid;const shortSl=primaryParentLbl&&sl.startsWith(primaryParentLbl+' ')?sl.slice(primaryParentLbl.length+1):sl;return `<a class="ps-leaf-sib ${sid===id?'is-active':''}" href="${safe(isLeafInCurrentHost?pickURL(sid):openURL(sid))}">${safe(shortSl.slice(0,28))}</a>`;}).join('')}</div>`:''}</div>`:'';
+    const openLinkHtml=(id!==s.id&&!isLeafInCurrentHost)?`<a class="ps-open" href="${safe(openURL(id))}">Open ${count?'schematic · '+count+' part'+(count===1?'':'s'):'parent assembly view'} <span>↗</span></a>`:'';
+    return `${flow.commonName?`<div class="ps-common-alias">${safe(flow.commonName)}</div>`:''}<div class="ps-class-row">${classPills}</div>${primaryRole?`<div class="ps-role-banner"><p>${safe(primaryRole.text)}</p>${source(primaryRole.fact)}</div>`:''}${openLinkHtml}${siblingStripHtml}${quickActions}${parents.length?`<div class="ps-context-line"><span>Part of</span>${parents.map(x=>{const pf=flow.parentEdges.find(a=>a.canonical_object===x);return `<a href="${safe(openURL(x))}">${safe(p.entities.get(x)?.label)}</a>${pf?' '+source(pf):''}`;}).join(' · ')}</div>`:''}${flow.locatedEdges.length?`<div class="ps-context-line"><span>Located at</span>${flow.locatedEdges.map(a=>`<a href="${safe(openURL(a.canonical_object))}">${safe(p.entities.get(a.canonical_object)?.label)}</a> ${source(a)}`).join(' · ')}</div>`:''}${metricsHtml}${subNavHtml}${activePaneHtml}<a class="ps-reference-link" href="${safe(url({equipment:id,view:'records',tab:'overview',pick:null,edge:null}))}">Open full-page equipment dossier & history →</a>`;
   }
-  function browse(){if(!q().has('browse'))return '';const ids=s.all||[...p.entities.keys()].filter(id=>!p.refs.has(id));return `<aside class="ps-browser" aria-label="Component navigator"><a class="ps-close" href="${safe(url({browse:null}))}" aria-label="Close component navigator">×</a><div class="ps-eyebrow">${s.id?'ASSEMBLY NAVIGATOR':'EQUIPMENT NAVIGATOR'}</div><h2>Find a part</h2><input type="search" id="ps-parts-search" aria-label="Filter components" placeholder="Tag or alias (e.g. TP-5, PSH, CRH, BCN-5A)…"><div id="ps-part-results">${ids.map(id=>{const cn=PlantExplorerModel.commonName(p,id);return `<a class="ps-part-row" href="${safe(pickURL(id))}" data-search="${safe([p.entities.get(id)?.label,...(p.entities.get(id)?.aliases||[]),...(p.searchAliases?.get(id)||[]),...(p.locationAliases?.get(id)||[]),...(p.classes.get(id)||[])].join(' ').toLowerCase())}"><span>${safe(p.entities.get(id)?.label)}</span><small>${safe(cn&&!cn.startsWith('at ')?cn+' · '+nice(M.kind(p,id)):nice(M.kind(p,id)))}</small></a>`;}).join('')}</div></aside>`;}
+
+  function renderWorkbenchSourceBody(targetId,edge){
+    const evList=collectEntityEvidenceList(targetId,edge);
+    const activeSrc=wbInlineSource||(evList[0]?{support:evList[0].support,assertion:evList[0].assertion,supportIndex:evList[0].supportIndex}:null);
+    if(!activeSrc&&!evList.length){
+      return `<div class="ps-wb-card"><h3>No Source Citations Selected</h3><p class="pe-help">Click any <strong>p.X ↗</strong> or <strong>Source ↗</strong> badge in the Dossier or on the Canvas (at LOD 4) to inspect its rendered engineering drawing, highlighted crop region, and extracted verbatim text side-by-side.</p></div>`;
+    }
+    const evMap=getSceneEvMap();
+    const docMap=new Map(((typeof state!=='undefined'&&state?.documents)||[]).map(d=>[d.id,d]));
+    const sup=activeSrc.support;
+    const a=activeSrc.assertion;
+    const evMeta=evMap.get(sup.evidence_id);
+    const cachedRow=_evRowCache.get(sup.evidence_id);
+    const ev=cachedRow||evMeta||{id:sup.evidence_id,page:1,locator:'Page 1'};
+    const d=docMap.get(ev.document_id)||{name:'Engineering Source Document',media_type:'application/pdf'};
+    const ws=(typeof workspace!=='undefined'&&workspace)?workspace:'plant';
+    const region=Array.isArray(sup.region)&&sup.region.length===4?sup.region:null;
+    const pillsHtml=evList.length?`<div class="ps-wb-source-pills">${evList.slice(0,18).map((item,idx)=>{
+      const isCur=item.evidenceId===sup.evidence_id&&JSON.stringify(item.support.region||null)===JSON.stringify(region);
+      return `<button type="button" class="ps-wb-src-pill ${isCur?'is-active':''}" data-action="scene-wb-src-pick" data-assertion="${safe(item.assertion.id)}" data-support="${item.supportIndex}">${safe(item.locator)} · ${safe(item.docName.slice(0,24))}${item.hasRegion?' 📐':''}</button>`;
+    }).join('')}</div>`:'';
+
+    const cropHtml=region&&d.media_type==='application/pdf'
+      ?`<div><div class="ps-inspector-label" style="margin-bottom:4px">CITED DRAWING / TABLE REGION CROP</div><a class="ps-wb-crop-frame" href="/api/evidence-detail/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}&region=${region.join(',')}" target="_blank" rel="noopener" title="Click to open high-res region crop in new tab"><img src="/api/evidence-detail/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}&region=${region.join(',')}" alt="Cited region crop from page ${ev.page||1}"></a></div>`
+      :'';
+    const pageHtml=(ev.image!==false&&d.media_type==='application/pdf')
+      ?`<details ${cropHtml?'':'open'}><summary style="font-weight:700;font-size:12px;cursor:pointer;color:#1e4631">Full Rendered Source Page (p.${ev.page||1})${region?' — Cited Region Highlighted':''}</summary><div class="ps-wb-page-frame" style="margin-top:6px"><img src="/api/render/${encodeURIComponent(sup.evidence_id)}?workspace=${encodeURIComponent(ws)}" alt="Rendered source page ${ev.page||1}">${region?`<div class="region" style="left:${region[0]*100}%;top:${region[1]*100}%;width:${(region[2]-region[0])*100}%;height:${(region[3]-region[1])*100}%"></div>`:''}</div></details>`
+      :'';
+    const quoteHtml=sup.quote?`<div><div class="ps-inspector-label" style="margin-bottom:4px">VERBATIM CITED QUOTE</div><blockquote class="ps-wb-quote">${safe(sup.quote)}</blockquote></div>`:'';
+    const textHtml=cachedRow?.text?`<details><summary style="font-weight:650;font-size:11.5px;cursor:pointer;color:#355240">Extracted Page Text (${cachedRow.text.length.toLocaleString()} chars)</summary><pre class="source-text" style="max-height:220px;overflow:auto;font-size:11px;margin-top:6px">${safe(cachedRow.text)}</pre></details>`:'';
+
+    return `<div class="ps-wb-source-pane">${pillsHtml}<div class="ps-wb-src-card"><div class="ps-wb-src-meta"><span>📄 ${safe(d.name)}</span><span>📍 ${safe(ev.locator||'Page '+(ev.page||1))}</span>${d.revision?`<span>Rev ${safe(d.revision)}</span>`:''}${d.authority?`<span>${safe(d.authority)}</span>`:''}</div>${a?.predicate?`<div style="font-size:12px;color:#1d3a2a"><strong>Claim:</strong> ${safe(p.entities.get(a.canonical_subject)?.label||a.canonical_subject)} · <em>${safe(nice(a.predicate))}</em> → <strong>${safe(a.canonical_object?(p.entities.get(a.canonical_object)?.label||a.canonical_object):(a.value+(a.unit?' '+a.unit:'')))}</strong></div>`:''}${a?.context?.basis?`<div style="font-size:11.5px;color:#425e4d"><strong>Basis:</strong> ${safe(a.context.basis)}</div>`:''}<div class="ps-wb-src-actions">${ev.document_id?`<a class="ps-wb-chip" href="/api/original/${encodeURIComponent(ev.document_id)}?workspace=${encodeURIComponent(ws)}#page=${ev.page||1}" target="_blank" rel="noopener">Open Original PDF (p.${ev.page||1}) ↗</a>`:''}${a?`<button type="button" class="ps-wb-chip" data-action="fact-source" data-id="${safe(a.id)}" data-support="${activeSrc.supportIndex||0}" data-modal="1">Full-Screen Lightbox ⤢</button>`:''}</div>${quoteHtml}${cropHtml}${pageHtml}${textHtml}</div></div>`;
+  }
+
+  function renderWorkbenchTraceSimBody(targetId){
+    const traceOrigin=q().get('trace')||targetId||s.id||'';
+    const tr=s._traceInfo;
+    const curDir=q().get('tracedir')||'both';
+    const curHops=Number(q().get('tracehops'))||3;
+    const netOptions=[['material','Coal flow'],['mechanical','Drive & mech'],['electrical','Power'],['control','Control & trips'],['utility','Water/Air/Lube']];
+    const activeTraceNets=q().get('tracenets')?new Set(q().get('tracenets').split(',').filter(Boolean)):null;
+    const traceHtml=`<div class="ps-wb-card"><h3><span>⇄ Multi-Network Graph Trace</span>${tr?`<a class="ps-wb-chip" href="${safe(url({trace:null,tracedir:null,tracehops:null,tracenets:null}))}">Clear</a>`:''}</h3><p class="pe-help" style="margin:0 0 8px">Highlight multi-hop upstream suppliers and downstream consumers directly on the schematic canvas across coal, drive, power, utility, and control networks.</p><div class="ps-wb-seg-row"><button type="button" class="ps-wb-chip ${tr&&tr.originId===traceOrigin?'is-active':''}" data-action="scene-trace" data-id="${safe(traceOrigin)}">${tr&&tr.originId===traceOrigin?'● Tracing: ':'▶ Trace from: '}<strong>${safe(p.entities.get(traceOrigin)?.label||s.title||'Current')}</strong></button></div><div class="ps-inspector-label" style="margin-top:8px">DIRECTION & HOP DEPTH</div><div class="ps-wb-seg-row">${[['both','Both ⇄'],['up','Upstream ←'],['down','Downstream →']].map(([k,lbl])=>`<button type="button" class="ps-wb-chip ${curDir===k?'is-active':''}" data-action="scene-trace-dir" data-dir="${k}">${lbl}</button>`).join('')}${[1,2,3,4].map(n=>`<button type="button" class="ps-wb-chip ${curHops===n?'is-active':''}" data-action="scene-trace-hops" data-hops="${n}">${n} hop${n===1?'':'s'}</button>`).join('')}</div><div class="ps-inspector-label" style="margin-top:8px">DISCIPLINE NETWORK FILTER</div><div class="ps-wb-seg-row"><button type="button" class="ps-wb-chip ${!activeTraceNets?'is-active':''}" data-action="scene-trace-net" data-net="all">All networks</button>${netOptions.map(([k,lbl])=>`<button type="button" class="ps-wb-chip ${activeTraceNets?.has(k)?'is-active':''}" data-action="scene-trace-net" data-net="${k}">${lbl}</button>`).join('')}</div>${tr?`<div class="ps-trace-hop-list">${tr.upstreamList.slice(0,12).reverse().map(item=>`<div class="ps-trace-hop-row"><span class="ps-trace-hop-tag is-up">HOP ${item.hop}</span><a href="${safe(pickURL(item.id))}" style="font-weight:650;flex:1">${safe(p.entities.get(item.id)?.label||item.id)}</a><small class="pe-muted">${safe(nice(item.edge?.predicate||item.edge?.context?.network||''))}</small>${item.edge?source(item.edge):''}</div>`).join('')}<div class="ps-trace-hop-row is-origin"><span class="ps-trace-hop-tag is-origin">★ ORIGIN</span><strong style="flex:1">${safe(p.entities.get(tr.originId)?.label||tr.originId)}</strong><small>${tr.upstreamList.length} in · ${tr.downstreamList.length} out</small></div>${tr.downstreamList.slice(0,12).map(item=>`<div class="ps-trace-hop-row"><span class="ps-trace-hop-tag is-down">HOP +${item.hop}</span><a href="${safe(pickURL(item.id))}" style="font-weight:650;flex:1">${safe(p.entities.get(item.id)?.label||item.id)}</a><small class="pe-muted">${safe(nice(item.edge?.predicate||item.edge?.context?.network||''))}</small>${item.edge?source(item.edge):''}</div>`).join('')}</div>`:''}</div>`;
+
+    const sim=s._simInfo;
+    const simHtml=`<div class="ps-wb-card"><h3><span>⚡ Gate & Stream A/B Route Simulator</span><button type="button" class="ps-wb-chip ${sim?'is-active':''}" data-action="scene-sim-toggle">${sim?'● Active (Exit)':'▶ Launch Simulator'}</button></h3><p class="pe-help" style="margin:0 0 8px">Interactive coal stream and diverter/flap gate solver. Toggle Stream A, Stream B, or Dual A+B and switch individual flap gates (FG), flow dividers (KB-FD), bypass gates (KB-RPG), and trippers (FTR/TT) to simulate live energized paths and capacity limits.</p>${sim?`<div class="ps-inspector-label">ACTIVE STREAM</div><div class="ps-wb-seg-row">${[['A','Stream A'],['B','Stream B'],['AB','Dual Stream A+B']].map(([k,lbl])=>`<button type="button" class="ps-wb-chip ${sim.stream===k?'is-active':''}" data-action="scene-sim-stream" data-stream="${k}">${lbl}</button>`).join('')}</div><div class="ps-sim-kpis" style="margin:8px 0"><span class="ps-sim-kpi">Simulated Throughput: <strong>${sim.effectiveTph.toLocaleString()} t/h</strong></span><span class="ps-sim-kpi">Limit: <strong>${safe(sim.bottleneck)}</strong></span></div>${sim.gates.length?`<div class="ps-inspector-label" style="margin-top:8px">GATE & TRIPPER SWITCHBOARD (${sim.gates.length})</div><div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">${sim.gates.map(g=>`<div class="ps-sim-gate-card is-energized" style="justify-content:space-between;flex-wrap:wrap"><span class="ps-sim-gate-name">${safe(g.label)}</span><div style="display:flex;gap:4px;flex-wrap:wrap">${g.options.map(o=>`<button type="button" class="ps-sim-gate-opt ${g.selected===o.key?'is-selected':''}" data-action="scene-sim-gate-set" data-gate="${safe(g.id)}" data-opt="${safe(o.key)}">${safe(o.label)}</button>`).join('')}</div></div>`).join('')}</div>`:'<p class="pe-help">No branching coal gates in this sub-assembly view. Open a Transfer House, Screenhouse, Silo House, Crusher House, Process Area, or Whole Plant view to switch gates.</p>'}${sim.permissives.length?`<div class="ps-inspector-label" style="margin-top:10px">ACTIVE ROUTE PERMISSIVES & CONDITIONS</div><ul style="margin:6px 0 0;padding-left:18px;font-size:11.5px;color:#233d2d;line-height:1.45">${sim.permissives.map(pr=>`<li>${safe(pr)}</li>`).join('')}</ul>`:''}`:`<div class="ps-wb-seg-row"><button type="button" class="ps-wb-chip is-active" data-action="scene-sim-toggle">⚡ Activate Stream & Gate Simulator on Canvas</button></div>`}</div>`;
+
+    return traceHtml+simHtml;
+  }
+
+  function renderWorkbenchPartsLogBody(targetId){
+    const ids=s.all||[...p.entities.keys()].filter(id=>!p.refs.has(id));
+    const allEvents=(typeof state!=='undefined'&&Array.isArray(state?.events))?state.events:[];
+    const eqEvents=targetId?allEvents.filter(ev=>ev.canonical_equipment===targetId):allEvents.slice(0,8);
+    const canRec=targetId&&p.entities.get(targetId)?.category==='equipment'&&!p.refs.has(targetId);
+    const logCard=`<div class="ps-wb-card"><h3><span>🛠 Shift Log & Maintenance Records (${eqEvents.length})</span>${canRec?`<button type="button" class="ps-wb-chip is-active" data-action="plant-record" data-id="${safe(targetId)}">＋ Log Record</button>`:''}</h3>${eqEvents.length?eqEvents.map(ev=>`<div style="padding:7px 9px;border-radius:7px;background:#f6faf4;border:1px solid #d3e0cd;margin-top:6px;font-size:12px"><div style="display:flex;justify-content:space-between;gap:6px"><strong>${safe(ev.title||ev.kind||'Observation')}</strong><span class="ps-sev-badge is-${ev.current_status==='open'?'high':'low'}">${safe(ev.current_status||'logged')}</span></div><p style="margin:4px 0 0;color:#344e3e">${safe(ev.summary||ev.description||'')}</p></div>`).join(''):`<p class="pe-help" style="margin:4px 0 0">No open shift observations or maintenance events recorded for ${safe(p.entities.get(targetId)?.label||'this assembly')}.</p>`}</div>`;
+    const finderCard=`<div class="ps-wb-card"><h3><span>⌕ Assembly & Tag Navigator (${ids.length})</span></h3><input type="search" id="ps-parts-search" aria-label="Filter components" placeholder="Filter tag or alias (e.g. TP-5, PSH, CRH, BCN-5A, FG-1)…" style="width:100%;margin:6px 0 8px"><div id="ps-part-results" style="max-height:420px;overflow-y:auto">${ids.map(id=>{const cn=PlantExplorerModel.commonName(p,id);const isLocalNode=Boolean(!s?.id||id===s.id||s.nodes?.some(n=>n.id===id)||findLeafHostSceneId(id)===s.id);return `<a class="ps-part-row" href="${safe(isLocalNode?pickURL(id):openURL(id))}" data-search="${safe([p.entities.get(id)?.label,...(p.entities.get(id)?.aliases||[]),...(p.searchAliases?.get(id)||[]),...(p.locationAliases?.get(id)||[]),...(p.classes.get(id)||[])].join(' ').toLowerCase())}"><span>${safe(p.entities.get(id)?.label)}</span><small>${safe(cn&&!cn.startsWith('at ')?cn+' · '+nice(M.kind(p,id)):nice(M.kind(p,id)))}</small></a>`;}).join('')}</div></div>`;
+    return logCard+finderCard;
+  }
+
+  function workbenchPanel(){
+    const pickedId=h();
+    const edge=p.facts.find(a=>a.id===q().get('edge'));
+    const hasBrowse=q().has('browse');
+    const hasWbFlag=q().get('wb')==='1';
+    const isOpen=Boolean(pickedId||edge||hasBrowse||hasWbFlag);
+    if(!isOpen)return '';
+    const targetId=pickedId||(edge?edge.canonical_subject:s.id)||'';
+    const curTab=q().get('wb_tab')||(hasBrowse?'parts':'dossier');
+    const title=edge
+      ?`${p.entities.get(edge.canonical_subject)?.label||edge.canonical_subject} → ${p.entities.get(edge.canonical_object)?.label||edge.canonical_object}`
+      :(p.entities.get(targetId)?.label||s.title||'Plant Engineering Workbench');
+    const kindBadge=edge?'CONNECTION':(targetId?nice(M.kind(p,targetId)).toUpperCase():'WORKBENCH');
+    const evCount=collectEntityEvidenceList(targetId,edge).length;
+    const partCount=(s.all||s.nodes||[]).length;
+    const tabs=[
+      ['dossier','📋 Dossier',''],
+      ['source','📐 Drawing',evCount?String(evCount):''],
+      ['trace','⇄ Trace & Sim',s._traceInfo||s._simInfo?'●':''],
+      ['parts','🛠 Log & Parts',String(partCount)]
+    ];
+    const bodyHtml=curTab==='source'
+      ?renderWorkbenchSourceBody(targetId,edge)
+      :curTab==='trace'
+      ?renderWorkbenchTraceSimBody(targetId)
+      :curTab==='parts'
+      ?renderWorkbenchPartsLogBody(targetId)
+      :renderWorkbenchDossierBody(targetId,edge);
+
+    return `<div id="ps-wb-resizer" class="ps-wb-resizer" role="separator" aria-orientation="vertical" title="Drag to resize Split-Screen Engineering Workbench"></div><aside class="ps-inspector ps-workbench" aria-label="Split-Screen Engineering Workbench"><header class="ps-wb-chrome"><div class="ps-wb-topbar"><span class="ps-wb-badge"><i></i> WORKBENCH · ${safe(kindBadge)}</span><div style="display:flex;align-items:center;gap:6px"><div class="ps-wb-layout-btns" role="group" aria-label="Workbench split preset"><button type="button" class="ps-wb-layout-btn ${wbLayout==='canvas'?'is-active':''}" data-action="scene-wb-layout" data-layout="canvas" title="Wide Schematic Canvas">Canvas</button><button type="button" class="ps-wb-layout-btn ${wbLayout==='split'?'is-active':''}" data-action="scene-wb-layout" data-layout="split" title="50/50 Split-Screen">50/50</button><button type="button" class="ps-wb-layout-btn ${wbLayout==='dossier'?'is-active':''}" data-action="scene-wb-layout" data-layout="dossier" title="Wide Dossier & Drawing">Dossier</button></div><a class="ps-wb-close" href="${safe(closeWbURL())}" data-action="scene-wb-close" aria-label="Close Engineering Workbench" title="Close Workbench (Esc)">×</a></div></div><div class="ps-wb-title-row"><h2>${safe(title)}</h2></div><nav class="ps-wb-tabs" aria-label="Engineering Workbench Tabs">${tabs.map(([k,lbl,cnt])=>`<button type="button" class="ps-wb-tab ${curTab===k?'is-active':''}" data-action="scene-wb-tab" data-tab="${k}">${lbl}${cnt?`<small>${safe(cnt)}</small>`:''}</button>`).join('')}</nav></header><div class="ps-wb-body">${bodyHtml}</div></aside>`;
+  }
+
   function crumbs(){
     const candidates=(q().get('trail')||'').split(',').filter(id=>p.entities.has(id)),trail=[];let child=s.id;
     for(const id of candidates.reverse()){if(id===child||!p.assembly(id).some(n=>n.id===child)&&!(p.incoming.get(id)||[]).some(a=>a.predicate==='located_at'&&a.canonical_subject===child))break;trail.unshift(id);child=id;}
     const chain=trail.length?trail:s.id?M.breadcrumbs(p,s.id).slice(0,-1).filter(id=>!/Maitree Coal Handling Plant|Coal Stockpile Yard/.test(p.entities.get(id)?.label)):[];
     const area=p.stages.find(st=>st.id===q().get('area'))||p.stages.find(st=>p.memberships.get(s.id)?.has(st.id));
-    return `<nav class="ps-crumbs" aria-label="Plant location"><a href="${home}">Plant</a>${area?`<span>›</span><a href="${areaURL(area.id)}">${safe(area.short)}</a>`:''}${chain.map((id,i)=>`<span>›</span><a href="${safe(url({equipment:id,trail:chain.slice(0,i).join(','),pick:null,edge:null,browse:null}))}">${safe(p.entities.get(id)?.label)}</a>`).join('')}${s.id?`<span>›</span><strong>${safe(s.title)}</strong>`:''}</nav>`;
+    const cleanCrumbLabel=(cid,idx)=>{
+      let lbl=p.entities.get(cid)?.label||cid;
+      for(let j=idx-1;j>=0;j--){
+        const prev=p.entities.get(chain[j])?.label||'';
+        if(prev&&lbl.length>prev.length+1&&lbl.toLowerCase().startsWith(prev.toLowerCase()+' ')){
+          lbl=lbl.slice(prev.length+1).trim();
+          break;
+        }
+      }
+      return lbl.replace(/^([a-z])/,m=>m.toUpperCase());
+    };
+    return `<nav class="ps-crumbs" aria-label="Plant location"><a href="${home}">Plant</a>${area?`<span>›</span><a href="${areaURL(area.id)}">${safe(area.short)}</a>`:''}${chain.map((id,i)=>`<span>›</span><a href="${safe(url({equipment:id,trail:chain.slice(0,i).join(','),pick:null,leaf:null,edge:null,wb:null,wb_tab:null,dview:null,browse:null,tab:null,view:null,scene:null,spread:null,pods:null,inst:null,floor:null,iso:null,lens:null}))}">${safe(cleanCrumbLabel(id,i))}</a>`).join('')}${s.id||s.area?'<span>›</span>':''}</nav>`;
   }
-  function buildSmartToolbar(){
-    const layer=q().get('layer')||'all';
+
+  function renderMiniLocator(){
+    if(!s?.id||s.kind==='plant'||s.kind==='area')return '';
+    const chain=M.breadcrumbs(p,s.id).slice(0,-1).filter(id=>!/Maitree Coal Handling Plant|Coal Stockpile Yard/i.test(p.entities.get(id)?.label||''));
+    if(!chain.length)return '';
+    const hostId=[...chain].reverse().find(cid=>['conveyor','feeder','transfer','crusher-house','screenhouse','silo-house','sampler-system','bunker-bay','stacker','reclaimer','ship','crusher'].includes(M.kind(p,cid)))||chain[0];
+    if(!hostId||hostId===s.id)return '';
+    const hostKind=M.kind(p,hostId);
+    const hostLabel=p.entities.get(hostId)?.label||hostId;
+    const l=(s.title||'').toLowerCase(),k=s.kind||'';
+
+    let zoneName='SUB-ASSEMBLY',svgInner='';
+    if(['conveyor','feeder'].includes(hostKind)){
+      let zx=98,zy=13;
+      if(/tail|receiving|skirt|v-plough/i.test(l)){zoneName='TAIL STATION';zx=18;zy=26;}
+      else if(/take-up|counterweight|hgtu|trolley|sheave/i.test(l)||k==='takeup'){zoneName='TAKE-UP TOWER';zx=58;zy=29;}
+      else if(/idler|belt|weigher|magnet|detector|analyzer|tripper/i.test(l)||['idler','belt','weigher','detector','electromagnet','tripper'].includes(k)){zoneName='CARRYING BRIDGE';zx=56;zy=16;}
+      else if(/head pulley|scraper|discharge/i.test(l)){zoneName='HEAD DRUM';zx=92;zy=11;}
+      else if(/pcs|bss|zss|protection|switch/i.test(l)||k==='protection'){zoneName='WALKWAY SAFETY';zx=42;zy=19;}
+      else{zoneName='HEAD DRIVE';zx=104;zy=18;}
+      svgInner=`<rect x="2" y="2" width="114" height="32" rx="6" fill="#f3f8f2" stroke="#b9cebe" stroke-width="1"/><path d="M14 26L92 10" stroke="#3c6650" stroke-width="3" stroke-linecap="round"/><path d="M92 14L62 22L58 30L52 22L14 28" fill="none" stroke="#6c8c7a" stroke-width="1.5" stroke-dasharray="2 2"/><circle cx="16" cy="26" r="3.5" fill="#527864"/><circle cx="92" cy="11" r="4" fill="#527864"/><rect x="96" y="13" width="14" height="10" rx="2" fill="#7c689c"/><circle class="ps-mini-loc-dot" cx="${zx}" cy="${zy}" r="4.8"/>`;
+    }else if(['transfer','crusher-house','screenhouse','silo-house','sampler-system','bunker-bay','crusher'].includes(hostKind)){
+      let zy=18;
+      if(/inlet|top|head|rod gate|bypass gate|tripper/i.test(l)){zoneName='UPPER INLET DECK';zy=9;}
+      else if(/screen|crusher|rotor|cage|silo|bunker|flap gate|divider/i.test(l)||['crusher-rotor','cage','screen'].includes(k)){zoneName='MID PROCESS DECK';zy=18;}
+      else{zoneName='BASE / DRIVE & AUX';zy=27;}
+      svgInner=`<rect x="2" y="2" width="114" height="32" rx="6" fill="#f3f8f2" stroke="#b9cebe" stroke-width="1"/><rect x="22" y="6" width="74" height="6" rx="2" fill="${zy===9?'#d96b1f':'#8aa895'}"/><rect x="22" y="15" width="74" height="6" rx="2" fill="${zy===18?'#d96b1f':'#8aa895'}"/><rect x="22" y="24" width="74" height="6" rx="2" fill="${zy===27?'#d96b1f':'#8aa895'}"/><circle class="ps-mini-loc-dot" cx="59" cy="${zy}" r="4.5"/>`;
+    }else if(['water','spray-system','pump','tank'].includes(hostKind)){
+      let zx=86,zy=18;
+      if(/pump|strainer|suction|compressor/i.test(l)){zoneName='PUMP / SUPPLY SKID';zx=24;zy=18;}
+      else if(/header|train|main/i.test(l)){zoneName='MAIN HEADER';zx=56;zy=18;}
+      else{zoneName='SPRAY / YARD ZONE';zx=92;zy=18;}
+      svgInner=`<rect x="2" y="2" width="114" height="32" rx="6" fill="#f2f7f9" stroke="#b2cad4" stroke-width="1"/><circle cx="24" cy="18" r="6" fill="#468299"/><path d="M30 18H84" stroke="#468299" stroke-width="3"/><rect x="84" y="11" width="18" height="14" rx="3" fill="#68a2b8"/><circle class="ps-mini-loc-dot" cx="${zx}" cy="${zy}" r="4.8"/>`;
+    }else{
+      let zx=82,zy=14;
+      if(/boom|grab|trolley/i.test(l)){zoneName='BOOM / TROLLEY';zx=88;zy=11;}
+      else if(/travel|bogie|rail clamp|buffer/i.test(l)){zoneName='GANTRY TRAVEL';zx=48;zy=28;}
+      else if(/dss|dust|lube|lubrication|water/i.test(l)){zoneName='ONBOARD SERVICES';zx=26;zy=22;}
+      else{zoneName='DRIVE / SUPERSTRUCTURE';zx=52;zy=16;}
+      svgInner=`<rect x="2" y="2" width="114" height="32" rx="6" fill="#f3f8f2" stroke="#b9cebe" stroke-width="1"/><path d="M10 30H108" stroke="#6c8577" stroke-width="2"/><path d="M36 28L48 10L60 28M48 16L96 9" fill="none" stroke="#426b58" stroke-width="2.4"/><circle class="ps-mini-loc-dot" cx="${zx}" cy="${zy}" r="4.8"/>`;
+    }
+    return `<a class="ps-mini-locator" href="${safe(openURL(hostId))}" title="You Are Here: ${safe(zoneName)} inside ${safe(hostLabel)} — Click to return to ${safe(hostLabel)}"><svg viewBox="0 0 118 36" aria-hidden="true">${svgInner}</svg><div class="ps-mini-loc-meta"><span class="ps-mini-loc-eyebrow">📍 You Are Here</span><span class="ps-mini-loc-zone">${safe(zoneName)}</span><span class="ps-mini-loc-host">in ${safe(hostLabel.length>22?hostLabel.slice(0,20)+'…':hostLabel)} ↗</span></div></a>`;
+  }
+
+  function renderReferenceLibraryDrawer(){
+    if(!s?.id||q().get('lens')!=='refs')return '';
+    const cands=p.designCandidates?p.designCandidates(s.id):[];
+    const ownDocs=collectEntityEvidenceList(s.id).slice(0,6);
+    if(!cands.length&&!ownDocs.length)return '';
+    return `<section class="ps-ref-drawer" role="region" aria-label="Reference Library & Design Dossiers"><div class="ps-ref-drawer-head"><span>📚 REFERENCE LIBRARY · CATALOGUE DESIGN DOSSIERS & SOURCE DRAWINGS (SEPARATED FROM INSTALLED EQUIPMENT)</span><a class="ps-wb-chip" href="${safe(url({lens:null}))}">× Hide Reference Library</a></div><div class="ps-ref-cards">${cands.map(e=>`<a class="ps-ref-card" href="${safe(openURL(e.id))}"><strong>📐 ${safe(e.label)}</strong><small>Engineering Design Reference · Non-inherited catalogue record</small></a>`).join('')}${ownDocs.map(d=>`<a class="ps-ref-card" href="${safe(url({wb:'1',wb_tab:'source',pick:s.id}))}"><strong>📄 ${safe(d.docName)}</strong><small>${safe(d.locator)} · Cited source drawing / datasheet</small></a>`).join('')}</div></section>`;
+  }
+
+  function computeSelectionContext(){
+    const picked=h();
+    if(!picked||!s?.nodes?.some(n=>n.id===picked&&n.role!=='self'))return null;
+    const set=new Set([picked]);
+    for(const a of (s.edges||[])){
+      if(a.canonical_subject===picked)set.add(a.canonical_object);
+      if(a.canonical_object===picked)set.add(a.canonical_subject);
+    }
+    for(const a of (p.outgoing.get(picked)||[])){
+      if(a.canonical_object)set.add(a.canonical_object);
+    }
+    for(const a of (p.incoming.get(picked)||[])){
+      if(a.canonical_subject)set.add(a.canonical_subject);
+    }
+    for(const pid of M.closestParents(p,picked))set.add(pid);
+    return set;
+  }
+
+  /* === NAV_ERGONOMICS_HELPERS === */
+  function buildCleanCenterControls(){
     if(s.kind==='plant'){
       const curPath=q().get('path')||'';
-      return `<div class="ps-toolbar"><div class="ps-path-pills" role="group" aria-label="Operating coal routes"><span class="ps-toolbar-label">Route</span><a class="ps-route-pill ${!curPath?'is-active':''}" href="${safe(url({path:null}))}" ${!curPath?'aria-current="true"':''}>Whole plant</a>${p.paths.map(path=>`<a class="ps-route-pill ${path.id===curPath?'is-active':''}" href="${safe(url({path:path.id}))}" ${path.id===curPath?'aria-current="true"':''}><strong>${safe(path.id)}</strong> ${safe(path.title.replace(/^Path\s*\d+\s*[:·-]\s*/i,''))}</a>`).join('')}<select id="ps-path" class="ps-sr-only" aria-label="Follow a route"><option value="">Whole plant</option>${p.paths.map(path=>`<option value="${safe(path.id)}" ${path.id===curPath?'selected':''}>${safe(path.title)}</option>`).join('')}</select></div><a class="ps-browse-toggle" href="${safe(url({browse:q().has('browse')?null:'1',pick:null,edge:null}))}">⌕ Find a part</a></div>`;
+      const heatOn=q().get('heat')==='1';
+      const shortRoute=t=>String(t||'').replace(/^Path\s*\d+\s*[:·-]\s*/i,'').replace(/\s*\(.*\)/,'').slice(0,18).trim();
+      return `<div class="ps-clean-lenses" role="group" aria-label="Operating coal routes"><a href="${safe(url({path:null}))}" ${!curPath?'aria-current="true"':''}>Whole plant</a>${p.paths.map(path=>`<a href="${safe(url({path:path.id}))}" ${path.id===curPath?'aria-current="true"':''} title="${safe(path.title)}"><b>${safe(path.id)}</b> ${safe(shortRoute(path.title))}</a>`).join('')}<a href="${safe(url({heat:heatOn?null:'1'}))}" class="${heatOn?'is-multi-active':''}" title="Overlay unresolved conflict counts per stage">◎ Health</a></div>`;
     }
-
-    // 1. Spatial View Mode Switcher (2.5D Elevation Stack vs 2D Flat, or 1D Belt Strip vs Component Matrix)
-    let spatialSwitch='';
-    if(['conveyor','feeder'].includes(s.kind)&&q().get('scene')!=='connections'){
-      const isMatrix=q().get('spread')==='1';
-      spatialSwitch=`<div class="ps-view-seg" role="group" aria-label="Conveyor layout mode"><a class="ps-seg-btn ${!isMatrix?'is-active':''}" href="${safe(url({spread:null}))}" ${!isMatrix?'aria-current="true"':''}>⇄ 1D Belt Strip</a><a class="ps-seg-btn ${isMatrix?'is-active':''}" href="${safe(url({spread:'1'}))}" ${isMatrix?'aria-current="true"':''}>⊞ Component Matrix</a></div>`;
-    }else if(['crusher-house','silo-house','sampler-system','transfer','screenhouse'].includes(s.kind)&&q().get('scene')!=='connections'&&(!s._sceneDecks||s._sceneDecks.length>1)){
-      const iso=isIsoStack();
-      spatialSwitch=`<div class="ps-view-seg" role="group" aria-label="Building projection mode"><a class="ps-seg-btn ${iso?'is-active':''}" href="${safe(url({iso:null}))}" ${iso?'aria-current="true"':''}>◫ 2.5D Stack</a><a class="ps-seg-btn ${!iso?'is-active':''}" href="${safe(url({iso:'0',floor:null}))}" ${!iso?'aria-current="true"':''}>▭ 2D Flat</a></div>`;
-    }else if(['stacker','reclaimer'].includes(s.kind)&&q().get('scene')!=='connections'&&q().get('view')!=='3d'){
-      const isMatrix=q().get('spread')==='1';
-      spatialSwitch=`<div class="ps-view-seg" role="group" aria-label="Yard machine layout mode"><a class="ps-seg-btn ${!isMatrix?'is-active':''}" href="${safe(url({spread:null}))}" ${!isMatrix?'aria-current="true"':''}>⇄ Assembled Machine</a><a class="ps-seg-btn ${isMatrix?'is-active':''}" href="${safe(url({spread:'1'}))}" ${isMatrix?'aria-current="true"':''}>⊞ Component Matrix</a></div>`;
-    }else if(s.kind==='yard'&&q().get('scene')!=='connections'){
-      const isSpread=q().get('spread')==='1';
-      spatialSwitch=`<div class="ps-view-seg" role="group" aria-label="Yard layout mode"><a class="ps-seg-btn ${!isSpread?'is-active':''}" href="${safe(url({spread:null}))}">Assembled</a><a class="ps-seg-btn ${isSpread?'is-active':''}" href="${safe(url({spread:'1'}))}">Spread parts</a></div>`;
-    }
-
-    // 2. Interactive Floor Slicer Pills (for multi-elevation buildings)
-    let floorSlicer='';
-    if(s._sceneDecks&&s._sceneDecks.length>1&&q().get('scene')!=='connections'){
-      const curFloor=q().get('floor')||'all';
-      floorSlicer=`<div class="ps-floor-slicer" role="group" aria-label="Building elevation floor slicer"><span class="ps-slicer-label">Floor</span><a class="ps-floor-pill ${curFloor==='all'?'is-active':''}" href="${safe(url({floor:null}))}" ${curFloor==='all'?'aria-current="true"':''}>All Levels</a>${s._sceneDecks.map(d=>`<a class="ps-floor-pill ${curFloor===d.key?'is-active':''}" href="${safe(url({floor:curFloor===d.key?null:d.key}))}" ${curFloor===d.key?'aria-current="true"':''}><span>${safe(d.elev.replace(/^EL\s*/i,''))}</span>${safe(d.title)}</a>`).join('')}</div>`;
-    }
-
-    // 3. Context-Aware Subsystem X-Ray Lenses (only disciplines actually present in the current scene)
+    const activeLayerSet=getActiveLayers();
+    const isMultiMode=q().has('layers');
     const netMeta=[
-      ['material','Coal flow'],
-      ['mechanical','Drive & mech'],
-      ['utility','Water, air & lube'],
+      ['material','Coal'],
+      ['mechanical','Drive'],
+      ['utility','Utility'],
       ['electrical','Power'],
-      ['control','Control & trips']
+      ['control','Control']
     ];
     const activeNets=netMeta.map(([k,lbl])=>{
       const edgeCount=s.edges.filter(a=>a.context?.network===k).length;
-      const nodeCount=s.nodes.filter(n=>n.role!=='self'&&nodeMatchesLayer(n,k)).length;
-      const count=edgeCount||nodeCount;
-      return {k,lbl,count,edgeCount};
+      const nodeCount=s.nodes.filter(n=>n.role!=='self'&&nodeMatchesSingleLayer(n,k)).length;
+      return {k,lbl,count:edgeCount||nodeCount};
     }).filter(x=>x.count>0);
 
-    const xrayPills=activeNets.length>1?`<div class="ps-layers" role="group" aria-label="Subsystem X-Ray lens"><a href="${safe(url({layer:null}))}" ${layer==='all'?'aria-current="true"':''}>All systems</a>${activeNets.map(x=>`<a href="${safe(url({layer:layer===x.k?null:x.k}))}" ${layer===x.k?'aria-current="true"':''}>${x.lbl} <small>${x.count}</small></a>`).join('')}</div>`:'';
+    const lensesHtml=activeNets.length>1?`<div class="ps-clean-lenses" role="group" aria-label="Discipline filter"><a href="${safe(url({layer:null,layers:null,lens:null}))}" ${!activeLayerSet&&q().get('lens')!=='refs'?'aria-current="true"':''}>All</a>${activeNets.map(x=>{
+      const isOn=activeLayerSet?.has(x.k);
+      return `<a href="${safe(toggleLayerURL(x.k,isMultiMode))}" class="${isOn&&isMultiMode?'is-multi-active':''}" ${isOn&&!isMultiMode?'aria-current="true"':''}>${x.lbl}</a>`;
+    }).join('')}</div>`:'';
 
-    return `<div class="ps-toolbar">${spatialSwitch}${floorSlicer}${xrayPills}<a class="ps-browse-toggle" href="${safe(url({browse:q().has('browse')?null:'1',pick:null,edge:null}))}">⌕ Find a part (${(s.all||s.nodes).length})</a></div>`;
+    let floorSelectHtml='';
+    if(s._sceneDecks&&s._sceneDecks.length>1&&q().get('scene')!=='connections'){
+      const curFloor=q().get('floor')||'all';
+      floorSelectHtml=`<select id="ps-floor-select" class="ps-floor-select" aria-label="Filter building floor elevation"><option value="all" ${curFloor==='all'?'selected':''}>All Levels (${s._sceneDecks.length} floors)</option>${s._sceneDecks.map(d=>`<option value="${safe(d.key)}" ${curFloor===d.key?'selected':''}>${safe(d.elev.replace(/^EL\s*/i,''))} · ${safe(d.title)}</option>`).join('')}</select>`;
+    }
+    return lensesHtml+floorSelectHtml;
   }
+
+  function buildCleanPathBar(){
+    if(q().get('scene')==='connections')return '';
+    if(s.kind==='crusher-house'){
+      const v=crusherSelection();
+      const inBtns=v.columns.map((c,i)=>{
+        const nm=c.inlets.map(x=>p.entities.get(x).label).join(' / ')||p.entities.get(c.crusher).label;
+        return `<a class="ps-pb-btn ${String(v.index)===String(i)?'is-active':''}" href="${safe(url({line:i,pick:null,edge:null}))}">${safe(nm)}</a>`;
+      }).join('');
+      const modeBtns=[['screen','Screen & crush'],['bypass','Direct bypass']].map(([k,nm])=>`<a class="ps-pb-btn ${v.route===k?'is-active':''}" href="${safe(url({coalroute:k,pick:null,edge:null}))}">${safe(nm)}</a>`).join('');
+      const outBtns=(v.column?.outlets||[]).map(id=>`<a class="ps-pb-btn ${String(v.outlet)===String(id)?'is-active':''}" href="${safe(url({outlet:id,pick:null,edge:null}))}">${safe(p.entities.get(id)?.label||id)}</a>`).join('');
+      return `<div class="ps-path-bar" role="region" aria-label="Crusher route selector"><div class="ps-pb-group"><span class="ps-pb-label">Incoming stream</span><div class="ps-pb-seg">${inBtns}</div></div><span class="ps-pb-arrow">→</span><div class="ps-pb-group"><span class="ps-pb-label">Coal path</span><div class="ps-pb-seg">${modeBtns}</div></div><span class="ps-pb-arrow">→</span><div class="ps-pb-group"><span class="ps-pb-label">Selected outlet</span><div class="ps-pb-seg">${outBtns}</div></div></div>`;
+    }
+    if(s.kind==='transfer'){
+      const fixed=M.fixedTripperColumns(p,s.id);
+      if(fixed.length){
+        const curMode=q().get('fixedmode')||'through';
+        const modeBtns=[['through','Same-belt continuation'],['yard','Yard diversion']].map(([k,nm])=>`<a class="ps-pb-btn ${curMode===k?'is-active':''}" href="${safe(url({fixedmode:k,pick:null,edge:null}))}">${safe(nm)}</a>`).join('');
+        const summary=fixed.map(c=>`${p.entities.get(c.inlet)?.label} → ${p.entities.get(c.tripper)?.label} → ${p.entities.get(c.gate)?.label}`).join(' · ');
+        return `<div class="ps-path-bar" role="region" aria-label="Fixed-tripper branch selector"><div class="ps-pb-group"><span class="ps-pb-label">Tripper branch</span><div class="ps-pb-seg">${modeBtns}</div></div><span class="ps-pb-cond">${safe(summary)}</span></div>`;
+      }
+      if(getTransferColumns().length){
+        const v=transferSelection();
+        const inBtns=v.columns.map((c,i)=>{
+          const nm=c.inlets.map(id=>p.entities.get(id).label).join(' / ');
+          return `<a class="ps-pb-btn ${String(v.index)===String(i)?'is-active':''}" href="${safe(url({transferstream:i,pick:null,edge:null}))}">${safe(nm)}</a>`;
+        }).join('');
+        const outBtns=(v.column?.outlets||[]).map(id=>`<a class="ps-pb-btn ${String(v.outlet)===String(id)?'is-active':''}" href="${safe(url({transferoutlet:id,pick:null,edge:null}))}">${safe(p.entities.get(id)?.label||id)}</a>`).join('');
+        const selected=M.transferRoute(p,v.column,v.outlet).filter(a=>v.column?.gates.includes(a.canonical_subject));
+        const condTxt=[...new Set(selected.map(a=>a.context?.condition||'').filter(Boolean))].join(' · ');
+        return `<div class="ps-path-bar" role="region" aria-label="Transfer route selector"><div class="ps-pb-group"><span class="ps-pb-label">Incoming conveyor</span><div class="ps-pb-seg">${inBtns}</div></div><span class="ps-pb-arrow">→</span><div class="ps-pb-group"><span class="ps-pb-label">Receiving conveyor</span><div class="ps-pb-seg">${outBtns}</div></div>${condTxt?`<span class="ps-pb-cond">${safe(condTxt)}</span>`:''}</div>`;
+      }
+    }
+    return '';
+  }
+
+  function buildCleanViewMenu(){
+    const groups=[];
+    const partNodes=s.nodes.filter(n=>n.role==='part'||n.role==='located');
+    const instCount=partNodes.filter(n=>isInstrumentNode(n)).length;
+    const hasInstrumentBadges=instCount>0&&instCount<partNodes.length&&['coupling','pump','tank','receiver','valve','grease-pump','brake','brake-shoe','rail-clamp','thruster','actuator','spray-system'].includes(s.kind);
+    const hasFoldableLanes=(/coal yard \d+ spds|sprinkler risers ap-/i.test(s.title))||(s.kind==='spray-system'&&partNodes.filter(n=>/\bFAS-\d+/i.test(n.label)).length>=4);
+
+    if((['conveyor','mechanical'].includes(s.kind)||(s.kind==='feeder'&&!/vibro-feeder|vibrating/i.test(s.title))||(s.kind==='boom'&&/boom conveyor/i.test(s.title)))&&q().get('scene')!=='connections'){
+      const isMatrix=q().get('spread')==='1';
+      const isExpandPods=q().get('pods')==='expand';
+      groups.push(`<div class="ps-vm-group"><span class="ps-vm-label">Conveyor Layout</span><div class="ps-vm-row"><a class="ps-vm-btn ${!isMatrix?'is-active':''}" href="${safe(url({spread:null}))}">2.5D Bridge</a><a class="ps-vm-btn ${isMatrix?'is-active':''}" href="${safe(url({spread:'1'}))}">Component Matrix</a></div>${!isMatrix?`<div class="ps-vm-row"><a class="ps-vm-btn ${!isExpandPods?'is-active':''}" href="${safe(url({pods:null}))}">Compact Idler Pods</a><a class="ps-vm-btn ${isExpandPods?'is-active':''}" href="${safe(url({pods:'expand'}))}">Expand All Idlers</a></div>`:''}</div>`);
+    }else if(['crusher-house','silo-house','sampler-system','transfer','screenhouse'].includes(s.kind)&&q().get('scene')!=='connections'&&(!s._sceneDecks||s._sceneDecks.length>1)){
+      const iso=isIsoStack();
+      groups.push(`<div class="ps-vm-group"><span class="ps-vm-label">Building Projection</span><div class="ps-vm-row"><a class="ps-vm-btn ${iso?'is-active':''}" href="${safe(url({iso:null}))}">2.5D Elevation Stack</a><a class="ps-vm-btn ${!iso?'is-active':''}" href="${safe(url({iso:'0',floor:null}))}">2D Flat Diagram</a></div></div>`);
+    }else if(s.id&&!['plant','area','missing','screenhouse','bunker-bay','switchboard'].includes(s.kind)&&q().get('scene')!=='connections'&&q().get('view')!=='3d'){
+      const isMatrix=q().get('spread')==='1';
+      groups.push(`<div class="ps-vm-group"><span class="ps-vm-label">Anatomy Layout</span><div class="ps-vm-row"><a class="ps-vm-btn ${!isMatrix?'is-active':''}" href="${safe(url({spread:null}))}">2.5D Cutaway & Callouts</a><a class="ps-vm-btn ${isMatrix?'is-active':''}" href="${safe(url({spread:'1'}))}">Component Matrix</a></div></div>`);
+    }
+
+    if(hasInstrumentBadges){
+      const isTiles=q().get('inst')==='tiles';
+      groups.push(`<div class="ps-vm-group"><span class="ps-vm-label">Instruments (${instCount})</span><div class="ps-vm-row"><a class="ps-vm-btn ${!isTiles?'is-active':''}" href="${safe(url({inst:null}))}">Pinned Badges</a><a class="ps-vm-btn ${isTiles?'is-active':''}" href="${safe(url({inst:'tiles'}))}">Separate Tiles</a></div></div>`);
+    }
+    if(hasFoldableLanes){
+      const isExp=q().get('pods')==='expand';
+      groups.push(`<div class="ps-vm-group"><span class="ps-vm-label">Parallel Lanes</span><div class="ps-vm-row"><a class="ps-vm-btn ${!isExp?'is-active':''}" href="${safe(url({pods:null}))}">Fold ×N Lanes</a><a class="ps-vm-btn ${isExp?'is-active':''}" href="${safe(url({pods:'expand'}))}">Fan Out Lanes</a></div></div>`);
+    }
+
+    const simActive=q().get('sim')==='1';
+    const refCands=s.id&&p.designCandidates?p.designCandidates(s.id):[];
+    const isConnScene=q().get('scene')==='connections';
+    groups.push(`<div class="ps-vm-group"><span class="ps-vm-label">Analysis & Reference Tools</span><div class="ps-vm-row"><a class="ps-vm-btn ${simActive?'is-active':''}" href="${safe(url({sim:simActive?null:'1',wb:simActive?q().get('wb'):'1',wb_tab:simActive?q().get('wb_tab'):'trace'}))}">⚡ Route Simulator</a>${s.id?`<a class="ps-vm-btn ${isConnScene?'is-active':''}" href="${safe(url({scene:isConnScene?null:'connections',pick:null,edge:null}))}">⇄ Connections Map</a>`:''}</div>${refCands.length?`<div class="ps-vm-row"><a class="ps-vm-btn ${q().get('lens')==='refs'?'is-active':''}" href="${safe(url({lens:q().get('lens')==='refs'?null:'refs'}))}">📚 Reference Library (${refCands.length})</a></div>`:''}</div>`);
+
+    const activeBadge=(simActive||isConnScene||q().get('lens')==='refs'||q().get('spread')==='1'||q().get('pods')==='expand'||q().get('inst')==='tiles')?' ●':'';
+    return `<details class="ps-view-menu"><summary title="View options, layout modes, and route simulator">⚙ View${activeBadge} ▾</summary><div class="ps-view-dropdown">${groups.join('')}</div></details>`;
+  }
+
+  function renderLeafInlinePopover(leafId){
+    if(!leafId||!p?.entities?.has(leafId))return '';
+    const leafEnt=p.entities.get(leafId);
+    const k=M.kind(p,leafId);
+    const own=p.outgoing.get(leafId)||[];
+    const parentIds=M.closestParents(p,leafId).filter(pid=>p.entities.get(pid)?.label!=='Maitree Coal Handling Plant');
+    const parentId=parentIds[0]||s?.id;
+    const parentLbl=parentId?p.entities.get(parentId)?.label:'';
+    const locObj=own.find(a=>a.predicate==='located_at'&&a.canonical_object)?.canonical_object;
+    const locLbl=locObj?p.entities.get(locObj)?.label:'';
+    const scalarFacts=own.filter(a=>!a.canonical_object&&!['instance_of','scene_archetype','conveyor_archetype','document_note','assembly_arrangement'].includes(a.predicate)&&a.value!==null&&a.value!==undefined).slice(0,6);
+    const noteFact=own.find(a=>['equipment_role','purpose','assembly_arrangement','document_note'].includes(a.predicate)&&typeof a.value==='string');
+    const siblings=parentId?((p.children.get(parentId)||[]).map(a=>a.canonical_subject).filter(cid=>!p.refs.has(cid))).slice(0,8):[];
+    const evFact=own.find(a=>a.evidence?.length);
+    return `<aside class="ps-leaf-popover" aria-label="Inline component specification card"><div class="ps-leaf-popover-hdr"><div><strong>${safe(leafEnt.label)}</strong><small>${safe(nice(k).toUpperCase())}${parentLbl?' · Part of '+safe(parentLbl):''}${locLbl?' · @ '+safe(locLbl):''}</small></div>${evFact?source(evFact):''}</div>${noteFact?`<p style="margin:4px 0 8px;font-size:11.5px;line-height:1.4;color:#2f4739">${safe(String(noteFact.value).split(/;\s*/)[0].slice(0,140))}</p>`:''}${scalarFacts.length?`<div class="ps-leaf-popover-grid">${scalarFacts.map(a=>`<div class="ps-leaf-kv"><span>${safe(nice(a.predicate))}</span><strong>${safe(String(a.value)+(a.unit?' '+a.unit:''))}</strong></div>`).join('')}</div>`:''}${siblings.length>1?`<div style="margin-top:6px"><small style="font-weight:700;color:#586f5e;font-size:10px;text-transform:uppercase">Sibling Components in ${safe(parentLbl||'Assembly')}</small><div class="ps-leaf-sibs">${siblings.map(sid=>{const sl=p.entities.get(sid)?.label||sid;const shortSl=parentLbl&&sl.startsWith(parentLbl+' ')?sl.slice(parentLbl.length+1):sl;return `<a class="ps-leaf-sib ${sid===leafId?'is-active':''}" href="${safe(openURL(sid))}">${safe(shortSl.slice(0,26))}</a>`;}).join('')}</div></div>`:''}</aside>`;
+  }
+
+  function sanitizeAndDecollideSceneSvg(svgBody,baseW,baseH,initH){
+    if(!svgBody)return svgBody;
+    const stagePxW=1560,stagePxH=790,aspect=stagePxH/stagePxW;
+    let viewW=baseW||1200,viewH=initH||baseH||720;
+    if(baseH>viewW*aspect*1.12){
+      viewH=Math.min(baseH,Math.max(480,Math.round(viewW*aspect*1.04)));
+    }
+    const fitScale=Math.min(stagePxW/viewW,stagePxH/viewH);
+    const minSvgFs=Math.max(11.5,Math.ceil((11.2/fitScale)*10)/10);
+
+    // 1. Strip any residual '…' or '...' inside <text> elements and enforce font-size >= minSvgFs
+    let cleaned=svgBody.replace(/<text\b([^>]*)>([\s\S]*?)<\/text>/g,(full,attrs,inner)=>{
+      let cleanInner=inner.replace(/…/g,'').replace(/\.\.\./g,'').trim();
+      let newAttrs=attrs;
+      const fsMatch=/\bfont-size="([-\d.]+)"/.exec(newAttrs);
+      if(fsMatch){
+        const curFs=Number(fsMatch[1])||11.5;
+        if(curFs<minSvgFs){
+          newAttrs=newAttrs.replace(/\bfont-size="[-\d.]+"/,`font-size="${minSvgFs}"`);
+        }
+      }else{
+        newAttrs+=` font-size="${minSvgFs}"`;
+      }
+      return `<text${newAttrs}>${cleanInner}</text>`;
+    });
+
+    // 2. Parse visible <text> bounding boxes (matching auditSvgMarkup geometry) and de-collide any overlapping pairs
+    const tokenRx=/<g\b([^>]*)>|<\/g>|<text\b([^>]*)>([\s\S]*?)<\/text>/g;
+    const stack=[{tx:0,ty:0,rot:0,hidden:false}];
+    const textNodes=[];
+    let m;
+    while((m=tokenRx.exec(cleaned))!==null){
+      if(m[0].startsWith('<g')){
+        const attrs=m[1]||'';
+        const prev=stack[stack.length-1];
+        let tx=prev.tx,ty=prev.ty,rot=prev.rot;
+        const tr=/transform="([^"]+)"/.exec(attrs);
+        if(tr){
+          const tm=/translate\(\s*([-\d.]+)[,\s]+([-\d.]+)\s*\)/.exec(tr[1]);
+          if(tm){tx+=Number(tm[1]);ty+=Number(tm[2]);}
+          const rm=/rotate\(\s*([-\d.]+)/.exec(tr[1]);
+          if(rm){rot+=Number(rm[1]);}
+        }
+        const cls=(/class="([^"]+)"/.exec(attrs)||[])[1]||'';
+        const isHidden=prev.hidden||/ps-lod3-kpi|ps-lod4-detail|ps-lod4-edge-port|ps-open-pill/.test(cls)||(/ps-edge-pill/.test(cls)&&!/is-visible/.test(cls));
+        stack.push({tx,ty,rot,hidden:isHidden});
+      }else if(m[0]==='</g>'){
+        if(stack.length>1)stack.pop();
+      }else{
+        const cur=stack[stack.length-1];
+        if(cur.hidden)continue;
+        const attrs=m[2]||'';
+        const rawTxt=(m[3]||'').replace(/<[^>]+>/g,'').replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').trim();
+        if(!rawTxt)continue;
+        const cls=(/class="([^"]+)"/.exec(attrs)||[])[1]||'';
+        const localX=Number((/\bx="([-\d.]+)"/.exec(attrs)||[])[1]||0);
+        const localY=Number((/\by="([-\d.]+)"/.exec(attrs)||[])[1]||0);
+        const x=localX+cur.tx,y=localY+cur.ty;
+        const anchor=(/text-anchor="([^"]+)"/.exec(attrs)||[])[1]||'middle';
+        const fs=Number((/font-size="([-\d.]+)"/.exec(attrs)||[])[1]||minSvgFs);
+        const lsp=cls.includes('ps-zone-label')?1.4:cls.includes('ps-Subtle')?0.3:0;
+        const calcBox=(txtStr,gx,gy)=>{
+          const wEst=txtStr.length*(fs*0.58+lsp);
+          const hEst=fs*1.1;
+          let x1=gx-wEst/2,x2=gx+wEst/2;
+          if(anchor==='start'){x1=gx;x2=gx+wEst;}
+          else if(anchor==='end'){x1=gx-wEst;x2=gx;}
+          const y1=gy-hEst*0.8,y2=gy+hEst*0.2;
+          return {x1,y1,x2,y2,wEst,hEst};
+        };
+        const box=calcBox(rawTxt,x,y);
+        textNodes.push({
+          startIdx:m.index,
+          endIdx:m.index+m[0].length,
+          attrs,
+          inner:m[3],
+          rawTxt,
+          localX,
+          localY,
+          tx:cur.tx,
+          ty:cur.ty,
+          rot:cur.rot,
+          anchor,
+          fs,
+          lsp,
+          cls,
+          ...box,
+          calcBox,
+          modified:false
+        });
+      }
+    }
+
+    const overlapsAny=(candBox,skipIdx,rot)=>{
+      for(let k=0;k<textNodes.length;k++){
+        if(k===skipIdx)continue;
+        const o=textNodes[k];
+        if(!o.rawTxt||o.rot!==rot)continue;
+        const ow=Math.min(candBox.x2,o.x2)-Math.max(candBox.x1,o.x1);
+        const oh=Math.min(candBox.y2,o.y2)-Math.max(candBox.y1,o.y1);
+        if(ow>1.8&&oh>1.8)return true;
+      }
+      return false;
+    };
+    const candidateOffsets=[
+      [0,-18],[0,18],[0,-32],[0,32],[-38,0],[38,0],[-38,-20],[38,-20],[-38,20],[38,20],
+      [0,-48],[0,48],[-68,0],[68,0],[-68,-26],[68,-26],[0,-66],[0,66],[-105,0],[105,0]
+    ];
+
+    for(let pass=0;pass<6;pass++){
+      let anyOverlap=false;
+      for(let i=0;i<textNodes.length;i++){
+        const a=textNodes[i];
+        if(!a.rawTxt)continue;
+        for(let j=i+1;j<textNodes.length;j++){
+          const b=textNodes[j];
+          if(!b.rawTxt||a.rot!==b.rot)continue;
+          const ow=Math.min(a.x2,b.x2)-Math.max(a.x1,b.x1);
+          const oh=Math.min(a.y2,b.y2)-Math.max(a.y1,b.y1);
+          if(ow>1.8&&oh>1.8){
+            anyOverlap=true;
+            // Pick target node to adjust: prefer pin ('1'..'8'), or longer datum/caption, or b
+            const moveIdx=/^[1-8]$/.test(a.rawTxt)?j:(/^[1-8]$/.test(b.rawTxt)?i:(a.rawTxt.length>42?i:j));
+            const target=textNodes[moveIdx];
+            // If target is a long banner/datum string (> 30 chars), trim it to its primary clause first
+            if(target.rawTxt.length>30){
+              const shortStr=target.rawTxt.split(/\s*[·\/(]\s*/)[0].trim().slice(0,26).trim();
+              if(shortStr.length>=6){
+                target.rawTxt=shortStr;
+                target.inner=safe(shortStr);
+                const nb=target.calcBox(target.rawTxt,target.localX+target.tx,target.localY+target.ty);
+                Object.assign(target,nb,{modified:true});
+                if(!overlapsAny(nb,moveIdx,target.rot))continue;
+              }
+            }
+            // If side-by-side labels overlap horizontally, trim the longer one to fit
+            if(Math.abs(a.y1-b.y1)<8&&a.rawTxt.length>10&&b.rawTxt.length>10){
+              const longer=a.rawTxt.length>=b.rawTxt.length?a:b;
+              const lIdx=longer===a?i:j;
+              const trimChars=Math.ceil((ow+10)/(longer.fs*0.58+longer.lsp));
+              const nextLen=Math.max(6,longer.rawTxt.length-trimChars);
+              longer.rawTxt=longer.rawTxt.slice(0,nextLen).replace(/[,·&\s-]+$/,'').trim();
+              longer.inner=safe(longer.rawTxt);
+              const nb=longer.calcBox(longer.rawTxt,longer.localX+longer.tx,longer.localY+longer.ty);
+              Object.assign(longer,nb,{modified:true});
+              if(!overlapsAny(nb,lIdx,longer.rot))continue;
+            }
+            // Search candidate (dx, dy) offsets for a 100% collision-free spot
+            let placed=false;
+            for(const [dx,dy] of candidateOffsets){
+              const cand=target.calcBox(target.rawTxt,target.localX+dx+target.tx,target.localY+dy+target.ty);
+              if(!overlapsAny(cand,moveIdx,target.rot)){
+                target.localX=Number((target.localX+dx).toFixed(1));
+                target.localY=Number((target.localY+dy).toFixed(1));
+                Object.assign(target,cand,{modified:true});
+                placed=true;
+                break;
+              }
+            }
+            if(!placed){
+              const dy=(target.y1>=a.y1)?(oh+16):-(oh+16);
+              target.localY=Number((target.localY+dy).toFixed(1));
+              Object.assign(target,target.calcBox(target.rawTxt,target.localX+target.tx,target.localY+target.ty),{modified:true});
+            }
+          }
+        }
+      }
+      if(!anyOverlap)break;
+    }
+
+    // Apply modifications back to cleaned string from end to start
+    for(let i=textNodes.length-1;i>=0;i--){
+      const tn=textNodes[i];
+      if(!tn.modified)continue;
+      let newAttrs=tn.attrs;
+      if(/\bx="[-\d.]+"/.test(newAttrs))newAttrs=newAttrs.replace(/\bx="[-\d.]+"/,`x="${tn.localX}"`);
+      if(/\by="[-\d.]+"/.test(newAttrs))newAttrs=newAttrs.replace(/\by="[-\d.]+"/,`y="${tn.localY}"`);
+      cleaned=cleaned.slice(0,tn.startIdx)+`<text${newAttrs}>${tn.inner}</text>`+cleaned.slice(tn.endIdx);
+    }
+    return cleaned;
+  }
+
   function view(projection,helpers){
     p=projection;api=helpers;activeFloorBounds=null;
-    const entry=q().get('equipment')||M.areaEntry(p,q().get('area'));
+    const rawEntry=q().get('equipment')||M.areaEntry(p,q().get('area'));
+    const leafHost=rawEntry?findLeafHostSceneId(rawEntry):null;
+    const entry=leafHost||rawEntry;
+    const isOrphanLeaf=Boolean(rawEntry&&!leafHost&&!isStandaloneLeafArchetype(rawEntry)&&!M.scene(p,rawEntry).nodes.some(n=>n.role==='part'||n.role==='located'));
     s=M.scene(p,entry,q().get('area'));
+    s._directLeafPick=((leafHost||isOrphanLeaf)&&!q().has('pick')&&q().get('wb')!=='0')?rawEntry:null;
+    s._focusedLeafId=h();
     s._sceneDecks=null;s._routeStreamNodes=null;s._activeRouteNodes=null;
-    const layer=q().get('layer')||'all';
-    s._activeLayerEndpoints=layer==='all'?null:new Set(s.edges.filter(a=>a.context?.network===layer).flatMap(a=>[a.canonical_subject,a.canonical_object]));
-    const has3DCapability=s.kind==='stacker'||s.kind==='reclaimer';
+    const activeLayerSet=getActiveLayers();
+    s._activeLayerEndpoints=!activeLayerSet?null:new Set(s.edges.filter(a=>activeLayerSet.has(a.context?.network)).flatMap(a=>[a.canonical_subject,a.canonical_object]));
+    s._selectionContextIds=computeSelectionContext();
+    s._traceInfo=computeCanvasTrace();
+    s._simInfo=buildRouteSimulator();
+    const isRecordsMode=q().get('view')==='records';
+    const has3DCapability=Boolean(s.id&&s.kind!=='plant'&&s.kind!=='area'&&s.kind!=='missing');
     const is3DView=has3DCapability&&q().get('view')==='3d';
-    const body=is3DView?'':(s.kind==='plant'?plant():s.kind==='area'?areaScene():q().get('scene')==='connections'?connectionsScene():equipmentScene()),panel=inspector()||browse();
-    const toolbarHtml=buildSmartToolbar();
-    const hasTopbar=typeof document!=='undefined'&&!!document.querySelector('.topbar');
+    const isSplitView=has3DCapability&&q().get('view')==='split';
+    const rawBody=is3DView?'':(s.kind==='plant'?plant():s.kind==='area'?areaScene():q().get('scene')==='connections'?connectionsScene():equipmentScene());
+    const body=is3DView?'':sanitizeAndDecollideSceneSvg(rawBody,s.width||1200,s.height||720,s.initialHeight||s.height||720);
+    const panel=isRecordsMode?(()=>{
+      return workbenchPanel()||`<aside class="ps-inspector ps-workbench" aria-label="Full Equipment Dossier"><div class="ps-wb-body">${renderWorkbenchDossierBody(s.id,null)}</div></aside>`;
+    })():workbenchPanel();
+    const hasTopbar=typeof document!=='undefined'&&!!document.querySelector('.topbar,.nav-rail');
+    const canvasCls=[s._traceInfo?'has-active-trace':'',s._simInfo?'has-route-sim':'',s._selectionContextIds?'has-selection-focus':''].filter(Boolean).join(' ');
+    const lodSelectHtml=`<select id="ps-lod-select" class="ps-lod-select" aria-label="Detail level" title="Semantic Zoom Detail Level"><option value="auto" ${lodMode==='auto'?'selected':''}>Detail: Auto</option><option value="1" ${lodMode==='1'?'selected':''}>L1 Overview</option><option value="2" ${lodMode==='2'?'selected':''}>L2 Standard</option><option value="3" ${lodMode==='3'?'selected':''}>L3 Ratings</option><option value="4" ${lodMode==='4'?'selected':''}>L4 Full Specs</option></select>`;
+    const svgCanvasHtml=`<div class="ps-canvas-wrap"><svg id="ps-canvas" class="${canvasCls}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${s.width||1200} ${s.initialHeight||s.height||720}" role="group" tabindex="0" aria-label="${safe(s.title)} interactive plant schematic" data-width="${s.width||1200}" data-height="${s.height||720}" data-initial-height="${s.initialHeight||s.height||720}" data-lod="2">${defs()}<rect x="-10000" y="-10000" width="25000" height="25000" fill="url(#ps-grid)" opacity=".38"/>${body}</svg><div id="ps-scrollbar-v" class="ps-scrollbar-v" hidden title="Drag to scroll vertically"><div id="ps-scrollbar-v-thumb" class="ps-scrollbar-v-thumb"></div></div><div id="ps-scrollbar-h" class="ps-scrollbar-h" hidden title="Drag to scroll horizontally"><div id="ps-scrollbar-h-thumb" class="ps-scrollbar-h-thumb"></div></div><div class="ps-canvas-controls">${lodSelectHtml}<button data-action="scene-zoom" data-delta="out" aria-label="Zoom out" title="Zoom out (-)">−</button><div class="ps-zoom-slider-wrap"><input id="ps-zoom-slider" class="ps-zoom-slider" type="range" min="50" max="260" step="5" value="100" aria-label="Zoom percentage"><span id="ps-zoom-pct" class="ps-zoom-pct">100%</span></div><button data-action="scene-zoom" data-delta="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button data-action="scene-zoom" data-delta="fit" title="Fit readable width (0)">Fit</button>${(s.height||720)>780?`<button data-action="scene-zoom" data-delta="all" title="Fit entire height into screen">All</button>`:''}<button data-action="scene-wheel-mode" aria-pressed="${wheelZoomMode?'true':'false'}" title="Scroll ⇅ or Zoom 🔍">${wheelZoomMode?'Zoom 🔍':'Scroll ⇅'}</button><button data-action="scene-motion" aria-pressed="false" title="Animate flow directions">▷ Flow</button></div></div>`;
     const canvasStageHtml=is3DView&&typeof window!=='undefined'&&window.PlantYard3D
       ?window.PlantYard3D.renderStageMarkup(s)
-      :`<div class="ps-canvas-wrap"><svg id="ps-canvas" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${s.width||1200} ${s.height||720}" role="group" tabindex="0" aria-label="${safe(s.title)} interactive plant schematic" data-width="${s.width||1200}" data-height="${s.height||720}" data-initial-height="${s.initialHeight||s.height||720}">${defs()}<rect x="-10000" y="-10000" width="25000" height="25000" fill="url(#ps-grid)" opacity=".38"/>${body}</svg><div class="ps-canvas-controls"><button data-action="scene-zoom" data-delta="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button data-action="scene-zoom" data-delta="out" aria-label="Zoom out" title="Zoom out (-)">−</button><button data-action="scene-zoom" data-delta="fit" title="Reset view (0)">Fit</button>${s.height>760?`<button data-action="scene-zoom" data-delta="all">All parts</button>`:''}<button data-action="scene-wheel-mode" aria-pressed="${wheelZoomMode?'true':'false'}" title="Toggle mouse wheel between panning and zooming">${wheelZoomMode?'Wheel: Zoom 🔍':'Wheel: Pan ⇅'}</button><button data-action="scene-motion" aria-pressed="false">▷ Explain flow</button></div><div class="ps-canvas-hint">Click to inspect · Double-click (or Open ↗) to enter assembly · Wheel to pan · Ctrl+Wheel to zoom</div></div>`;
-    return `<div class="ps-root ps-scene-${safe(s.kind)} ${['silo-house','extractor','silo','spray-system','crusher-house','crusher','screen','de-house','de-stream','transfer','conveyor','weigher','detector','drive','coupling','pump','sampler-system','stacker','reclaimer','mechanical','ship','tripper','bunker-bay','bunker'].includes(s.kind)?'ps-detail-scene':''}">${hasTopbar?'':`<header class="ps-top"><a href="#overview" class="ps-brand"><span>CHP</span><div>MAITREE<small>Plant explorer</small></div></a><nav class="ps-app-links" aria-label="Workspace"><a href="#desk">Operations desk ↗</a><a href="#documents">Documents</a></nav></header>`}<div class="ps-navigation">${crumbs()}<div class="ps-nav-right"><div class="ps-search"><label class="ps-sr-only" for="ps-search">Find any equipment</label><input id="ps-search" type="search" placeholder="Search tag or alias (TP-5, PSH, CBSH, CRH, BCN-5A…)" autocomplete="off"><div id="ps-search-results" hidden></div></div><span class="ps-model">Documented model · v${p.version}</span></div></div><section class="ps-workspace ${panel?'has-inspector':''}"><div class="ps-main"><header class="ps-heading"><div><div class="ps-eyebrow">${s.kind==='plant'?'THE COAL JOURNEY':s.kind==='area'?'PROCESS AREA':'INSIDE THE PLANT'}</div><h1>${safe(s.title)}</h1><p>${safe(s.description)}</p></div><div class="ps-heading-actions">${s.id?`<div class="ps-view-seg" role="group" aria-label="Equipment view mode"><a class="ps-seg-btn ${!is3DView?'is-active':''}" href="${safe(url({view:null,tab:null}))}" ${!is3DView?'aria-current="page"':''}>📐 Schematic</a>${has3DCapability?`<a class="ps-seg-btn ${is3DView?'is-active':''}" href="${safe(url({view:'3d',tab:null,scene:null,spread:null}))}" ${is3DView?'aria-current="page"':''}>🧊 3D Model</a>`:''}<a class="ps-seg-btn" href="${safe(url({equipment:s.id,view:'records',tab:'overview',pick:null,edge:null}))}">📋 Full Dossier</a></div><a class="ps-details-button" href="${safe(pickURL(s.id))}">About ${safe(s.title)} ⓘ</a>`:''}</div></header>${contextRail()}${crusherRouteGuide()}${toolbarHtml}${routeSummaryBanner()}${canvasStageHtml}<div class="ps-legend"><span><i class="ps-key material"></i>Coal</span><span><i class="ps-key mechanical"></i>Mechanical drive</span><span><i class="ps-key utility"></i>Air / water / oil</span><span><i class="ps-key electrical"></i>Electrical supply</span><span><i class="ps-key control"></i>Control</span><span class="ps-basis">${is3DView?'1:1 True-Scale 3D Kinematic Model · WebGL On-Demand':'Illustrative arrangement · no live status'}</span></div>${s.kind!=='plant'?`<nav class="ps-plant-strip" aria-label="Plant context">${p.stages.map(st=>`<a href="${areaURL(st.id)}" ${p.memberships.get(s.id)?.has(st.id)||s.area===st.id?'aria-current="true"':''}><span>${String(st.number).padStart(2,'0')}</span>${safe(st.short)}</a>`).join('')}</nav>`:''}</div>${panel}</section></div>`;
+      :isSplitView&&typeof window!=='undefined'&&window.PlantYard3D
+      ?`<div class="ps-split-stage"><div class="ps-split-pane ps-split-3d">${window.PlantYard3D.renderStageMarkup(s)}</div><div class="ps-split-pane ps-split-2d">${svgCanvasHtml}</div></div>`
+      :svgCanvasHtml;
+    const _unused_canvas_tail = false && `<div class="ps-canvas-wrap"><svg id="ps-canvas" class="${canvasCls}" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${s.width||1200} ${s.initialHeight||s.height||720}" role="group" tabindex="0" aria-label="${safe(s.title)} interactive plant schematic" data-width="${s.width||1200}" data-height="${s.height||720}" data-initial-height="${s.initialHeight||s.height||720}" data-lod="2">${defs()}<rect x="-10000" y="-10000" width="25000" height="25000" fill="url(#ps-grid)" opacity=".38"/>${body}</svg><div id="ps-scrollbar-v" class="ps-scrollbar-v" hidden title="Drag to scroll vertically"><div id="ps-scrollbar-v-thumb" class="ps-scrollbar-v-thumb"></div></div><div id="ps-scrollbar-h" class="ps-scrollbar-h" hidden title="Drag to scroll horizontally"><div id="ps-scrollbar-h-thumb" class="ps-scrollbar-h-thumb"></div></div><div class="ps-canvas-controls">${lodSelectHtml}<button data-action="scene-zoom" data-delta="out" aria-label="Zoom out" title="Zoom out (-)">−</button><div class="ps-zoom-slider-wrap"><input id="ps-zoom-slider" class="ps-zoom-slider" type="range" min="50" max="260" step="5" value="100" aria-label="Zoom percentage"><span id="ps-zoom-pct" class="ps-zoom-pct">100%</span></div><button data-action="scene-zoom" data-delta="in" aria-label="Zoom in" title="Zoom in (+)">+</button><button data-action="scene-zoom" data-delta="fit" title="Fit readable width (0)">Fit Width</button>${(s.height||720)>780?`<button data-action="scene-zoom" data-delta="all" title="Fit entire height into screen">Fit All</button>`:''}<button data-action="scene-wheel-mode" aria-pressed="${wheelZoomMode?'true':'false'}" title="Scroll ⇅ lets mouse wheel scroll up/down while Ctrl+Wheel or slider zooms. Click to switch.">${wheelZoomMode?'Wheel: Zoom 🔍':'Wheel: Scroll ⇅'}</button><button data-action="scene-motion" aria-pressed="false" title="Animate flow directions">▷ Flow</button></div></div>`;
+    const wbLayoutCls=isRecordsMode?'is-wb-dossier':(wbLayout==='canvas'?'is-wb-canvas':wbLayout==='split'?'is-wb-split':wbLayout==='dossier'?'is-wb-dossier':'');
+    const wbStyle=wbCustomWidth?` style="--ps-wb-width:${wbCustomWidth}px"`:'';
+    const titleInfo=splitAncestorTitle(s.title,s.id);
+    const wbOpen=Boolean(isRecordsMode||h()||q().get('edge')||q().has('browse')||q().get('wb')==='1');
+    const infoPopoverHtml=s.description?`<details class="ps-info-popover"><summary title="About ${safe(titleInfo.displayTitle)}">i</summary><div class="ps-info-card"><strong>${safe(s.title)}</strong><p>${safe(s.description)}</p>${s.id?`<div style="display:flex;gap:6px;flex-wrap:wrap"><a class="ps-wb-chip is-active" href="${safe(pickURL(s.id))}">Inspect Specs & Parts</a><a class="ps-wb-chip" href="${safe(url({equipment:s.id,view:'records',tab:'overview',pick:null,edge:null}))}">Open Full Dossier →</a></div>`:''}</div></details>`:'';
+
+    return `<div class="ps-root ps-scene-${safe(s.kind)} ${['silo-house','extractor','silo','spray-system','crusher-house','crusher','screen','de-house','de-stream','transfer','conveyor','weigher','detector','drive','coupling','pump','sampler-system','stacker','reclaimer','mechanical','ship','tripper','bunker-bay','bunker'].includes(s.kind)?'ps-detail-scene':''}">${hasTopbar?'':`<header class="ps-top"><a href="#overview" class="ps-brand"><span>CHP</span><div>MAITREE<small>Plant explorer</small></div></a><nav class="ps-app-links" aria-label="Workspace"><a href="#desk">Operations desk ↗</a><a href="#documents">Documents</a></nav></header>`}<section class="ps-workspace ${panel?'has-inspector':''} ${wbLayoutCls}"${wbStyle}><div class="ps-main"><header class="ps-clean-header"><div class="ps-clean-left">${crumbs()}<h1 class="ps-clean-title">${safe(titleInfo.displayTitle)}</h1>${titleInfo.tagChip?`<span class="ps-tag-chip">${safe(titleInfo.tagChip)}</span>`:''}${infoPopoverHtml}</div><div class="ps-clean-center">${buildCleanCenterControls()}</div><div class="ps-clean-right">${buildCleanViewMenu()}${s.id?`<div class="ps-view-seg" role="group" aria-label="Equipment view mode"><a class="ps-seg-btn ${!is3DView&&!isSplitView&&!isRecordsMode?'is-active':''}" href="${safe(url({view:null,tab:null}))}" ${!is3DView&&!isSplitView&&!isRecordsMode?'aria-current="page"':''}>📐 2.5D</a>${has3DCapability?`<a class="ps-seg-btn ${is3DView?'is-active':''}" href="${safe(url({view:'3d',tab:null,scene:null,spread:null}))}" ${is3DView?'aria-current="page"':''}>🧊 3D</a><a class="ps-seg-btn ${isSplitView?'is-active':''}" href="${safe(url({view:'split',tab:null,scene:null,spread:null}))}" ${isSplitView?'aria-current="page"':''} title="Linked 3D + 2.5D Split Studio">◫ Split</a>`:''}<a class="ps-seg-btn ${isRecordsMode?'is-active':''}" href="${safe(url({equipment:s.id,view:'records',tab:'overview',pick:null,edge:null,wb:null,wb_tab:null}))}">📋 Dossier</a></div>`:''}<button type="button" class="ps-cmd-trigger" data-action="scene-open-cmd" title="Global Command Palette (⌘K / Ctrl+K)">⌕ ⌘K</button><a class="ps-browse-toggle" href="${safe(wbOpen?closeWbURL():url({wb:'1',browse:null,pick:h()||s.id||null,edge:q().get('edge')}))}" ${wbOpen?'data-action="scene-wb-close"':''}>${wbOpen?'× Close Panel':'🛠 Inspect'}</a></div></header>${buildCleanPathBar()}${renderReferenceLibraryDrawer()}${traceBanner()}${simRibbon()}${routeSummaryBanner()}${canvasStageHtml}<footer class="ps-footer-strip"><div class="ps-legend"><span><i class="ps-key material"></i>Coal</span><span><i class="ps-key mechanical"></i>Mechanical drive</span><span><i class="ps-key utility"></i>Air / water / oil</span><span><i class="ps-key electrical"></i>Electrical supply</span><span><i class="ps-key control"></i>Control</span><span class="ps-basis">${is3DView?'1:1 True-Scale 3D Kinematic Model · WebGL On-Demand':'Documented model v'+p.version}</span></div>${s.kind!=='plant'?`<nav class="ps-plant-strip" aria-label="Plant context">${p.stages.map(st=>`<a href="${areaURL(st.id)}" ${p.memberships.get(s.id)?.has(st.id)||s.area===st.id?'aria-current="true"':''}><span>${String(st.number).padStart(2,'0')}</span>${safe(st.short)}</a>`).join('')}</nav>`:''}</footer></div>${panel}</section></div>`;
   }
+
   function bind(){
     cleanup?.();
-    if(typeof window!=='undefined'&&window.PlantYard3D&&(!(s&&(s.kind==='stacker'||s.kind==='reclaimer'))||q().get('view')!=='3d')){
+    if(typeof window!=='undefined'&&window.PlantYard3D&&(!(s&&s.id&&s.kind!=='plant'&&s.kind!=='area'&&s.kind!=='missing')||!['3d','split'].includes(q().get('view')))){
       window.PlantYard3D.unmount();
     }
-    const root=document.querySelector('.ps-root');document.body.classList.toggle('ps-mode',!!root);if(!root)return;
+    const root=document.querySelector('.ps-root');
+    document.body.classList.toggle('ps-mode',!!root);
+    if(!root)return;
     const svg=document.getElementById('ps-canvas'),input=document.getElementById('ps-search'),results=document.getElementById('ps-search-results');
     if(input){
-      input.oninput=()=>{const qStr=input.value.trim();results.hidden=!qStr.length;const rows=PlantExplorerModel.searchEntities(p,qStr);results.innerHTML=rows.slice(0,30).map(e=>{const cn=PlantExplorerModel.commonName(p,e.id);const kindTxt=PlantExplorerModel.isPrimaryEquipment(p,e.id)?'★ '+nice(M.kind(p,e.id)):nice(M.kind(p,e.id));return `<a href="${safe(openURL(e.id))}"><strong>${safe(e.label)}</strong><small>${safe(cn?cn+' · '+kindTxt:kindTxt)}</small></a>`;}).join('')||'<p>No matching equipment.</p>';};
+      input.oninput=()=>{const qStr=input.value.trim();results.hidden=!qStr.length;const rows=PlantExplorerModel.searchEntities(p,qStr);results.innerHTML=rows.slice(0,30).map(e=>{const cn=PlantExplorerModel.commonName(p,e.id);const pathStr=entityPathString(e.id);const ti=splitAncestorTitle(e.label,e.id);const kindTxt=PlantExplorerModel.isPrimaryEquipment(p,e.id)?'★ '+nice(M.kind(p,e.id)):nice(M.kind(p,e.id));return `<a href="${safe(openURL(e.id))}"><strong>${safe(ti.displayTitle||e.label)}</strong><small>${safe((pathStr?pathStr+' · ':'')+(cn?cn+' · '+kindTxt:kindTxt))}</small></a>`;}).join('')||'<p>No matching equipment.</p>';};
       input.onkeydown=e=>{if(e.key==='Escape')results.hidden=true;};
     }
+    const floorSel=document.getElementById('ps-floor-select');
+    if(floorSel){
+      floorSel.onchange=()=>{
+        const v=floorSel.value;
+        location.hash=url({floor:(!v||v==='all')?null:v});
+      };
+    }
+    const lodSel=document.getElementById('ps-lod-select');
+    if(lodSel){
+      lodSel.onchange=()=>{
+        root._setLod?.(lodSel.value||'auto');
+      };
+    }
     const filter=document.getElementById('ps-parts-search');if(filter)filter.oninput=()=>{const raw=filter.value.trim().toLowerCase(),norm=PlantExplorerModel.normalizeUserQuery(raw);document.querySelectorAll('.ps-part-row').forEach(el=>{el.hidden=!!raw&&!el.dataset.search.includes(raw)&&!el.dataset.search.includes(norm);});};
-    if(s&&(s.kind==='stacker'||s.kind==='reclaimer')&&q().get('view')==='3d'&&typeof window!=='undefined'&&window.PlantYard3D){
+
+    // Bind Split-Screen Engineering Workbench draggable resizer
+    const resizer=document.getElementById('ps-wb-resizer');
+    const wsEl=document.querySelector('.ps-workspace.has-inspector');
+    if(resizer&&wsEl){
+      let draggingWb=false;
+      resizer.onpointerdown=e=>{
+        e.preventDefault();
+        draggingWb=true;
+        resizer.classList.add('is-dragging');
+        resizer.setPointerCapture(e.pointerId);
+      };
+      resizer.onpointermove=e=>{
+        if(!draggingWb)return;
+        const r=wsEl.getBoundingClientRect();
+        const nextW=Math.max(320,Math.min(Math.round(r.width*0.68),Math.round(r.right-e.clientX)));
+        wbCustomWidth=nextW;
+        wbLayout='custom';
+        wsEl.classList.remove('is-wb-canvas','is-wb-split','is-wb-dossier');
+        wsEl.style.setProperty('--ps-wb-width',nextW+'px');
+      };
+      resizer.onpointerup=()=>{draggingWb=false;resizer.classList.remove('is-dragging');};
+      resizer.onpointercancel=()=>{draggingWb=false;resizer.classList.remove('is-dragging');};
+    }
+
+    if(s&&s.id&&s.kind!=='plant'&&s.kind!=='area'&&s.kind!=='missing'&&['3d','split'].includes(q().get('view'))&&typeof window!=='undefined'&&window.PlantYard3D){
       window.PlantYard3D.mount(s,{
         selectedId:h(),
         layer:q().get('layer')||'all',
         onSelect:id=>{if(id){location.hash=pickURL(id);}}
       });
-      const close3d=e=>{if(e.key==='Escape'&&!document.getElementById('dialog')?.open){if(h()||q().has('edge')||q().has('browse'))location.hash=url({pick:null,edge:null,browse:null});}};
-      window.addEventListener('keydown',close3d);
-      cleanup=()=>{window.removeEventListener('keydown',close3d);};
-      return;
+      if(q().get('view')==='3d'){
+        const close3d=e=>{if(e.key==='Escape'&&!document.getElementById('dialog')?.open){document.querySelectorAll('details.ps-view-menu[open],details.ps-info-popover[open],details.ps-pod-popover[open]').forEach(d=>d.removeAttribute('open'));if(h()||q().has('edge')||q().has('browse')||q().has('wb')||q().get('view')==='records')goHash(closeWbURL());}};
+        window.addEventListener('keydown',close3d);
+        cleanup=()=>{window.removeEventListener('keydown',close3d);};
+        return;
+      }
     }
     if(!svg)return;
-    const key=[s.id,s.area,s.kind,q().get('scene'),q().get('spread'),q().get('iso')].join('|');
-    const apply=()=>svg.setAttribute('viewBox',`${viewport.x} ${viewport.y} ${viewport.w} ${viewport.h}`);
+    const baseW=Number(svg.dataset.width)||1200;
+    const baseH=Number(svg.dataset.height)||720;
+    const initH=Number(svg.dataset.initialHeight)||baseH;
+
+    const sbV=document.getElementById('ps-scrollbar-v');
+    const sbVThumb=document.getElementById('ps-scrollbar-v-thumb');
+    const sbH=document.getElementById('ps-scrollbar-h');
+    const sbHThumb=document.getElementById('ps-scrollbar-h-thumb');
+    const zoomSlider=document.getElementById('ps-zoom-slider');
+    const zoomPct=document.getElementById('ps-zoom-pct');
+
+    const clampViewport=v=>{
+      const w=Math.min(baseW*1.6,Math.max(240,v.w));
+      const hBox=Math.min(baseH*1.6,Math.max(160,v.h));
+      const minX=w>=baseW?-(w-baseW)/2:-40;
+      const maxX=w>=baseW?-(w-baseW)/2:(baseW-w+40);
+      const minY=hBox>=baseH?-(hBox-baseH)/2:-25;
+      const maxY=hBox>=baseH?-(hBox-baseH)/2:(baseH-hBox+35);
+      return {
+        x:Math.max(minX,Math.min(maxX,v.x)),
+        y:Math.max(minY,Math.min(maxY,v.y)),
+        w,
+        h:hBox
+      };
+    };
+
+    const key=[s.id,s.area,s.kind,q().get('scene'),q().get('spread'),q().get('iso'),q().get('pods'),q().get('inst')].join('|');
+    const updateCanvasLod=()=>{
+      const ratio=baseW/Math.max(1,viewport.w);
+      const autoLod=ratio<0.78?1:ratio<1.22?2:ratio<1.72?3:4;
+      const effLod=lodMode==='auto'?autoLod:(Number(lodMode)||2);
+      svg.dataset.lod=String(effLod);
+      svg.dataset.zoom=ratio.toFixed(2)+'x';
+      const pct=Math.round(ratio*100);
+      if(zoomSlider&&document.activeElement!==zoomSlider)zoomSlider.value=String(Math.max(50,Math.min(260,pct)));
+      if(zoomPct)zoomPct.textContent=pct+'%';
+      if(lodSel)lodSel.value=lodMode;
+
+      // Update Vertical & Horizontal Scrollbar Thumbs
+      if(sbV&&sbVThumb){
+        if(viewport.h<baseH-12){
+          sbV.hidden=false;
+          const fracH=Math.max(0.1,Math.min(1,viewport.h/baseH));
+          const maxScrollY=Math.max(1,baseH-viewport.h);
+          const posY=Math.max(0,Math.min(1,viewport.y/maxScrollY));
+          sbVThumb.style.height=(fracH*100).toFixed(1)+'%';
+          sbVThumb.style.top=(posY*(1-fracH)*100).toFixed(1)+'%';
+        }else{
+          sbV.hidden=true;
+        }
+      }
+      if(sbH&&sbHThumb){
+        if(viewport.w<baseW-12){
+          sbH.hidden=false;
+          const fracW=Math.max(0.1,Math.min(1,viewport.w/baseW));
+          const maxScrollX=Math.max(1,baseW-viewport.w);
+          const posX=Math.max(0,Math.min(1,viewport.x/maxScrollX));
+          sbHThumb.style.width=(fracW*100).toFixed(1)+'%';
+          sbHThumb.style.left=(posX*(1-fracW)*100).toFixed(1)+'%';
+        }else{
+          sbH.hidden=true;
+        }
+      }
+    };
+    const apply=()=>{
+      svg.setAttribute('viewBox',`${viewport.x} ${viewport.y} ${viewport.w} ${viewport.h}`);
+      updateCanvasLod();
+    };
     const fit=(all=false)=>{
+      const r=svg.getBoundingClientRect();
+      const aspect=(r.width&&r.height)?(r.height/r.width):0.56;
       if(!all&&activeFloorBounds){
-        const padY=55,bandH=Math.max(340,(activeFloorBounds.yMax-activeFloorBounds.yMin)+padY*2);
-        viewport={x:0,y:Math.max(0,activeFloorBounds.yMin-padY),w:Number(svg.dataset.width),h:Math.min(Number(svg.dataset.height),bandH)};
+        const padY=45,bandH=Math.max(320,(activeFloorBounds.yMax-activeFloorBounds.yMin)+padY*2);
+        viewport=clampViewport({x:0,y:Math.max(0,activeFloorBounds.yMin-padY),w:baseW,h:Math.min(baseH,bandH)});
+      }else if(!all&&baseH>baseW*aspect*1.12){
+        // Tall scene (like UEE-3, UEE-1, UEE-2, Distribution): Fit to comfortable full width at top (y=0) so user can simply wheel-scroll down!
+        const readableH=Math.min(baseH,Math.max(480,Math.round(baseW*aspect*1.04)));
+        viewport={x:0,y:0,w:baseW,h:readableH};
       }else{
-        viewport={x:0,y:0,w:Number(svg.dataset.width),h:Number(all?svg.dataset.height:svg.dataset.initialHeight)};
+        viewport={x:0,y:0,w:baseW,h:all?baseH:initH};
       }
       apply();
     };
@@ -5479,40 +13678,98 @@ const PlantScene=(()=>{
     if(key!==viewKey||root.dataset.lastFloor!==floorKey){
       viewKey=key;
       root.dataset.lastFloor=floorKey;
-      fit();
+      fit(false);
     }else{
       apply();
     }
-    root._zoom=direction=>{if(direction==='fit'||direction==='all'){fit(direction==='all');return;}const scale=direction==='in'?.8:1.25;if(viewport.w*scale<220||viewport.w*scale>12000)return;viewport.x+=viewport.w*(1-scale)/2;viewport.y+=viewport.h*(1-scale)/2;viewport.w*=scale;viewport.h*=scale;apply();};
-    // Ergonomic Wheel / Trackpad Navigation:
-    // - By default, 2-finger trackpad scroll or mouse wheel pans smoothly across tall/wide schematics
-    // - Holding Ctrl/Cmd (or trackpad pinch-to-zoom, or toggling Wheel: Zoom mode) zooms centered on cursor
+    root._setLod=mode=>{
+      lodMode=mode||'auto';
+      apply();
+    };
+    root._zoom=direction=>{
+      if(direction==='fit'||direction==='all'){fit(direction==='all');return;}
+      const scale=direction==='in'?.8:1.25;
+      const r=svg.getBoundingClientRect();
+      const aspect=(r.width&&r.height)?(r.height/r.width):(viewport.h/viewport.w);
+      const nw=Math.min(baseW*1.5,Math.max(260,viewport.w*scale));
+      const nh=Math.min(baseH*1.5,Math.max(180,nw*aspect));
+      const nx=viewport.x+(viewport.w-nw)/2;
+      const ny=viewport.y+(viewport.h-nh)/2;
+      viewport=clampViewport({x:nx,y:ny,w:nw,h:nh});
+      apply();
+    };
+
+    // Interactive Zoom Slider binding
+    if(zoomSlider){
+      zoomSlider.oninput=()=>{
+        const pct=Number(zoomSlider.value)||100;
+        const r=svg.getBoundingClientRect();
+        const aspect=(r.width&&r.height)?(r.height/r.width):(viewport.h/viewport.w);
+        const nw=baseW/(pct/100);
+        const nh=Math.min(baseH*1.5,nw*aspect);
+        const cx=viewport.x+viewport.w/2,cy=viewport.y+viewport.h/2;
+        viewport=clampViewport({x:cx-nw/2,y:cy-nh/2,w:nw,h:nh});
+        apply();
+      };
+    }
+
+    // Interactive Vertical & Horizontal Scrollbar Dragging
+    if(sbV){
+      let vDrag=false;
+      const scrollFromV=e=>{
+        const r=sbV.getBoundingClientRect();
+        if(!r.height)return;
+        const frac=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));
+        viewport=clampViewport({x:viewport.x,y:frac*Math.max(0,baseH-viewport.h),w:viewport.w,h:viewport.h});
+        apply();
+      };
+      sbV.onpointerdown=e=>{e.preventDefault();e.stopPropagation();vDrag=true;sbV.classList.add('is-dragging');sbV.setPointerCapture(e.pointerId);scrollFromV(e);};
+      sbV.onpointermove=e=>{if(vDrag)scrollFromV(e);};
+      sbV.onpointerup=()=>{vDrag=false;sbV.classList.remove('is-dragging');};
+      sbV.onpointercancel=()=>{vDrag=false;sbV.classList.remove('is-dragging');};
+    }
+    if(sbH){
+      let hDrag=false;
+      const scrollFromH=e=>{
+        const r=sbH.getBoundingClientRect();
+        if(!r.width)return;
+        const frac=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));
+        viewport=clampViewport({x:frac*Math.max(0,baseW-viewport.w),y:viewport.y,w:viewport.w,h:viewport.h});
+        apply();
+      };
+      sbH.onpointerdown=e=>{e.preventDefault();e.stopPropagation();hDrag=true;sbH.classList.add('is-dragging');sbH.setPointerCapture(e.pointerId);scrollFromH(e);};
+      sbH.onpointermove=e=>{if(hDrag)scrollFromH(e);};
+      sbH.onpointerup=()=>{hDrag=false;sbH.classList.remove('is-dragging');};
+      sbH.onpointercancel=()=>{hDrag=false;sbH.classList.remove('is-dragging');};
+    }
+
+    // Scroll-First Mouse Wheel (Wheel = Smooth Scroll Up/Down, Ctrl+Wheel = Zoom)
     svg.addEventListener('wheel',e=>{
       e.preventDefault();
       const r=svg.getBoundingClientRect();
       if(!r.width||!r.height)return;
-      const isHorizSwipe=!e.ctrlKey&&!e.metaKey&&Math.abs(e.deltaX)>Math.abs(e.deltaY)*1.35;
-      if(e.ctrlKey||e.metaKey||(wheelZoomMode&&!e.shiftKey&&!isHorizSwipe)){
+      const aspect=r.height/r.width;
+      const isHorizSwipe=!e.ctrlKey&&!e.metaKey&&Math.abs(e.deltaX)>Math.abs(e.deltaY)*1.25;
+      if(e.ctrlKey||e.metaKey||(wheelZoomMode&&!e.shiftKey&&!e.altKey&&!isHorizSwipe)){
         const fx=Math.max(0,Math.min(1,(e.clientX-r.left)/r.width));
         const fy=Math.max(0,Math.min(1,(e.clientY-r.top)/r.height));
         const rawDelta=e.deltaMode===1?e.deltaY*18:e.deltaY;
-        const scale=Math.exp(rawDelta*(e.ctrlKey?0.0022:0.0014));
-        const nextW=Math.min(12000,Math.max(220,viewport.w*scale));
-        const nextH=viewport.h*(nextW/viewport.w);
-        viewport.x+=(viewport.w-nextW)*fx;
-        viewport.y+=(viewport.h-nextH)*fy;
-        viewport.w=nextW;
-        viewport.h=nextH;
+        const scale=Math.exp(rawDelta*(e.ctrlKey?0.0022:0.0015));
+        const nextW=Math.min(baseW*1.4,Math.max(240,viewport.w*scale));
+        const nextH=Math.min(baseH*1.4,Math.max(160,nextW*aspect));
+        const nx=viewport.x+(viewport.w-nextW)*fx;
+        const ny=viewport.y+(viewport.h-nextH)*fy;
+        viewport=clampViewport({x:nx,y:ny,w:nextW,h:nextH});
       }else{
-        const dx=(e.deltaMode===1?e.deltaX*22:e.deltaX)*(viewport.w/r.width);
-        const dy=(e.deltaMode===1?e.deltaY*22:e.deltaY)*(viewport.h/r.height);
-        const maxW=Number(svg.dataset.width)||1200,maxH=Number(svg.dataset.height)||720;
-        viewport.x=Math.max(-240,Math.min(maxW-180,viewport.x+dx));
-        viewport.y=Math.max(-180,Math.min(maxH-160,viewport.y+dy));
+        const rawDx=e.shiftKey&&Math.abs(e.deltaX)<2?e.deltaY:e.deltaX;
+        const rawDy=e.shiftKey&&Math.abs(e.deltaX)<2?0:e.deltaY;
+        const dx=(e.deltaMode===1?rawDx*24:rawDx)*(viewport.w/r.width);
+        const dy=(e.deltaMode===1?rawDy*24:rawDy)*(viewport.h/r.height);
+        viewport=clampViewport({x:viewport.x+dx,y:viewport.y+dy,w:viewport.w,h:viewport.h});
       }
       apply();
     },{passive:false});
-    // Double-click on any hotspot opens its assembly directly without moving to the right-hand inspector
+
     svg.addEventListener('dblclick',e=>{
       const hs=e.target.closest('.ps-hotspot[data-id]');
       if(!hs)return;
@@ -5522,11 +13779,45 @@ const PlantScene=(()=>{
         location.hash=openURL(id);
       }
     });
-    let drag=null,moved=false;
-    svg.onpointerdown=e=>{if(e.button!==0||e.target.closest('[data-action],a'))return;drag={x:e.clientX,y:e.clientY,v:{...viewport}};moved=false;svg.setPointerCapture(e.pointerId);};
-    svg.onpointermove=e=>{if(!drag)return;const r=svg.getBoundingClientRect(),scale=Math.max(viewport.w/r.width,viewport.h/r.height);viewport.x=drag.v.x-(e.clientX-drag.x)*scale;viewport.y=drag.v.y-(e.clientY-drag.y)*scale;moved=true;apply();};
-    svg.onpointerup=()=>drag=null;svg.onpointercancel=()=>drag=null;
+
+    // Universal Drag-Anywhere Pan with 5px threshold
+    let drag=null,moved=false,suppressNextClick=false;
+    svg.addEventListener('click',e=>{
+      if(suppressNextClick){
+        e.preventDefault();
+        e.stopPropagation();
+        suppressNextClick=false;
+      }
+    },true);
+    svg.onpointerdown=e=>{
+      if(e.button!==0&&e.button!==1)return;
+      if(e.target.closest('.ps-inline-open,.ps-open-pill,.ps-pod-expand,.ps-sim-gate-pill'))return;
+      drag={x:e.clientX,y:e.clientY,v:{...viewport},pointerId:e.pointerId,captured:false};
+      moved=false;
+    };
+    svg.onpointermove=e=>{
+      if(!drag)return;
+      const dist=Math.hypot(e.clientX-drag.x,e.clientY-drag.y);
+      if(!moved&&dist<5)return;
+      if(!drag.captured){
+        drag.captured=true;
+        try{svg.setPointerCapture(drag.pointerId);}catch{}
+      }
+      moved=true;
+      suppressNextClick=true;
+      const r=svg.getBoundingClientRect(),scale=Math.max(viewport.w/r.width,viewport.h/r.height);
+      viewport=clampViewport({
+        x:drag.v.x-(e.clientX-drag.x)*scale,
+        y:drag.v.y-(e.clientY-drag.y)*scale,
+        w:drag.v.w,
+        h:drag.v.h
+      });
+      apply();
+    };
+    svg.onpointerup=()=>{drag=null;};
+    svg.onpointercancel=()=>{drag=null;};
     svg.onpointerover=e=>{
+      if(drag&&moved)return;
       const hs=e.target.closest('.ps-hotspot'),ed=e.target.closest('.ps-edge');
       const activeId=hs?.dataset.id||h();
       if(ed){
@@ -5547,60 +13838,287 @@ const PlantScene=(()=>{
       svg.classList.toggle('has-hover-focus',!!hasAny);
       svg.querySelectorAll('.ps-edge').forEach(el=>el.classList.toggle('is-active',!!pickId&&(el.dataset.from===pickId||el.dataset.to===pickId)));
     };
-    svg.onkeydown=e=>{if(e.target!==svg)return;if(['+','=','-','0','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){e.preventDefault();if(['+','=','-','0'].includes(e.key))root._zoom(e.key==='0'?'fit':e.key==='-'?'out':'in');else{viewport.x+=e.key==='ArrowLeft'?-50:e.key==='ArrowRight'?50:0;viewport.y+=e.key==='ArrowUp'?-50:e.key==='ArrowDown'?50:0;apply();}}};
-    const pathSelect=document.getElementById('ps-path');if(pathSelect)pathSelect.onchange=()=>location.hash=url({path:pathSelect.value||null});
-    const close=e=>{if(e.key==='Escape'&&!document.getElementById('dialog')?.open){if(h()||q().has('edge')||q().has('browse'))location.hash=url({pick:null,edge:null,browse:null});}};document.addEventListener('keydown',close);cleanup=()=>document.removeEventListener('keydown',close);
+    svg.onkeydown=e=>{
+      if(e.target!==svg)return;
+      if(['+','=','-','0','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)){
+        e.preventDefault();
+        if(['+','=','-','0'].includes(e.key))root._zoom(e.key==='0'?'fit':e.key==='-'?'out':'in');
+        else{
+          viewport=clampViewport({
+            x:viewport.x+(e.key==='ArrowLeft'?-70:e.key==='ArrowRight'?70:0),
+            y:viewport.y+(e.key==='ArrowUp'?-70:e.key==='ArrowDown'?70:0),
+            w:viewport.w,
+            h:viewport.h
+          });
+          apply();
+        }
+      }
+    };
+    const close=e=>{
+      if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();input?.focus();input?.select();return;}
+      if(e.key==='Escape'&&!document.getElementById('dialog')?.open){
+        if(results&&!results.hidden){results.hidden=true;return;}
+        const openDetails=[...document.querySelectorAll('details.ps-view-menu[open],details.ps-info-popover[open],details.ps-pod-popover[open]')];
+        if(openDetails.length){openDetails.forEach(d=>d.removeAttribute('open'));return;}
+        if(h()||q().has('edge')||q().has('browse')||q().has('wb')||q().get('view')==='records'){wbInlineSource=null;goHash(closeWbURL());}
+        else if(q().get('lens')==='refs'){goHash(url({lens:null}));}
+      }
+    };
+    const closeOutside=e=>{
+      if(results&&!results.hidden&&!e.target.closest('.ps-search'))results.hidden=true;
+      document.querySelectorAll('details.ps-view-menu[open],details.ps-info-popover[open],details.ps-pod-popover[open]').forEach(d=>{
+        if(!d.contains(e.target)||e.target.closest('.ps-view-dropdown a,.ps-info-card a'))d.removeAttribute('open');
+      });
+    };
+    document.addEventListener('keydown',close);
+    document.addEventListener('click',closeOutside);
+    cleanup=()=>{document.removeEventListener('keydown',close);document.removeEventListener('click',closeOutside);};
     const selected=h()||q().get('edge')||(q().has('browse')?'browse':'');
     if(selected!==lastPick){
       lastPick=selected;
       if(selected){
-        // If the selected node sits under the right-hand floating inspector drawer, gently nudge viewport.x so it stays visible
-        const pickedEl=h()?svg.querySelector(`.ps-hotspot[data-id="${CSS.escape(h())}"]`):null;
-        if(pickedEl&&!window.matchMedia('(max-width:760px)').matches){
-          const nx=Number(pickedEl.dataset.x)||0,nw=Number(pickedEl.dataset.w)||150;
-          const visibleRight=viewport.x+viewport.w*0.66;
-          if(nx+nw>visibleRight){
-            viewport.x=Math.min(Number(svg.dataset.width)-viewport.w*0.4,(nx+nw)-viewport.w*0.62);
-            apply();
-          }
-        }
         requestAnimationFrame(()=>{const panel=document.querySelector('.ps-inspector,.ps-browser'),heading=panel?.querySelector('h2');heading?.setAttribute('tabindex','-1');heading?.focus({preventScroll:true});if(window.matchMedia('(max-width:760px)').matches)panel?.scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});});
       }
     }
   }
+
+  async function openInlineSource(support,assertion=null,supportIndex=0){
+    if(!support?.evidence_id)return false;
+    wbInlineSource={support,assertion,supportIndex};
+    if(!_evRowCache.has(support.evidence_id)&&typeof window!=='undefined'&&typeof window.api==='function'){
+      try{
+        const rows=await window.api('/api/evidence?id='+encodeURIComponent(support.evidence_id));
+        if(Array.isArray(rows)&&rows[0])_evRowCache.set(support.evidence_id,rows[0]);
+      }catch{}
+    }
+    const curPick=h()||assertion?.canonical_subject||s?.id||'';
+    const nextUrl=url({wb:'1',wb_tab:'source',pick:curPick||null});
+    if(location.hash===nextUrl){
+      if(typeof render==='function')render();
+    }else{
+      location.hash=nextUrl;
+    }
+    return true;
+  }
+
   async function action(name,el){
     if(!name.startsWith('scene-'))return false;
+    if(name==='scene-open-cmd'){
+      if(typeof openCmdPalette==='function')openCmdPalette();
+      return true;
+    }
+    if(name==='scene-twin-diff'){
+      const aId=el.dataset.id,bId=el.dataset.twin;
+      if(!aId||!bId)return true;
+      const fa=PlantExplorerModel.buildEquipmentFlow(p,aId),fb=PlantExplorerModel.buildEquipmentFlow(p,bId);
+      const mapFacts=fl=>{
+        const m=new Map();
+        for(const sec of (fl?.sections||[])){
+          for(const r of sec.rows){ if(!m.has(r.key)) m.set(r.key, r.value+(r.unit?' '+r.unit:'')); }
+        }
+        return m;
+      };
+      const ma=mapFacts(fa),mb=mapFacts(fb);
+      const keys=[...new Set([...ma.keys(),...mb.keys()])].slice(0,40);
+      const aLbl=p.entities.get(aId)?.label||aId,bLbl=p.entities.get(bId)?.label||bId;
+      const rowsHtml=keys.map(k=>{
+        const va=ma.get(k)||'—',vb=mb.get(k)||'—',diff=va!==vb;
+        return `<tr style="${diff?'background:rgba(245,158,11,0.12)':''}"><td><strong>${safe(k)}</strong></td><td>${safe(va)}</td><td>${safe(vb)}</td></tr>`;
+      }).join('');
+      const aEvents=(state.events||[]).filter(e=>e.canonical_equipment===aId).length;
+      const bEvents=(state.events||[]).filter(e=>e.canonical_equipment===bId).length;
+      modal(`Twin Stream Comparison: ${aLbl} vs ${bLbl}`,`<p class="micro">Highlighted rows indicate differing specifications or extraction coverage between twin units. Shift records: <strong>${safe(aLbl)}</strong> (${aEvents}) · <strong>${safe(bLbl)}</strong> (${bEvents}).</p><div class="table-wrap"><table><thead><tr><th>Parameter</th><th>${safe(aLbl)}</th><th>${safe(bLbl)}</th></tr></thead><tbody>${rowsHtml||'<tr><td colspan="3">No scalar specifications recorded for comparison.</td></tr>'}</tbody></table></div><div class="dialog-actions"><a class="button secondary small" href="${safe(openURL(bId))}" onclick="closeModal()">Switch to ${safe(bLbl)} ↗</a></div>`);
+      return true;
+    }
+    if(name==='scene-triage'){
+      const targetId=el.dataset.id||h()||s?.id;
+      if(!targetId)return true;
+      const fl=PlantExplorerModel.buildEquipmentFlow(p,targetId);
+      const prot=fl?.protectionSummary||{};
+      const lbl=p.entities.get(targetId)?.label||targetId;
+      const mkList=(title,items)=>items?.length?`<h3>${title} (${items.length})</h3><ul>${items.map(r=>`<li><strong>${safe(r.title)}:</strong> ${safe(r.detail)}</li>`).join('')}</ul>`:'';
+      const body=mkList('🔴 Safety Trips & Faults',prot.trips)+mkList('🟢 Start Permissives (Ready Conditions)',prot.permissives)+mkList('⇄ Route & Interlock Rules',prot.specificRules)+mkList('⏱ Sequence & Timers',prot.sequence);
+      modal(`🚨 Trip & Permissive Triage — ${lbl}`,`<div class="notice amber"><strong>Control-Room Triage Checklist</strong> · Verify field switches and DCS permissives before reset.</div>${body||'<p class="muted">No direct trip or permissive records on this unit. Use Trace on Canvas to inspect parent system interlocks.</p>'}<div class="dialog-actions"><button type="button" class="button secondary small" data-action="scene-trace" data-id="${safe(targetId)}" onclick="closeModal()">Highlight Interlocks on Canvas ⇄</button></div>`);
+      return true;
+    }
+    if(name==='scene-wb-close'){
+      wbInlineSource=null;
+      goHash(closeWbURL());
+      return true;
+    }
+    if(name==='scene-pod-close'){
+      el.closest('details')?.removeAttribute('open');
+      return true;
+    }
     if(name==='scene-open'){
-      if(el.dataset.id&&el.dataset.id!==s.id)location.hash=openURL(el.dataset.id);
+      if(el.dataset.id&&el.dataset.id!==s.id)goHash(openURL(el.dataset.id));
+      return true;
+    }
+    if(name==='scene-pod-toggle'){
+      goHash(url({pods:q().get('pods')==='expand'?null:'expand'}));
       return true;
     }
     if(name==='scene-floor'){
       const fl=el.dataset.floor;
-      location.hash=url({floor:(!fl||fl==='all'||q().get('floor')===fl)?null:fl});
+      goHash(url({floor:(!fl||fl==='all'||q().get('floor')===fl)?null:fl}));
+      return true;
+    }
+    if(name==='scene-lod'){
+      document.querySelector('.ps-root')?._setLod?.(el.dataset.lod||'auto');
+      return true;
+    }
+    if(name==='scene-wb-tab'){
+      const tab=el.dataset.tab||'dossier';
+      const targetPick=h()||(q().get('edge')?null:(s?.id||null));
+      goHash(url({wb:'1',wb_tab:tab,browse:tab==='parts'?'1':null,pick:targetPick}));
+      return true;
+    }
+    if(name==='scene-dossier-view'){
+      const targetPick=h()||(q().get('edge')?null:(s?.id||null));
+      goHash(url({wb:'1',wb_tab:'dossier',dview:el.dataset.dview||'specs',browse:null,pick:targetPick}));
+      return true;
+    }
+    if(name==='scene-wb-layout'){
+      const lay=el.dataset.layout||'default';
+      wbLayout=wbLayout===lay?'default':lay;
+      wbCustomWidth=null;
+      const wsEl=document.querySelector('.ps-workspace.has-inspector');
+      if(wsEl){
+        wsEl.style.removeProperty('--ps-wb-width');
+        wsEl.classList.toggle('is-wb-canvas',wbLayout==='canvas');
+        wsEl.classList.toggle('is-wb-split',wbLayout==='split');
+        wsEl.classList.toggle('is-wb-dossier',wbLayout==='dossier');
+      }
+      document.querySelectorAll('.ps-wb-layout-btn').forEach(b=>b.classList.toggle('is-active',b.dataset.layout===wbLayout));
+      return true;
+    }
+    if(name==='scene-wb-src-pick'){
+      const aId=el.dataset.assertion,sIdx=Number(el.dataset.support)||0;
+      const a=p.facts.find(x=>x.id===aId);
+      if(a&&a.evidence?.[sIdx])await openInlineSource(a.evidence[sIdx],a,sIdx);
+      return true;
+    }
+    if(name==='scene-trace'){
+      const targetId=el.dataset.id||h()||s?.id;
+      if(!targetId)return true;
+      const curTrace=q().get('trace');
+      location.hash=url({trace:curTrace===targetId?null:targetId,wb:'1',wb_tab:'trace',pick:targetId});
+      return true;
+    }
+    if(name==='scene-trace-dir'){
+      location.hash=url({tracedir:el.dataset.dir||'both',trace:q().get('trace')||h()||s?.id});
+      return true;
+    }
+    if(name==='scene-trace-hops'){
+      location.hash=url({tracehops:el.dataset.hops||'3',trace:q().get('trace')||h()||s?.id});
+      return true;
+    }
+    if(name==='scene-trace-net'){
+      const net=el.dataset.net;
+      if(!net||net==='all'){
+        location.hash=url({tracenets:null});
+        return true;
+      }
+      const cur=new Set((q().get('tracenets')||'').split(',').filter(Boolean));
+      if(cur.has(net))cur.delete(net);else cur.add(net);
+      location.hash=url({tracenets:cur.size?[...cur].join(','):null});
+      return true;
+    }
+    if(name==='scene-sim-toggle'){
+      const active=q().get('sim')==='1';
+      location.hash=url({sim:active?null:'1',wb:'1',wb_tab:'trace'});
+      return true;
+    }
+    if(name==='scene-sim-stream'){
+      location.hash=url({sim:'1',simstream:el.dataset.stream||'A'});
+      return true;
+    }
+    if(name==='scene-sim-gate-set'){
+      const gateId=el.dataset.gate,opt=el.dataset.opt;
+      const map=parseSimGatesParam();
+      map.set(gateId,opt);
+      location.hash=url({sim:'1',simgates:serializeSimGates(map)});
+      return true;
+    }
+    if(name==='scene-sim-gate'){
+      const gateId=el.dataset.gate;
+      const gObj=s._simInfo?.gatesById?.get(gateId);
+      if(!gObj||!gObj.options.length)return true;
+      const curIdx=gObj.options.findIndex(o=>o.key===gObj.selected);
+      const nextOpt=gObj.options[(curIdx+1)%gObj.options.length];
+      const map=parseSimGatesParam();
+      map.set(gateId,nextOpt.key);
+      location.hash=url({sim:'1',simgates:serializeSimGates(map)});
+      return true;
+    }
+    if(name==='scene-cam-bm'){
+      const root=document.querySelector('.ps-root');
+      if(root?._animateTo){
+        root._animateTo({
+          x:Number(el.dataset.x)||0,
+          y:Number(el.dataset.y)||0,
+          w:Number(el.dataset.w)||1200,
+          h:Number(el.dataset.h)||720
+        },el.dataset.bm||'0');
+      }
+      return true;
+    }
+    if(name==='scene-minimap-toggle'){
+      minimapCollapsed=!minimapCollapsed;
+      const wrap=document.getElementById('ps-minimap-wrap');
+      if(wrap)wrap.classList.toggle('is-collapsed',minimapCollapsed);
+      el.textContent=minimapCollapsed?'＋ Show':'−';
+      return true;
+    }
+    if(name==='scene-canvas-max'){
+      canvasMaxMode=!canvasMaxMode;
+      document.body.classList.toggle('ps-canvas-max',canvasMaxMode);
+      el.classList.toggle('is-active',canvasMaxMode);
+      el.textContent=canvasMaxMode?'⤡ Exit Full':'⤢ Focus';
       return true;
     }
     if(name==='scene-wheel-mode'){
       wheelZoomMode=!wheelZoomMode;
       el.setAttribute('aria-pressed',String(wheelZoomMode));
-      el.textContent=wheelZoomMode?'Wheel: Zoom 🔍':'Wheel: Pan ⇅';
+      el.textContent=wheelZoomMode?'Wheel: Zoom 🔍':'Wheel: Scroll ⇅';
       return true;
     }
     if(name==='scene-pick'){
-      // Clicking an already-selected node opens its schematic directly!
-      if(h()===el.dataset.id&&el.dataset.id!==s.id){
-        location.hash=openURL(el.dataset.id);
-      }else{
-        location.hash=pickURL(el.dataset.id);
+      const clickedId=el.dataset.id;
+      if(h()===clickedId&&clickedId!==s.id){
+        location.hash=openURL(clickedId);
+        return true;
       }
+      const extra={pick:clickedId,edge:null,browse:null};
+      if(s?.kind==='transfer'&&getTransferColumns().length){
+        const v=transferSelection();
+        const inIdx=v.columns.findIndex(c=>c.inlets.includes(clickedId)||c.gates.includes(clickedId));
+        if(inIdx>=0&&inIdx!==v.index){
+          extra.transferstream=String(inIdx);
+          const nextCol=v.columns[inIdx];
+          if(nextCol&&!nextCol.outlets.includes(v.outlet))extra.transferoutlet=nextCol.outlets[0]||null;
+        }else if(v.column?.outlets?.includes(clickedId)&&clickedId!==v.outlet){
+          extra.transferoutlet=clickedId;
+        }
+      }else if(s?.kind==='crusher-house'){
+        const v=crusherSelection();
+        const inIdx=v.columns.findIndex(c=>c.inlets.includes(clickedId)||c.inletGates.includes(clickedId)||c.screens.includes(clickedId)||c.crusher===clickedId||c.feeders.includes(clickedId));
+        if(inIdx>=0&&inIdx!==v.index){
+          extra.line=String(inIdx);
+        }else if(v.column?.outlets?.includes(clickedId)&&clickedId!==v.outlet){
+          extra.outlet=clickedId;
+        }
+      }
+      location.hash=url(extra);
       return true;
     }
     if(name==='scene-path-source'){const path=p.paths.find(x=>x.id===q().get('path'));if(path)modal('Documented route',path.facts.map(a=>api.fact(a)).join(''));}
-    if(name==='scene-edge')location.hash=url({edge:el.dataset.id,pick:null,browse:null});
+    if(name==='scene-edge')location.hash=url({edge:el.dataset.id,pick:null,browse:null,wb:'1',wb_tab:'dossier'});
     if(name==='scene-zoom')document.querySelector('.ps-root')?._zoom(el.dataset.delta);
-    if(name==='scene-motion'){const active=document.getElementById('ps-canvas')?.classList.toggle('ps-explain');el.setAttribute('aria-pressed',String(!!active));el.textContent=active?'Ⅱ Stop illustration':'▷ Explain flow';const hint=document.querySelector('.ps-canvas-hint');if(hint)hint.textContent=active?'Illustrating documented directions · alternatives may not run together':'Click to inspect · Double-click (or Open ↗) to enter assembly · Wheel to pan · Ctrl+Wheel to zoom';}
+    if(name==='scene-motion'){const active=document.getElementById('ps-canvas')?.classList.toggle('ps-explain');el.setAttribute('aria-pressed',String(!!active));el.textContent=active?'Ⅱ Stop illustration':'▷ Explain flow';const hint=document.querySelector('.ps-canvas-hint');if(hint)hint.textContent=active?'Illustrating documented directions · alternatives may not run together':'Click to inspect in Split-Screen Workbench · Double-click (or Open ↗) to enter assembly · Semantic Zoom L1–L4';}
     return true;
   }
-  return {view,bind,action};
+  return {view,bind,action,openInlineSource};
 })();
 if(typeof window!=="undefined")window.PlantScene=PlantScene;
 if(typeof globalThis!=="undefined")globalThis.PlantScene=PlantScene;

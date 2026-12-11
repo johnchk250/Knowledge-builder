@@ -6,15 +6,148 @@ const esc = v => String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;',
 
 const fmt = d => new Date(d).toLocaleString(undefined,{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
 
+const ChpWatchlist = (() => {
+  const KEY = 'chp_shift_watchlist_v1';
+  let items = [];
+  try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); if (!Array.isArray(items)) items = []; } catch { items = []; }
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch {} updateWatchBadge(); };
+  const updateWatchBadge = () => {
+    const el = document.getElementById('watch-count');
+    if (el) el.textContent = items.length ? String(items.length) : '';
+  };
+  return {
+    list: () => items.slice(),
+    has: id => items.includes(id),
+    toggle: id => {
+      if (!id) return false;
+      const idx = items.indexOf(id);
+      if (idx >= 0) { items.splice(idx, 1); save(); return false; }
+      items.unshift(id);
+      if (items.length > 24) items.length = 24;
+      save();
+      return true;
+    },
+    syncBadge: updateWatchBadge
+  };
+})();
+window.ChpWatchlist = ChpWatchlist;
+
+function applyTheme(theme) {
+  const t = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', t);
+  try { localStorage.setItem('chp_theme_v1', t); } catch {}
+  const moon = $('#theme-icon-moon'), sun = $('#theme-icon-sun');
+  if (moon && sun) {
+    moon.classList.toggle('hidden', t === 'dark');
+    sun.classList.toggle('hidden', t !== 'dark');
+  }
+}
+try { applyTheme(localStorage.getItem('chp_theme_v1') || 'light'); } catch {}
+
+function docCategory(d) {
+  const a = String(d?.authority || '').toLowerCase();
+  const n = String(d?.name || '').toLowerCase();
+  if (/sld|single line|switchgear|switchboard|electrical|mcc/.test(a + ' ' + n)) return 'sld';
+  if (/calc|design basis|dbr|sizing|stability|wind load|tension|power calc/.test(a + ' ' + n)) return 'calc';
+  if (/control|manual|guide|philosophy|spec|datasheet|schedule|instruction/.test(a + ' ' + n)) return 'control';
+  if (/drawing|ga|layout|p&id|diagram/.test(a + ' ' + n)) return 'drawing';
+  return 'other';
+}
+
+function docSubnav(active) {
+  return `<nav class="subnav-strip" aria-label="Document Vault views">
+    <a href="#documents" class="${active === 'documents' ? 'active' : ''}">▤ Originals Vault <b>${state.documents.length}</b></a>
+    <a href="#sources" class="${active === 'sources' ? 'active' : ''}">⌕ Full-Text Evidence Search</a>
+  </nav>`;
+}
+
+function curationSubnav(active) {
+  const pend = pending().length;
+  const conflicts = state?.model?.conflicts?.length || 0;
+  return `<nav class="subnav-strip" aria-label="Knowledge Curation tools">
+    <a href="#review" class="${active === 'review' ? 'active' : ''}">✓ Review Queue ${pend ? `<b>${pend}</b>` : ''}</a>
+    <a href="#corrections" class="${active === 'corrections' ? 'active' : ''}">✎ Stage Corrections</a>
+    <a href="#knowledge" class="${active === 'knowledge' ? 'active' : ''}">◇ Model &amp; Conflicts ${conflicts ? `<b>${conflicts}</b>` : ''}</a>
+    <a href="#ontology" class="${active === 'ontology' ? 'active' : ''}">⊞ Ontology <b>${state?.model?.ontology?.length || 0}</b></a>
+    <a href="#migration" class="${active === 'migration' ? 'active' : ''}">◎ Data Health Audit</a>
+    <a href="#history" class="${active === 'history' ? 'active' : ''}">↶ Version History <b>${state?.versions?.length || 0}</b></a>
+    <a href="#understanding" class="${active === 'understanding' ? 'active' : ''}">✦ AI Brief &amp; Notes</a>
+  </nav>`;
+}
+
+
 let token='', workspace='plant', state=null, settings=null, selectedProposal='', selectedEntity='', search='', conceptSearch='', historical=null, busy=false, lastSignature='';
 
-let showDocumentRecords=false, docSearch='', docLimit=50, reviewSearch='', reviewLimit=30, historyLimit=40, entityLimit=60;
+let showDocumentRecords=false, docSearch='', docFacet='all', docLimit=50, reviewSearch='', reviewTab='all', reviewLimit=30, historyLimit=40, entityLimit=60;
 
 let providerDraft='',modelDraft='',effortDraft='',modelCatalog={},modelsLoading={};
 
 let route=()=>location.hash.slice(1).split('?')[0]||'overview';
 
 let toastTimer, serverMarker='', clientId='chp-'+(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
+
+const _modelIdxCache = new WeakMap();
+const _stateIdxCache = new WeakMap();
+
+function modelIdx(model=historical||state.model){
+  let idx=_modelIdxCache.get(model);
+  if(idx)return idx;
+  const entityById=new Map();
+  const activeEquipEntities=[],activeAllEntities=[];
+  for(const e of (model.entities||[])){
+    entityById.set(e.id,e);
+    if(e.canonical_id===e.id&&!e.inactive){
+      activeAllEntities.push(e);
+      if(e.category!=='document')activeEquipEntities.push(e);
+    }
+  }
+  const assertionById=new Map();
+  const liveFacts=[],liveBySubject=new Map(),retiredBySubject=new Map();
+  for(const a of (model.assertions||[])){
+    assertionById.set(a.id,a);
+    if(!a.retirement){
+      liveFacts.push(a);
+      let list=liveBySubject.get(a.canonical_subject);
+      if(!list){list=[];liveBySubject.set(a.canonical_subject,list);}
+      list.push(a);
+    }else{
+      let list=retiredBySubject.get(a.canonical_subject);
+      if(!list){list=[];retiredBySubject.set(a.canonical_subject,list);}
+      list.push(a);
+    }
+  }
+  const conflictAssertionIds=new Set();
+  for(const c of (model.conflicts||[])){
+    for(const aid of (c.assertion_ids||[]))conflictAssertionIds.add(aid);
+  }
+  idx={entityById,activeEquipEntities,activeAllEntities,assertionById,liveFacts,liveBySubject,retiredBySubject,conflictAssertionIds};
+  _modelIdxCache.set(model,idx);
+  return idx;
+}
+
+function stateIdx(){
+  let idx=_stateIdxCache.get(state);
+  if(idx)return idx;
+  const docById=new Map((state.documents||[]).map(d=>[d.id,d]));
+  const proposalById=new Map(),pendingProposals=[],pendingByDoc=new Map(),acceptedDocs=new Set();
+  for(const p of (state.proposals||[])){
+    proposalById.set(p.id,p);
+    if(p.status==='pending'){
+      pendingProposals.push(p);
+      if(!pendingByDoc.has(p.document_id))pendingByDoc.set(p.document_id,p);
+    }else if(p.status==='accepted'){
+      acceptedDocs.add(p.document_id);
+    }
+  }
+  const runById=new Map(),latestRunByDoc=new Map();
+  for(const r of (state.runs||[])){
+    runById.set(r.id,r);
+    if(!latestRunByDoc.has(r.document_id))latestRunByDoc.set(r.document_id,r);
+  }
+  idx={docById,proposalById,pendingProposals,pendingByDoc,acceptedDocs,runById,latestRunByDoc};
+  _stateIdxCache.set(state,idx);
+  return idx;
+}
 
 async function poll(){const ws=workspace;const marker=JSON.stringify(await api('/api/revision'));if(ws!==workspace)return;if(marker!==serverMarker){serverMarker=marker;await refresh();}}
 
@@ -48,15 +181,15 @@ function heading(title,sub,action=''){return `<div class="page-heading"><div><h1
 
 function empty(title,sub,action=''){return `<div class="empty"><div class="upload-symbol">◇</div><h2>${title}</h2><p>${sub}</p>${action}</div>`;}
 
-function doc(id){return state.documents.find(d=>d.id===id)||{name:'Source document',revision:'',authority:''};}
+function doc(id){return stateIdx().docById.get(id)||{name:'Source document',revision:'',authority:''};}
 
-function label(id,model=historical||state.model){return model.entities.find(e=>e.id===id)?.label||id;}
+function label(id,model=historical||state.model){const e=modelIdx(model).entityById.get(id);if(e?.label)return e.label;const raw=(model?.entities||[]).find(x=>x.id===id);return raw?.label||id;}
 
-function liveFacts(model=historical||state.model){return model.assertions.filter(a=>!a.retirement);}
+function liveFacts(model=historical||state.model){return modelIdx(model).liveFacts;}
 
-function currentEntities(model=historical||state.model){return model.entities.filter(e=>e.canonical_id===e.id&&!e.inactive&&(showDocumentRecords||e.category!=='document'));}
+function currentEntities(model=historical||state.model){const m=modelIdx(model);return showDocumentRecords?m.activeAllEntities:m.activeEquipEntities;}
 
-function pending(){return state.proposals.filter(p=>p.status==='pending');}
+function pending(){return stateIdx().pendingProposals;}
 
 function isRunning(){return state.runs.some(r=>['queued','running'].includes(r.status));}
 
@@ -64,20 +197,34 @@ function demoRibbon(){return workspace==='demo'?`<div class="demo-ribbon"><div><
 
 function dropzone(){return `<div class="dropzone" id="dropzone"><div class="upload-symbol">↥</div><h3>Add the next piece of your plant</h3><p>Drop a document here, or browse your computer</p>${btn('＋ &nbsp; Add document','upload','','')}<input id="file-input" type="file" class="hidden" accept=".pdf,.txt,.md,.csv,.tsv,.xlsx,.png,.jpg,.jpeg"><div class="micro">PDF · text · spreadsheets · scanned images &nbsp; / &nbsp; up to 40 MB</div></div>`;}
 
-function documentStatus(d){const p=state.proposals.find(p=>p.document_id===d.id&&p.status==='pending');const r=state.runs.find(r=>r.document_id===d.id);if(r&&['running','queued'].includes(r.status))return badge('Analyzing','blue');if(p)return badge(p.findings.errors.length?'Needs correction':'Ready for review',p.findings.errors.length?'red':'amber');if(state.proposals.some(p=>p.document_id===d.id&&p.status==='accepted'))return badge('In plant model','green');if(r&&['failed','interrupted'].includes(r.status))return badge('Analysis stopped','red');return badge('Ready to analyze');}
+function documentStatus(d){const sIdx=stateIdx(),p=sIdx.pendingByDoc.get(d.id),r=sIdx.latestRunByDoc.get(d.id);if(r&&['running','queued'].includes(r.status))return badge('Analyzing','blue');if(p)return badge(p.findings.errors.length?'Needs correction':'Ready for review',p.findings.errors.length?'red':'amber');if(sIdx.acceptedDocs.has(d.id))return badge('In plant model','green');if(r&&['failed','interrupted'].includes(r.status))return badge('Analysis stopped','red');return badge('Ready to analyze');}
 
 function documentRows(docs,compact=false){return docs.length?`<div class="table-wrap"><table><thead><tr><th>Source document</th><th>Status</th>${compact?'':'<th>Evidence</th>'}<th></th></tr></thead><tbody>${docs.map(d=>`<tr><td><div class="file-cell"><span class="document-icon">${esc(d.name.split('.').pop().toUpperCase().slice(0,4))}</span><div><strong class="wrap">${esc(d.name)}</strong><span class="sub">${esc(d.revision?'Rev '+d.revision+' · ':'')}${esc(d.authority)} · ${fmt(d.created)}</span></div></div></td><td>${documentStatus(d)}</td>${compact?'':`<td>${d.evidence_count} blocks<span class="sub">${(d.bytes/1024).toFixed(1)} KB</span></td>`}<td class="text-right">${btn('Open','document',`data-id="${d.id}"`,'ghost small')}</td></tr>`).join('')}</tbody></table></div>`:empty('No documents yet','Start with one equipment register, drawing, or technical note.');}
 
-function overview(){const m=state.model;return heading('Build your plant’s knowledge','One document at a time. Every fact connected to its evidence.',btn('＋ &nbsp; Add document','upload','',''))+demoRibbon()+`<div class="stats"><div class="stat"><div class="stat-top">Source documents <span>▤</span></div><span class="stat-number">${state.documents.length}</span><small>Immutable original files</small></div><div class="stat"><div class="stat-top">Plant entities <span>◇</span></div><span class="stat-number">${currentEntities(state.model).length}</span><small>Equipment, systems & components</small></div><div class="stat"><div class="stat-top">Pending review <span>✓</span></div><span class="stat-number blue">${pending().length}</span><small>Proposed knowledge updates</small></div><div class="stat"><div class="stat-top">Open conflicts <span>≠</span></div><span class="stat-number amber">${m.conflicts.length}</span><small>Competing evidence retained</small></div></div><div class="grid-two"><div><section class="card"><div class="card-head"><h2>Bring in plant information</h2>${badge('Local ingestion','green')}</div><div class="card-body">${dropzone()}<div class="micro">Importing stays local. Analysis sends selected source content and relevant plant context to your configured API.</div></div></section><section class="card"><div class="card-head"><h2>Recent documents</h2><a class="button ghost small" href="#documents">View all →</a></div>${documentRows(state.documents.slice(0,4),true)}</section></div><div><section class="card"><div class="card-head"><h2>A model that can evolve</h2></div><div class="card-body"><div class="steps"><div class="step"><span class="step-number">1</span><div><h3>Preserve the source</h3><p>Keep the original file, extracted evidence, and page locations.</p></div></div><div class="step"><span class="step-number">2</span><div><h3>Compare with what is known</h3><p>Find related equipment, aliases, concepts, and existing claims.</p></div></div><div class="step"><span class="step-number">3</span><div><h3>Review a structured update</h3><p>Inspect discoveries, uncertain matches, conflicts, and model changes.</p></div></div><div class="step"><span class="step-number">4</span><div><h3>Grow the plant model</h3><p>Commit a new version. Earlier interpretations remain traceable.</p></div></div></div></div></section><section class="card"><div class="card-head"><h3>Latest activity</h3></div>${state.runs.length?state.runs.slice(0,3).map(r=>`<div class="activity-row">${['running','queued'].includes(r.status)?'<span class="spin"></span>':''}${esc(r.progress)}<small>${esc(doc(r.document_id).name)}</small>${r.error?`<small style="color:#b13037">${esc(r.error)}</small>`:''}</div>`).join(''):'<div class="card-body"><p class="muted" style="font-size:14px;margin:0">Your first document starts the history.</p></div>'}</section></div></div>`;}
-
 function documents(){
-  const filtered=state.documents.filter(d=>!docSearch||[d.name,d.revision||'',d.authority||''].join(' ').toLowerCase().includes(docSearch.toLowerCase()));
-  const shown=filtered.slice(0,docLimit);
-  return heading('Source documents','Original files and extracted evidence remain unchanged.',btn('＋ &nbsp; Add document','upload','',''))+demoRibbon()+
-    `<div class="toolbar"><input id="doc-search" class="search" placeholder="Filter ${state.documents.length} source documents by filename, revision or authority…" value="${esc(docSearch)}"><span class="muted" style="font-size:13px">Showing ${shown.length} of ${filtered.length} documents</span></div>`+
-    `<section class="card">${documentRows(shown)}${filtered.length>docLimit?`<div class="card-body"><button class="button secondary small" data-action="more-documents">Show more documents (${filtered.length-docLimit} remaining)</button></div>`:''}</section>`;
+  const counts = { all: state.documents.length, drawing: 0, calc: 0, sld: 0, control: 0, other: 0 };
+  for (const d of state.documents) counts[docCategory(d)]++;
+  const qLow = docSearch.toLowerCase();
+  const filtered = state.documents.filter(d => {
+    if (docFacet !== 'all' && docCategory(d) !== docFacet) return false;
+    return !qLow || [d.name, d.revision || '', d.authority || ''].join(' ').toLowerCase().includes(qLow);
+  });
+  const shown = filtered.slice(0, docLimit);
+  const facets = [
+    ['all', 'All Originals', counts.all],
+    ['drawing', 'Engineering Drawings', counts.drawing],
+    ['calc', 'Calculations & DBRs', counts.calc],
+    ['sld', 'SLDs & Electrical', counts.sld],
+    ['control', 'Control & Manuals', counts.control],
+    ['other', 'Unclassified / Other', counts.other]
+  ];
+  return docSubnav('documents') +
+    heading('Document & Drawing Vault', '270 immutable engineering originals indexed by SHA-256 with extracted evidence blocks.', btn('＋ &nbsp; Import document', 'upload', '', '')) +
+    demoRibbon() +
+    `<div class="facet-bar" role="group" aria-label="Filter originals by engineering category">${facets.map(([k, lbl, cnt]) => `<button type="button" class="facet-chip ${docFacet === k ? 'is-active' : ''}" data-action="doc-facet" data-facet="${k}">${esc(lbl)} <small>${cnt}</small></button>`).join('')}</div>` +
+    `<div class="toolbar"><input id="doc-search" class="search" placeholder="Filter ${filtered.length} source documents by filename, drawing number, revision, or authority…" value="${esc(docSearch)}"><span class="muted" style="font-size:12.5px">Showing ${shown.length} of ${filtered.length}</span></div>` +
+    `<section class="card">${documentRows(shown)}${filtered.length > docLimit ? `<div class="card-body"><button class="button secondary small" data-action="more-documents">Show more documents (${filtered.length - docLimit} remaining)</button></div>` : ''}</section>`;
 }
-
 function opTitle(o,map){const name=id=>map[id]||label(id);switch(o.op){case'define':return `Define ${String(o.key??'unknown').replaceAll('_',' ')}`;case'entity':return `Add ${o.label}`;case'alias':return `${o.alias} → ${name(o.entity)}`;case'assert':return `${name(o.subject)} · ${String(o.predicate??'unknown').replaceAll('_',' ')} · ${o.object_entity?name(o.object_entity):JSON.stringify(o.value)}${o.unit?' '+o.unit:''}`;case'retire':return `Retire earlier assertion`;case'merge':return `Merge ${name(o.source)} into ${name(o.target)}`;case'source_note':return `Index source region: ${o.text}`;case'event':return `${name(o.equipment)} · ${o.event_type} · ${o.summary}`;case'qualify':return `Qualify ${o.assertion_id}`;case'invalidate_entity':case'restore_entity':case'unmerge':return `${o.op.replaceAll('_',' ')} · ${name(o.entity)}`;case'retract_alias':case'restore_alias':return `${o.op.replaceAll('_',' ')} · ${o.alias_id}`;default:return 'Invalid operation';}}
 
 function operation(o,i,map){
@@ -89,8 +236,9 @@ function operation(o,i,map){
  const descriptions={assert:'Source-supported plant claim',alias:'Link a source name to an existing identity',event:'Dated operator/source record; separate from equipment specifications',source_note:'Searchable source description; does not create a plant specification',qualify:'Replace complete operational context; preserve the original value and evidence'};
 
  let details='';
+ const mIdx=modelIdx(state.model);
 
- if(o.context){const earlier=o.op==='qualify'&&state.proposals.find(p=>p.id===selectedProposal)?.status==='pending'?state.model.assertions.find(a=>a.id===o.assertion_id):null;details=`${earlier?`<h4>Before</h4><pre class="source-text">${esc(JSON.stringify(earlier.context||{},null,2))}</pre>`:''}<h4>${earlier?'After':'Operational context'}</h4><pre class="source-text">${esc(JSON.stringify(o.context,null,2))}</pre>`;}
+ if(o.context){const earlier=o.op==='qualify'&&stateIdx().proposalById.get(selectedProposal)?.status==='pending'?mIdx.assertionById.get(o.assertion_id):null;details=`${earlier?`<h4>Before</h4><pre class="source-text">${esc(JSON.stringify(earlier.context||{},null,2))}</pre>`:''}<h4>${earlier?'After':'Operational context'}</h4><pre class="source-text">${esc(JSON.stringify(o.context,null,2))}</pre>`;}
 
  if(o.op==='event')details=`<p>Occurred: ${esc(o.occurred_at)} / ${esc(o.status||'recorded')}</p><p style="white-space:pre-wrap">${esc(o.details||'')}</p>${o.related_event?`<p>Related event: ${esc(o.related_event)}</p>`:''}${o.measurements?.length?`<pre class="source-text">${esc(JSON.stringify(o.measurements,null,2))}</pre>`:''}`;
 
@@ -98,7 +246,7 @@ function operation(o,i,map){
 
  if(['retract_alias','restore_alias'].includes(o.op)){const a=state.model.aliases.find(a=>a.id===o.alias_id);details=`<p>Alias: <strong>${esc(a?.alias||o.alias_id)}</strong> / current owner ${esc(label(a?.entity_id,state.model))}</p>`;}
 
- return `<div class="operation"><span class="op-icon">${['invalidate_entity','retire','unmerge'].includes(o.op)?'!':'+'}</span><div><h3>${esc(opTitle(o,map))}</h3><p>${esc(o.definition||o.reason||descriptions[o.op]||'Reviewed knowledge change')}</p>${details}<div class="op-meta">${badge(o.origin||'unknown',o.origin==='inferred'?'amber':'')}${badge(Number.isFinite(o.confidence)?Math.round(o.confidence*100)+'% extraction confidence':'Invalid confidence')}${Array.isArray(o.evidence)?o.evidence.map((s,j)=>`<button class="source-link" data-action="op-source" data-index="${i}" data-support="${j}">Evidence ${j+1}</button>`).join(''):''}${['retire','qualify'].includes(o.op)?`<button class="source-link" data-action="old-fact" data-id="${esc(o.assertion_id)}">View original claim</button>`:''}</div></div>${badge(kinds[o.op]||'Invalid',['retire','merge','invalidate_entity'].includes(o.op)?'amber':'blue')}</div>`;
+ return `<div class="operation"><span class="op-icon">${['invalidate_entity','retire','unmerge'].includes(o.op)?'!':'+'}</span><div><h3>${esc(opTitle(o,map))}</h3><p>${esc(o.definition||o.reason||descriptions[o.op]||'Reviewed knowledge change')}</p>${details}<div class="op-meta">${o.origin?badge(o.origin,o.origin==='inferred'?'amber':''):''}${Number.isFinite(o.confidence)?badge(Math.round(o.confidence*100)+'% confidence'):''}${Array.isArray(o.evidence)?o.evidence.map((s,j)=>`<button class="source-link" data-action="op-source" data-index="${i}" data-support="${j}">Evidence ${j+1}</button>`).join(''):''}${['retire','qualify'].includes(o.op)?`<button class="source-link" data-action="old-fact" data-id="${esc(o.assertion_id)}">View original claim</button>`:''}</div></div>${badge(kinds[o.op]||'Invalid',['retire','merge','invalidate_entity'].includes(o.op)?'amber':'blue')}</div>`;
 
 }
 
@@ -111,32 +259,29 @@ async function ensureProposalLoaded(id){
  try{
   const full=await api('/api/proposal?id='+encodeURIComponent(id));
   state.proposals[idx]=full;
+  _stateIdxCache.delete(state);
   render();
  }catch(e){toast(e.message,true);}
 }
 
-function review(){const list=state.proposals;const p=list.find(p=>p.id===selectedProposal)||pending()[0]||list[0];selectedProposal=p?.id||'';if(p?.trimmed)setTimeout(()=>ensureProposalLoaded(p.id),0);if(!p)return heading('Review changes','Compare proposed updates with their evidence before committing.')+demoRibbon()+`<section class="card">${empty('No proposals to review','Import a document and run analysis to discover new plant knowledge.',btn('Open documents','go-documents','',''))}</section>`;const run=state.runs.find(r=>r.id===p.run_id);const manifest=JSON.parse(run?.manifest||'{}');const guidance=manifest.understanding_revision;const stale=(p.base_version!==state.model.version||guidance!==state.understanding.revision||(manifest.provider!=='offline_fixture'&&manifest.intake_policy!==state.intake_policy))&&p.status==='pending';const map=Object.fromEntries((p.body.operations||[]).filter(o=>o?.op==='entity').map(o=>[o.id,o.label]));const error=p.findings.errors.length>0||stale;return heading('Review changes','Accept a complete, validated update as one new model version.')+demoRibbon()+`<div class="review-layout"><aside class="proposal-list"><div class="proposal-filter-box"><input id="proposal-search" type="search" placeholder="Filter ${list.length} proposals…" value="${esc(reviewSearch)}" aria-label="Filter proposals"></div>${(()=>{const pend=list.filter(x=>x.status==='pending'&&(!reviewSearch||doc(x.document_id).name.toLowerCase().includes(reviewSearch.toLowerCase())));const hist=list.filter(x=>x.status!=='pending'&&(!reviewSearch||doc(x.document_id).name.toLowerCase().includes(reviewSearch.toLowerCase())));const shown=[...pend,...hist.slice(0,reviewLimit)];if(p&&!shown.some(x=>x.id===p.id))shown.unshift(p);return shown.map(x=>`<button class="proposal-item ${x.id===p.id?'active':''}" data-action="select-proposal" data-id="${x.id}"><strong>${esc(doc(x.document_id).name)}</strong><small>${x.operation_count??x.body?.operations?.length??0} changes · ${fmt(x.created)}</small><small>${badge(x.status,x.status==='pending'?'amber':x.status==='accepted'?'green':'')}</small></button>`).join('')+(hist.length>reviewLimit?`<div style="padding:10px"><button class="button secondary small" style="width:100%" data-action="more-proposals">Show more (${hist.length-reviewLimit} older)</button></div>`:'');})()}</aside><section class="card"><div class="proposal-summary"><div class="inline-list">${badge('Based on version '+p.base_version)}${badge('Guidance revision '+(guidance??'legacy'))}${badge(doc(p.document_id).revision?'Source rev '+doc(p.document_id).revision:'No source revision')}${badge(p.status,p.status==='accepted'?'green':'blue')}</div><p>${esc(p.body.summary)}</p>${(state.intakes?.[p.run_id]||[]).map(a=>`<div class="notice"><strong>${esc(a.route)} intake</strong><p>${esc(a.purpose)}</p><p>Supports: ${esc(a.questions.join('; ')||'Source reference only')}</p><p>Gaps: ${esc(a.gaps.join('; ')||'None recorded; completeness is not certified')}</p><span class="micro">${a.reviewed_evidence_ids.length} evidence blocks reviewed</span></div>`).join('')}</div><div style="padding:20px 22px 0">${stale?'<div class="notice red"><strong>This proposal is stale.</strong> Reject it and re-analyze the source against the current plant model and project understanding.</div>':''}${p.findings.errors.length?`<div class="notice red"><strong>Validation blocked acceptance</strong><ul>${p.findings.errors.map(e=>`<li>${esc(e)}</li>`).join('')}</ul></div>`:''}${p.findings.warnings.length?`<details class="notice amber" open><summary>${p.findings.warnings.length} items need engineering review</summary><ul>${p.findings.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></details>`:''}</div>${p.trimmed?'<div class="card-body"><span class="spin"></span> Loading historical proposal operations…</div>':(p.body.operations.map((o,i)=>operation(o,i,map)).join('')||'<div class="card-body">No new claims were proposed.</div>')}<div class="review-actions"><div>${btn('View original','original',`data-id="${p.document_id}"`,'secondary small')}${btn('Analysis record','run-audit',`data-id="${p.run_id}"`,'ghost small')}</div>${p.status==='pending'?`<div>${btn('Edit JSON','edit-proposal','','secondary small')}${btn('Reject','reject',`data-id="${p.id}"`,'danger small')}${btn('Accept update →','accept',`data-id="${p.id}" ${error?'disabled':''}`,'small')}</div>`:badge(p.status==='accepted'?'Committed to model':'Proposal retained in history',p.status==='accepted'?'green':'')}</div></section></div>`;}
+function review(){const list=state.proposals,sIdx=stateIdx();const p=sIdx.proposalById.get(selectedProposal)||pending()[0]||list[0];selectedProposal=p?.id||'';if(p?.trimmed)setTimeout(()=>ensureProposalLoaded(p.id),0);if(!p)return curationSubnav('review')+heading('Review changes','Compare proposed updates with their evidence before committing.')+demoRibbon()+`<section class="card">${empty('No proposals to review','Import a document and run analysis to discover new plant knowledge.',btn('Open documents','go-documents','',''))}</section>`;const run=sIdx.runById.get(p.run_id);const manifest=JSON.parse(run?.manifest||'{}');const guidance=manifest.understanding_revision;const stale=(p.base_version!==state.model.version||guidance!==state.understanding.revision||(manifest.provider!=='offline_fixture'&&manifest.intake_policy!==state.intake_policy))&&p.status==='pending';const map=Object.fromEntries((p.body.operations||[]).filter(o=>o?.op==='entity').map(o=>[o.id,o.label]));const error=p.findings.errors.length>0||stale;const rLow=reviewSearch.toLowerCase();return curationSubnav('review')+heading('Review changes','Accept a complete, validated update as one new model version.')+demoRibbon()+`<div class="review-layout"><aside class="proposal-list"><div class="proposal-filter-box"><div class="proposal-filter-tabs"><button type="button" class="${reviewTab==='pending'?'is-active':''}" data-action="review-tab" data-tab="pending">Pending (${pending().length})</button><button type="button" class="${reviewTab!=='pending'?'is-active':''}" data-action="review-tab" data-tab="all">All (${list.length})</button></div><input id="proposal-search" type="search" placeholder="Filter proposals…" value="${esc(reviewSearch)}" aria-label="Filter proposals"></div>${(()=>{const pend=list.filter(x=>x.status==='pending'&&(!rLow||doc(x.document_id).name.toLowerCase().includes(rLow)));const hist=list.filter(x=>x.status!=='pending'&&(!rLow||doc(x.document_id).name.toLowerCase().includes(rLow)));const shown=reviewTab==='pending'?pend:[...pend,...hist.slice(0,reviewLimit)];if(p&&!shown.some(x=>x.id===p.id))shown.unshift(p);return shown.map(x=>`<button class="proposal-item ${x.id===p.id?'active':''}" data-action="select-proposal" data-id="${x.id}"><strong>${esc(doc(x.document_id).name)}</strong><small>${x.operation_count??x.body?.operations?.length??0} changes · ${fmt(x.created)}</small><small>${badge(x.status,x.status==='pending'?'amber':x.status==='accepted'?'green':'')}</small></button>`).join('')+(hist.length>reviewLimit?`<div style="padding:10px"><button class="button secondary small" style="width:100%" data-action="more-proposals">Show more (${hist.length-reviewLimit} older)</button></div>`:'');})()}</aside><section class="card"><div class="proposal-summary"><div class="inline-list">${badge('Based on version '+p.base_version)}${badge('Guidance revision '+(guidance??'legacy'))}${badge(doc(p.document_id).revision?'Source rev '+doc(p.document_id).revision:'No source revision')}${badge(p.status,p.status==='accepted'?'green':'blue')}</div><p>${esc(p.body.summary)}</p>${(state.intakes?.[p.run_id]||[]).map(a=>`<div class="notice"><strong>${esc(a.route)} intake</strong><p>${esc(a.purpose)}</p><p>Supports: ${esc(a.questions.join('; ')||'Source reference only')}</p><p>Gaps: ${esc(a.gaps.join('; ')||'None recorded; completeness is not certified')}</p><span class="micro">${a.reviewed_evidence_ids.length} evidence blocks reviewed</span></div>`).join('')}</div><div style="padding:20px 22px 0">${stale?'<div class="notice red"><strong>This proposal is stale.</strong> Reject it and re-analyze the source against the current plant model and project understanding.</div>':''}${p.findings.errors.length?`<div class="notice red"><strong>Validation blocked acceptance</strong><ul>${p.findings.errors.map(e=>`<li>${esc(e)}</li>`).join('')}</ul></div>`:''}${p.findings.warnings.length?`<details class="notice amber" open><summary>${p.findings.warnings.length} items need engineering review</summary><ul>${p.findings.warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></details>`:''}</div>${p.trimmed?'<div class="card-body"><span class="spin"></span> Loading historical proposal operations…</div>':(p.body.operations.map((o,i)=>operation(o,i,map)).join('')||'<div class="card-body">No new claims were proposed.</div>')}<div class="review-actions"><div>${btn('View original','original',`data-id="${p.document_id}"`,'secondary small')}${btn('Analysis record','run-audit',`data-id="${p.run_id}"`,'ghost small')}</div>${p.status==='pending'?`<div>${btn('Edit JSON','edit-proposal','','secondary small')}${btn('Reject','reject',`data-id="${p.id}"`,'danger small')}${btn('Accept update →','accept',`data-id="${p.id}" ${error?'disabled':''}`,'small')}</div>`:badge(p.status==='accepted'?'Committed to model':'Proposal retained in history',p.status==='accepted'?'green':'')}</div></section></div>`;}
 
-function graph(model){const entities=currentEntities(model).filter(e=>!search||[e.label,...e.aliases].some(x=>x.toLowerCase().includes(search.toLowerCase()))).slice(0,18);if(!entities.length)return empty('No matching entities','Add and accept knowledge to see connected equipment here.');const pos={};const rows=Math.ceil(entities.length/3),height=Math.max(300,rows*110+60);entities.forEach((e,i)=>pos[e.id]={x:120+(i%3)*225,y:65+Math.floor(i/3)*110});const edges=liveFacts(model).filter(a=>a.canonical_object&&pos[a.canonical_subject]&&pos[a.canonical_object]);return `<svg viewBox="0 0 690 ${height}" style="height:${height}px" role="img" aria-label="Plant relationship graph. All relationships are also available in the entity details."><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8198ba"/></marker></defs>${edges.map((a,i)=>{const p=pos[a.canonical_subject],q=pos[a.canonical_object];const same=p.y===q.y;const dy=same?28+(i%2)*13:0;return `<path d="M ${p.x} ${p.y+20} Q ${(p.x+q.x)/2} ${(p.y+q.y)/2+dy+55} ${q.x} ${q.y+24}" fill="none" stroke="#94a8c5" stroke-width="1.4" marker-end="url(#arrow)"/><text class="edge-label" x="${(p.x+q.x)/2}" y="${(p.y+q.y)/2+dy+40}" text-anchor="middle">${esc(a.predicate.replaceAll('_',' '))}</text>`;}).join('')}${entities.map(e=>{const p=pos[e.id];return `<g class="graph-node ${e.id===selectedEntity?'selected':''}" tabindex="0" role="button" aria-label="Inspect ${esc(e.label)}" data-action="select-entity" data-id="${e.id}"><rect x="${p.x-70}" y="${p.y-22}" width="140" height="44" rx="7"/><text x="${p.x}" y="${p.y+5}" text-anchor="middle">${esc(e.label.length>19?e.label.slice(0,18)+'…':e.label)}</text></g>`;}).join('')}</svg>`;}
+function graph(model,matchedEntities=null){const entities=(matchedEntities||currentEntities(model)).slice(0,18);if(!entities.length)return empty('No matching entities','Add and accept knowledge to see connected equipment here.');const pos={};const rows=Math.ceil(entities.length/3),height=Math.max(300,rows*110+60);entities.forEach((e,i)=>pos[e.id]={x:120+(i%3)*225,y:65+Math.floor(i/3)*110});const mIdx=modelIdx(model),edges=[];for(const e of entities){for(const a of (mIdx.liveBySubject.get(e.id)||[])){if(a.canonical_object&&pos[a.canonical_object])edges.push(a);}}return `<svg viewBox="0 0 690 ${height}" style="height:${height}px" role="img" aria-label="Plant relationship graph. All relationships are also available in the entity details."><defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#8198ba"/></marker></defs>${edges.map((a,i)=>{const p=pos[a.canonical_subject],q=pos[a.canonical_object];const same=p.y===q.y;const dy=same?28+(i%2)*13:0;return `<path d="M ${p.x} ${p.y+20} Q ${(p.x+q.x)/2} ${(p.y+q.y)/2+dy+55} ${q.x} ${q.y+24}" fill="none" stroke="#94a8c5" stroke-width="1.4" marker-end="url(#arrow)"/><text class="edge-label" x="${(p.x+q.x)/2}" y="${(p.y+q.y)/2+dy+40}" text-anchor="middle">${esc(a.predicate.replaceAll('_',' '))}</text>`;}).join('')}${entities.map(e=>{const p=pos[e.id];return `<g class="graph-node ${e.id===selectedEntity?'selected':''}" tabindex="0" role="button" aria-label="Inspect ${esc(e.label)}" data-action="select-entity" data-id="${e.id}"><rect x="${p.x-70}" y="${p.y-22}" width="140" height="44" rx="7"/><text x="${p.x}" y="${p.y+5}" text-anchor="middle">${esc(e.label.length>19?e.label.slice(0,18)+'…':e.label)}</text></g>`;}).join('')}</svg>`;}
 
-function factRow(a,model){const other=a.canonical_object?label(a.canonical_object,model):JSON.stringify(a.value);const conflict=model.conflicts.some(c=>c.assertion_ids.includes(a.id));return `<div class="fact-row"><div class="fact-value"><span>${esc(a.predicate.replaceAll('_',' '))}</span><strong>${esc(other)} ${esc(a.unit||'')}</strong></div><div class="sub">${esc(a.context?.kind||'Legacy context pending')} · ${esc(a.context?.condition||'Condition unspecified')} · ${Math.round(a.confidence*100)}% confidence · ${esc(a.origin)} · version ${a.created_version}${a.retirement?' · retired in v'+a.retirement.version:''}</div>${conflict?badge('Conflicting values','amber'):''}<div>${Object.keys(a.context||{}).length?`<details><summary>Operational context</summary><pre class="source-text">${esc(JSON.stringify(a.context,null,2))}</pre></details>`:''}${(a.context_record?.provenance?.evidence||[]).map((s,j)=>btn('Context review source','context-source',`data-id="${a.id}" data-support="${j}"`,'ghost small')).join('')}${a.evidence.map((s,j)=>`<button class="source-link" data-action="fact-source" data-id="${a.id}" data-support="${j}">▤ View source ${a.evidence.length>1?j+1:''}</button>`).join(' ')}</div></div>`;}
+function factRow(a,model){const mIdx=modelIdx(model),other=a.canonical_object?label(a.canonical_object,model):JSON.stringify(a.value),conflict=mIdx.conflictAssertionIds.has(a.id);return `<div class="fact-row"><div class="fact-value"><span>${esc(a.predicate.replaceAll('_',' '))}</span><strong>${esc(other)} ${esc(a.unit||'')}</strong></div><div class="sub">${esc(a.context?.kind||'Legacy context pending')} · ${esc(a.context?.condition||'Condition unspecified')} · ${Math.round(a.confidence*100)}% confidence · ${esc(a.origin)} · version ${a.created_version}${a.retirement?' · retired in v'+a.retirement.version:''}</div>${conflict?badge('Conflicting values','amber'):''}<div>${Object.keys(a.context||{}).length?`<details><summary>Operational context</summary><pre class="source-text">${esc(JSON.stringify(a.context,null,2))}</pre></details>`:''}${(a.context_record?.provenance?.evidence||[]).map((s,j)=>btn('Context review source','context-source',`data-id="${a.id}" data-support="${j}"`,'ghost small')).join('')}${a.evidence.map((s,j)=>`<button class="source-link" data-action="fact-source" data-id="${a.id}" data-support="${j}">▤ View source ${a.evidence.length>1?j+1:''}</button>`).join(' ')}</div></div>`;}
 
-function entityDetail(model){const e=model.entities.find(e=>e.id===selectedEntity);if(!e)return `<div class="empty"><h2>Inspect an entity</h2><p>Select an equipment tag to see its current claims and source evidence.</p></div>`;const facts=liveFacts(model).filter(a=>a.canonical_subject===e.id);const old=model.assertions.filter(a=>a.canonical_subject===e.id&&a.retirement);return `<div class="entity-detail"><h2>${esc(e.label)}</h2><p class="muted" style="font-size:13px">${esc(e.id)}</p><div class="inline-list">${[...new Set(e.aliases)].filter(a=>a!==e.label).map(a=>badge(a)).join('')}</div><div class="divider"></div>${historical||e.category==='document'?'':btn('Add operating record','new-event','','secondary small')}<br><button class="source-link" data-action="entity-source" data-id="${e.id}">▤ Identity evidence</button>${facts.map(a=>factRow(a,model)).join('')||'<p class="muted">No active assertions.</p>'}${historical?'':`<h3>Operating history</h3>${eventCards((state.events||[]).filter(x=>x.canonical_equipment===e.id).slice(0,30))}`}${old.length?`<details style="margin-top:20px"><summary>Earlier interpretations (${old.length})</summary>${old.map(a=>factRow(a,model)).join('')}</details>`:''}</div>`;}
+function entityDetail(model){const mIdx=modelIdx(model),e=mIdx.entityById.get(selectedEntity);if(!e)return `<div class="empty"><h2>Inspect an entity</h2><p>Select an equipment tag to see its current claims and source evidence.</p></div>`;const facts=mIdx.liveBySubject.get(e.id)||[];const old=mIdx.retiredBySubject.get(e.id)||[];return `<div class="entity-detail"><h2>${esc(e.label)}</h2><p class="muted" style="font-size:13px">${esc(e.id)}</p><div class="inline-list">${[...new Set(e.aliases)].filter(a=>a!==e.label).map(a=>badge(a)).join('')}</div><div class="divider"></div>${historical||e.category==='document'?'':btn('Add operating record','new-event','','secondary small')}<br><button class="source-link" data-action="entity-source" data-id="${e.id}">▤ Identity evidence</button>${facts.map(a=>factRow(a,model)).join('')||'<p class="muted">No active assertions.</p>'}${historical?'':`<h3>Operating history</h3>${eventCards((state.events||[]).filter(x=>x.canonical_equipment===e.id).slice(0,30))}`}${old.length?`<details style="margin-top:20px"><summary>Earlier interpretations (${old.length})</summary>${old.map(a=>factRow(a,model)).join('')}</details>`:''}</div>`;}
 
-function knowledge(){const model=historical||state.model;const p=(!historical&&typeof PlantExplorer!=='undefined'&&PlantExplorer.projection)?PlantExplorer.projection():PlantExplorerModel.build(model);const ents=search?PlantExplorerModel.searchEntities(p,search).filter(e=>showDocumentRecords||e.category!=='document'):currentEntities(model);return heading('Equipment & evidence','Equipment facts, documented relationships, operating history and corrections.',badge('Model version '+model.version,'blue'))+`${historical?`<div class="notice">Historical view · version ${historical.version}. ${btn('Return to current model','current-model','','ghost small')}</div>`:''}${model.conflicts.length?`<div class="notice amber"><strong>${model.conflicts.length} unresolved ${model.conflicts.length===1?'conflict':'conflicts'}.</strong> Both source claims remain active. <div class="inline-list" style="margin-top:8px">${model.conflicts.map(c=>btn(`${esc(label(c.subject,model))} · ${esc(c.predicate.replaceAll('_',' '))}`,'select-entity',`data-id="${c.subject}"`,'secondary small')).join('')}</div></div>`:''}<div class="toolbar"><input class="search" id="entity-search" placeholder="Search equipment tags or aliases…" aria-label="Search entities" value="${esc(search)}"><label><input id="include-records" type="checkbox" ${showDocumentRecords?'checked':''}> Include document records</label><span class="muted" style="font-size:13px">${ents.length} entities · ${liveFacts(model).length} active assertions</span></div>${!model.entities.length?`<section class="card">${empty('Your plant model starts here','Accept your first proposal to create the first equipment identities and claims.',btn('Review changes','go-review','',''))}</section>`:`<div class="entity-layout"><div><section class="card"><div class="card-head"><h2>Relationship map</h2><span class="muted" style="font-size:12px">Up to 18 matching entities</span></div><div class="graph-surface">${graph(model)}</div></section><section class="card"><div class="table-wrap"><table><thead><tr><th>Entity</th><th>Classification</th><th>Active claims</th></tr></thead><tbody>${ents.slice(0,entityLimit).map(e=>{const fs=liveFacts(model).filter(a=>a.canonical_subject===e.id);return `<tr><td><button class="entity-button" data-action="select-entity" data-id="${e.id}">${esc(e.label)}</button><span class="sub">${esc([...new Set(e.aliases)].filter(a=>a!==e.label).join(' · '))}</span></td><td>${fs.filter(a=>a.predicate==='instance_of').map(a=>esc(String(a.value).replaceAll('_',' '))).join(', ')||'Not classified'}</td><td>${fs.length}</td></tr>`;}).join('')}</tbody></table></div>${ents.length>entityLimit?`<div class="card-body"><button class="button secondary small" data-action="more-entities">Show more entities (${ents.length-entityLimit} remaining)</button></div>`:''}</section></div><section class="card">${entityDetail(model)}</section></div>`}`;}
+function knowledge(){const model=historical||state.model,mIdx=modelIdx(model);const p=(!historical&&typeof PlantExplorer!=='undefined'&&PlantExplorer.projection)?PlantExplorer.projection():PlantExplorerModel.build(model);const ents=search?PlantExplorerModel.searchEntities(p,search).filter(e=>showDocumentRecords||e.category!=='document'):currentEntities(model);return curationSubnav('knowledge')+heading('Equipment & evidence','Equipment facts, documented relationships, operating history and corrections.',badge('Model version '+model.version,'blue'))+`${historical?`<div class="notice">Historical view · version ${historical.version}. ${btn('Return to current model','current-model','','ghost small')}</div>`:''}${model.conflicts.length?`<div class="notice amber"><strong>${model.conflicts.length} unresolved ${model.conflicts.length===1?'conflict':'conflicts'}.</strong> Both source claims remain active. <div class="inline-list" style="margin-top:8px">${model.conflicts.map(c=>btn(`${esc(label(c.subject,model))} · ${esc(c.predicate.replaceAll('_',' '))}`,'select-entity',`data-id="${c.subject}"`,'secondary small')).join('')}</div></div>`:''}<div class="toolbar"><input class="search" id="entity-search" placeholder="Search equipment tags or aliases…" aria-label="Search entities" value="${esc(search)}"><label><input id="include-records" type="checkbox" ${showDocumentRecords?'checked':''}> Include document records</label><span class="muted" style="font-size:13px">${ents.length} entities · ${mIdx.liveFacts.length} active assertions</span></div>${!model.entities.length?`<section class="card">${empty('Your plant model starts here','Accept your first proposal to create the first equipment identities and claims.',btn('Review changes','go-review','',''))}</section>`:`<div class="entity-layout"><div><section class="card"><div class="card-head"><h2>Relationship map</h2><span class="muted" style="font-size:12px">Up to 18 matching entities</span></div><div class="graph-surface">${graph(model,ents)}</div></section><section class="card"><div class="table-wrap"><table><thead><tr><th>Entity</th><th>Classification</th><th>Active claims</th></tr></thead><tbody>${ents.slice(0,entityLimit).map(e=>{const fs=mIdx.liveBySubject.get(e.id)||[];return `<tr><td><button class="entity-button" data-action="select-entity" data-id="${e.id}">${esc(e.label)}</button><span class="sub">${esc([...new Set(e.aliases)].filter(a=>a!==e.label).join(' · '))}</span></td><td>${fs.filter(a=>a.predicate==='instance_of').map(a=>esc(String(a.value).replaceAll('_',' '))).join(', ')||'Not classified'}</td><td>${fs.length}</td></tr>`;}).join('')}</tbody></table></div>${ents.length>entityLimit?`<div class="card-body"><button class="button secondary small" data-action="more-entities">Show more entities (${ents.length-entityLimit} remaining)</button></div>`:''}</section></div><section class="card">${entityDetail(model)}</section></div>`}`;}
 
-function ontology(){const rows=state.model.ontology.filter(o=>(o.key+' '+o.definition).toLowerCase().includes(conceptSearch.toLowerCase()));return heading('Concepts','An extensible vocabulary grown through reviewed source evidence.',badge(state.model.ontology.length+' definitions'))+`<div class="toolbar"><input id="concept-search" class="search" aria-label="Search concepts" placeholder="Find a concept or property…" value="${esc(conceptSearch)}"></div><div class="notice">The structure for evidence and changes is fixed. Engineering types, properties, and relationships can grow with the documents. Existing definitions stay immutable; a changed meaning needs a new concept and an explicit migration proposal.</div><section class="card"><div class="table-wrap"><table><thead><tr><th>Concept</th><th>Kind</th><th>Values</th><th>Definition</th><th>Source</th></tr></thead><tbody>${rows.map(o=>`<tr><td><strong>${esc(o.key)}</strong><span class="sub">Added in v${o.created_version}</span></td><td>${badge(o.kind.replaceAll('_',' '))}</td><td>${esc(o.value_type)}<span class="sub">${o.cardinality==='one'?'One current value':'Multiple values'}</span></td><td>${esc(o.definition)}</td><td>${o.created_version?btn('Evidence','concept-source',`data-id="${o.key}"`,'ghost small'):badge('Bootstrap')}</td></tr>`).join('')}</tbody></table></div></section>`;}
+function ontology(){const cLow=conceptSearch.toLowerCase(),rows=state.model.ontology.filter(o=>!cLow||(o.key+' '+o.definition).toLowerCase().includes(cLow));return curationSubnav('ontology')+heading('Concepts','An extensible vocabulary grown through reviewed source evidence.',badge(state.model.ontology.length+' definitions'))+`<div class="toolbar"><input id="concept-search" class="search" aria-label="Search concepts" placeholder="Find a concept or property…" value="${esc(conceptSearch)}"></div><div class="notice">The structure for evidence and changes is fixed. Engineering types, properties, and relationships can grow with the documents. Existing definitions stay immutable; a changed meaning needs a new concept and an explicit migration proposal.</div><section class="card"><div class="table-wrap"><table><thead><tr><th>Concept</th><th>Kind</th><th>Values</th><th>Definition</th><th>Source</th></tr></thead><tbody>${rows.map(o=>`<tr><td><strong>${esc(o.key)}</strong><span class="sub">Added in v${o.created_version}</span></td><td>${badge(o.kind.replaceAll('_',' '))}</td><td>${esc(o.value_type)}<span class="sub">${o.cardinality==='one'?'One current value':'Multiple values'}</span></td><td>${esc(o.definition)}</td><td>${o.created_version?btn('Evidence','concept-source',`data-id="${o.key}"`,'ghost small'):badge('Bootstrap')}</td></tr>`).join('')}</tbody></table></div></section>`;}
 
 function history(){
-  const ordered=state.versions.slice().reverse();
+  const ordered=state.versions.slice().reverse(),sIdx=stateIdx();
   const shown=ordered.slice(0,historyLimit);
-  return heading('Version history',`Each accepted proposal is one atomic, traceable model version (${ordered.length} committed versions).`,btn('Download full backup','backup','','secondary'))+
-    `<section class="card">${shown.length?shown.map(v=>`<div class="timeline-item"><span class="version-box">v${v.version}</span><div class="timeline-content"><h3>${esc(v.summary)}</h3><p>${fmt(v.created)} · ${esc(doc(state.proposals.find(p=>p.id===v.proposal_id)?.document_id).name)}</p><div class="hash" style="margin-top:10px">${esc(v.hash)}</div></div>${btn('Inspect','history-model',`data-version="${v.version}"`,'secondary small')}</div>`).join('')+(ordered.length>historyLimit?`<div class="card-body"><button class="button secondary small" data-action="more-history">Show older versions (${ordered.length-historyLimit} remaining)</button></div>`:''):empty('No committed versions','Accept a proposal to create the first version. Source imports and rejected proposals do not alter the model.')}</section><div class="notice">Backups include the database, original files, and page renders. Restore into a separate workspace folder while the application is stopped; see README.md for the steps. JSON exports are for machine-readable analysis, not full restoration.</div>`;
+  return curationSubnav('history')+heading('Version history',`Each accepted proposal is one atomic, traceable model version (${ordered.length} committed versions).`,btn('Download full backup','backup','','secondary'))+
+    `<section class="card">${shown.length?shown.map(v=>`<div class="timeline-item"><span class="version-box">v${v.version}</span><div class="timeline-content"><h3>${esc(v.summary)}</h3><p>${fmt(v.created)} · ${esc(doc(sIdx.proposalById.get(v.proposal_id)?.document_id).name)}</p><div class="hash" style="margin-top:10px">${esc(v.hash)}</div></div>${btn('Inspect','history-model',`data-version="${v.version}"`,'secondary small')}</div>`).join('')+(ordered.length>historyLimit?`<div class="card-body"><button class="button secondary small" data-action="more-history">Show older versions (${ordered.length-historyLimit} remaining)</button></div>`:''):empty('No committed versions','Accept a proposal to create the first version. Source imports and rejected proposals do not alter the model.')}</section><div class="notice">Backups include the database, original files, and page renders. Restore into a separate workspace folder while the application is stopped; see README.md for the steps. JSON exports are for machine-readable analysis, not full restoration.</div>`;
 }
-
-function settingsView(){const s=settings;return heading('AI connection','Choose where reasoning happens. Plant storage remains on your computer.')+`<div class="settings-grid"><section class="card"><div class="card-head"><h2>Model provider</h2>${badge(s.has_key?'Key available':'Key needed',s.has_key?'green':'amber')}</div><form id="settings-form" class="card-body"><div class="form-row"><label for="provider">API protocol</label><select id="provider" name="provider">${[['openai','OpenAI-compatible'],['anthropic','Anthropic Messages'],['gemini','Google Gemini']].map(([v,l])=>`<option value="${v}" ${s.provider===v?'selected':''}>${l}</option>`).join('')}</select></div><div class="form-row"><label for="model">Model ID</label><input id="model" name="model" value="${esc(s.model)}" placeholder="Exact model ID from your provider" required><p>Use a model with image support when enabling drawing analysis.</p></div><div class="form-row"><label for="base_url">API base URL <span class="muted">(optional)</span></label><input id="base_url" name="base_url" value="${esc(s.base_url)}" placeholder="${esc(s.defaults[s.provider])}"><p>Leave blank for the provider default. Compatible gateways and local model servers can use a custom URL.</p></div><div class="form-row"><label for="api_key">Session API key</label><input id="api_key" name="api_key" type="password" autocomplete="off" placeholder="${s.has_key?'Leave blank to keep the available key':'Paste an API key'}"><p>Stored in application memory until shutdown. You can also configure an environment variable.</p></div><div class="form-row"><label class="checkbox-label"><input type="checkbox" name="vision" ${s.vision?'checked':''}><span>Include rendered pages for vision analysis<br><small class="muted">Sends page images alongside extracted text. Required for scans; recommended for drawings.</small></span></label></div><div class="form-row"><label class="checkbox-label"><input type="checkbox" name="clear_key"><span>Clear the session key when saving</span></label></div><button class="button" type="submit">Save connection</button><p class="micro">Saving does not contact the provider. The next document analysis makes the API calls.</p></form></section><div><section class="card"><div class="card-head"><h2>Data boundary</h2></div><div class="card-body"><div class="status-line"><span>Original documents</span>${badge('Local','green')}</div><div class="status-line"><span>Plant model & history</span>${badge('Local','green')}</div><div class="status-line"><span>Selected source evidence</span>${badge('Sent for analysis','blue')}</div><div class="status-line"><span>Relevant plant context</span>${badge('Sent for analysis','blue')}</div><p class="micro">Your API provider’s retention and billing policies apply to transmitted content. This application does not train or fine-tune the model.</p></div></section><section class="card"><div class="card-head"><h3>Review policy</h3></div><div class="card-body"><p style="font-size:14px;margin-bottom:0">All proposals require human acceptance in this first version. Validation checks structure, references, evidence, conflicts, and hierarchy consistency. It cannot establish that an engineering interpretation is correct.</p></div></section></div></div>`;}
-
-
 
 const sessionBackend=p=>['codex_session','antigravity_session'].includes(p);
 
@@ -214,7 +359,7 @@ function understandingView(){
 
  const u=state.understanding,queued=u.suggestions.filter(s=>s.status==='pending');
 
- return heading('Project understanding','The purpose, interpretation guidance, and open questions supplied to the AI.',btn('＋ Add interpretation note','memory-add','',''))+
+ return curationSubnav('understanding')+heading('Project understanding','The purpose, interpretation guidance, and open questions supplied to the AI.',btn('＋ Add interpretation note','memory-add','',''))+
 
  `<div class="notice">Ready to use: the CHP project brief is preloaded from your requirements. Every analysis receives it, relevant reviewed notes, and a recap derived from the current model. Imported documents cannot directly rewrite this guidance.</div><div class="stats"><div class="stat"><div class="stat-top">Guidance revision</div><span class="stat-number">${u.revision}</span><small>Separate from plant model versions</small></div><div class="stat"><div class="stat-top">Reviewed notes</div><span class="stat-number">${u.notes.length}</span><small>Conventions, lessons & unknowns</small></div><div class="stat"><div class="stat-top">Suggested memories</div><span class="stat-number blue">${queued.length}</span><small>Inactive until separately approved</small></div><div class="stat"><div class="stat-top">Unresolved plant conflicts</div><span class="stat-number amber">${state.model.conflicts.length}</span><small>Derived from the current graph</small></div></div>
 
@@ -230,7 +375,17 @@ function understandingView(){
 
 
 
-function render(){if(!state)return;const r=route();document.querySelectorAll('[data-nav]').forEach(a=>a.classList.toggle('active',a.dataset.nav===r||(r==='log'&&a.dataset.nav==='desk')));const more=$('#topbar-more');if(more&&['history','understanding','corrections','migration','ontology','knowledge','settings'].includes(r))more.classList.add('has-active');else if(more)more.classList.remove('has-active');for(const sel of ['#doc-count','#top-doc-count']){const el=$(sel);if(el)el.textContent=state.documents.length||'';}for(const sel of ['#review-count','#top-review-count']){const el=$(sel);if(el)el.textContent=pending().length||'';}$('#workspace-badge').textContent=workspace==='demo'?'Offline sample':'Your plant';$('#workspace-badge').className='badge '+(workspace==='demo'?'amber':'');$('#model-version').textContent='Version '+state.model.version;$('#switch-workspace').textContent=workspace==='demo'?'Return to your plant ↗':'Open offline walkthrough ↗';const views={overview:PlantExplorer.view,desk:operationsHome,sources:sourceSearchView,networks:networkView,log:logView,corrections:correctionsView,migration:migrationView,documents,review,knowledge,understanding:understandingView,ontology,history,settings:settingsViewV2};$('#main').innerHTML=(views[r]||PlantExplorer.view)();bindInputs();bindSessionSettings();bindOperations();PlantExplorer.bind();if(r==='settings'){const p=providerDraft||settings.provider;if(sessionBackend(p)&&!modelCatalog[p])setTimeout(()=>loadSessionModels(p),0);}}
+function render(){if(!state)return;const r=route();
+const navMap={overview:'overview',networks:'networks',documents:'documents',sources:'documents',desk:'desk',log:'desk',review:'review',corrections:'review',knowledge:'review',ontology:'review',migration:'review',history:'review',understanding:'review',settings:'settings'};
+const activeRail=navMap[r]||'overview';
+document.querySelectorAll('[data-nav]').forEach(a=>a.classList.toggle('active',a.dataset.nav===activeRail));
+const dc=$('#doc-count');if(dc)dc.textContent=state.documents.length||'';
+const rc=$('#review-count');if(rc)rc.textContent=pending().length||'';
+ChpWatchlist.syncBadge();
+const wb=$('#workspace-badge');if(wb){wb.textContent=workspace==='demo'?'Offline demo':'Your plant';wb.className='badge '+(workspace==='demo'?'amber':'');}
+const wrl=$('#workspace-rail-lbl');if(wrl)wrl.textContent=workspace==='demo'?'Demo':'Plant';
+const mv=$('#model-version');if(mv)mv.textContent='Version '+state.model.version;
+const mvs=$('#model-version-short');if(mvs)mvs.textContent='v'+state.model.version;const views={overview:PlantExplorer.view,desk:operationsHome,sources:sourceSearchView,networks:networkView,log:logView,corrections:correctionsView,migration:migrationView,documents,review,knowledge,understanding:understandingView,ontology,history,settings:settingsViewV2};$('#main').innerHTML=(views[r]||PlantExplorer.view)();bindInputs();bindSessionSettings();bindOperations();PlantExplorer.bind();if(r==='settings'){const p=providerDraft||settings.provider;if(sessionBackend(p)&&!modelCatalog[p])setTimeout(()=>loadSessionModels(p),0);}}
 
 async function refresh(force=false){const ws=workspace;const next=await api('/api/state');if(ws!==workspace)return;const sig=JSON.stringify([workspace,next.model.version,next.understanding?.revision,next.events?.length,next.documents.length,next.proposals.map(p=>[p.id,p.status,p.decision,p.operation_count??p.body?.operations?.length??0,p.findings?.errors?.length??0]),next.runs.map(r=>[r.id,r.status,r.progress])]);state=next;if(force||sig!==lastSignature){lastSignature=sig;render();}}
 
@@ -246,7 +401,7 @@ async function source(support,assertion=null){
   const detail=region&&d.media_type==='application/pdf'?`<section class="source-detail"><h3>Cited drawing detail</h3><a href="/api/evidence-detail/${e.id}?workspace=${workspace}&region=${region.join(',')}" target="_blank" rel="noopener"><img src="/api/evidence-detail/${e.id}?workspace=${workspace}&region=${region.join(',')}" alt="Enlarged cited region from original PDF page ${e.page}"></a><p class="micro">Display strengthens faint ink. Open the image to zoom further, or the original PDF for unchanged source appearance. The highlighted full page below shows its location.</p></section>`:'';
   modal('Source evidence',`<div class="inline-list">${badge(d.name)}${badge(e.locator)}${badge(d.revision?'Rev '+d.revision:'Revision unspecified')}${badge("Catalog label: "+(d.authority||"Unclassified"))}</div>${assertion?.context?.basis?`<p class="source-basis"><strong>Basis of this claim:</strong> ${esc(assertion.context.basis)}</p>`:""}<div class="dialog-actions"><a class="button secondary" href="/api/original/${e.document_id}?workspace=${workspace}#page=${e.page||1}" target="_blank" rel="noopener">Open original - page ${e.page||1}</a>${btn('Download original','original',`data-id="${e.document_id}"`,'secondary')}</div>${support.quote?`<blockquote class="source-quote">${esc(support.quote)}</blockquote>`:''}${detail}${e.image?`<details ${detail?'':'open'}><summary>Full source page${region?' - cited region highlighted':''}</summary><div class="source-image"><img src="/api/render/${e.id}?workspace=${workspace}" alt="Original rendered source page">${region?`<div class="region" style="left:${region[0]*100}%;top:${region[1]*100}%;width:${(region[2]-region[0])*100}%;height:${(region[3]-region[1])*100}%"></div>`:''}</div></details>`:''}${text?`<details ${!e.image?'open':''}><summary>Extracted text</summary><pre class="source-text">${text}</pre></details>`:''}<p class="micro">Evidence ${esc(e.id)} - SHA-256 ${esc(e.sha256)}</p>`);
 }
-async function documentModal(id){const d=doc(id),ev=await api('/api/evidence?document='+id);const run=state.runs.find(r=>r.document_id===id);const p=state.proposals.find(p=>p.document_id===id&&p.status==='pending');let warnings=[];try{warnings=JSON.parse(d.warnings);}catch{}modal(d.name,`<div class="inline-list">${documentStatus(d)}${badge(d.revision?'Rev '+d.revision:'Revision unspecified')}${badge(d.authority)}</div><p class="micro">SHA-256 ${esc(d.sha256)}</p>${run?.error?`<div class="notice red">${esc(run.error)}</div>`:''}${run&&['queued','running'].includes(run.status)?`<div class="notice"><span class="spin"></span>${esc(run.progress)}</div>`:''}${warnings.length?`<details class="notice amber"><summary>Parsing notes (${warnings.length})</summary><ul>${warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></details>`:''}<h3>Extracted evidence</h3><div style="max-height:310px;overflow:auto">${ev.map(e=>`<div class="status-line"><span>${esc(e.locator)} <small class="muted">· ${e.text.length.toLocaleString()} characters${e.image?' · page image':''}</small></span>${btn('Inspect','evidence',`data-id="${e.id}"`,'ghost small')}</div>`).join('')}</div><div class="dialog-actions">${btn('Download original','original',`data-id="${d.id}"`,'secondary')}${p?btn('Review proposal','open-proposal',`data-id="${p.id}"`,''):btn('Analyze document →','prepare-analysis',`data-id="${d.id}" ${run&&['running','queued'].includes(run.status)?'disabled':''}`,'')}</div>`);}
+async function documentModal(id){const d=doc(id),ev=await api('/api/evidence?document='+id),sIdx=stateIdx();const run=sIdx.latestRunByDoc.get(id);const p=sIdx.pendingByDoc.get(id);let warnings=[];try{warnings=JSON.parse(d.warnings);}catch{}modal(d.name,`<div class="inline-list">${documentStatus(d)}${badge(d.revision?'Rev '+d.revision:'Revision unspecified')}${badge(d.authority)}</div><p class="micro">SHA-256 ${esc(d.sha256)}</p>${run?.error?`<div class="notice red">${esc(run.error)}</div>`:''}${run&&['queued','running'].includes(run.status)?`<div class="notice"><span class="spin"></span>${esc(run.progress)}</div>`:''}${warnings.length?`<details class="notice amber"><summary>Parsing notes (${warnings.length})</summary><ul>${warnings.map(w=>`<li>${esc(w)}</li>`).join('')}</ul></details>`:''}<h3>Extracted evidence</h3><div style="max-height:310px;overflow:auto">${ev.map(e=>`<div class="status-line"><span>${esc(e.locator)} <small class="muted">· ${e.text.length.toLocaleString()} characters${e.image?' · page image':''}</small></span>${btn('Inspect','evidence',`data-id="${e.id}"`,'ghost small')}</div>`).join('')}</div><div class="dialog-actions">${btn('Download original','original',`data-id="${d.id}"`,'secondary')}${p?btn('Review proposal','open-proposal',`data-id="${p.id}"`,''):btn('Analyze document →','prepare-analysis',`data-id="${d.id}" ${run&&['running','queued'].includes(run.status)?'disabled':''}`,'')}</div>`);}
 
 async function uploadFile(file){if(!file)return;if(workspace==='demo'){toast('Add your own documents in the plant workspace. The demo accepts bundled samples only.',true);return;}if(file.size>40*1024*1024){toast('Maximum file size is 40 MB.',true);return;}modal('Import document',`<p><strong>${esc(file.name)}</strong> <span class="muted">· ${(file.size/1024).toFixed(1)} KB</span></p><div class="form-columns"><div class="form-row"><label for="import-revision">Source revision</label><input id="import-revision" maxlength="120" placeholder="e.g. B / 2024-06"></div><div class="form-row"><label for="import-authority">Source authority</label><select id="import-authority"><option>Unclassified</option><option>Approved as-built drawing</option><option>OEM manual / datasheet</option><option>Approved engineering record</option><option>Maintenance / inspection record</option><option>Personal technical note</option></select></div></div><p class="micro">These labels help assess evidence. A higher authority does not automatically overwrite a conflicting claim. Importing and parsing happen locally.</p><div class="dialog-actions"><button class="button" id="confirm-import">Import locally</button></div>`);$('#confirm-import').onclick=async()=>{const button=$('#confirm-import');button.disabled=true;button.textContent='Parsing locally…';try{const query=new URLSearchParams({name:file.name,revision:$('#import-revision').value,authority:$('#import-authority').value});const result=await api('/api/documents?'+query,file);closeModal();await refresh(true);toast(result.duplicate?'This exact source file is already registered.':'Document preserved and evidence extracted.');await documentModal(result.document.id);}catch(e){toast(e.message,true);button.disabled=false;button.textContent='Import locally';}};}
 
@@ -254,7 +409,13 @@ function bindInputs(){const records=$('#include-records');if(records)records.onc
 
 async function action(name,el){if(await PlantExplorer.action(name,el))return;if(await operationsAction(name,el))return;const id=el.dataset.id;switch(name){
 
- case'context-source':{const a=(historical||state.model).assertions.find(a=>a.id===id);await source(a.context_record.provenance.evidence[+el.dataset.support]);break;}
+ 
+ case'doc-facet':docFacet=el.dataset.facet||'all';docLimit=50;render();break;
+ case'review-tab':reviewTab=el.dataset.tab||'all';render();break;
+ case'watchlist-toggle':{const added=ChpWatchlist.toggle(id);render();toast(added?'Pinned to Shift Watchlist.':'Removed from Shift Watchlist.');break;}
+ case'quick-symptom':{eventEditor(null,el.dataset.symptom||'');break;}
+
+ case'context-source':{const a=modelIdx(historical||state.model).assertionById.get(id);await source(a.context_record.provenance.evidence[+el.dataset.support]);break;}
 
  case'spatial-knowledge':selectedEntity=id;historical=null;location.hash='overview?equipment='+encodeURIComponent(id)+'&view=records';render();break;
 
@@ -308,21 +469,21 @@ async function action(name,el){if(await PlantExplorer.action(name,el))return;if(
 
  case'open-proposal':selectedProposal=id;closeModal();location.hash='review';render();break;
 
- case'op-source':{const p=state.proposals.find(p=>p.id===selectedProposal);await source(p.body.operations[+el.dataset.index].evidence[+el.dataset.support]);break;}
+ case'op-source':{const p=stateIdx().proposalById.get(selectedProposal);await source(p.body.operations[+el.dataset.index].evidence[+el.dataset.support]);break;}
 
- case'fact-source':{const a=(historical||state.model).assertions.find(a=>a.id===id)||state.model.assertions.find(a=>a.id===id);await source(a.evidence[+el.dataset.support],a);break;}
+ case'fact-source':{const a=modelIdx(historical||state.model).assertionById.get(id)||modelIdx(state.model).assertionById.get(id);if(typeof PlantScene!=='undefined'&&PlantScene.openInlineSource&&document.querySelector('.ps-root')&&!document.getElementById('dialog')?.open&&el.dataset.modal!=='1'){await PlantScene.openInlineSource(a.evidence[+el.dataset.support],a);break;}await source(a.evidence[+el.dataset.support],a);break;}
 
- case'entity-source':{const e=(historical||state.model).entities.find(e=>e.id===id);await source(e.provenance.evidence[0]);break;}
+ case'entity-source':{const e=modelIdx(historical||state.model).entityById.get(id);await source(e.provenance.evidence[0]);break;}
 
  case'concept-source':await source(state.model.ontology.find(o=>o.key===id).provenance.evidence[0]);break;
 
- case'old-fact':{const a=state.model.assertions.find(a=>a.id===id);if(!a)throw new Error('Earlier assertion not found');modal('Earlier interpretation',`<h3>${esc(label(a.canonical_subject))}</h3>${factRow(a,state.model)}`);break;}
+ case'old-fact':{const a=modelIdx(state.model).assertionById.get(id);if(!a)throw new Error('Earlier assertion not found');modal('Earlier interpretation',`<h3>${esc(label(a.canonical_subject))}</h3>${factRow(a,state.model)}`);break;}
 
  case'accept':{el.disabled=true;const result=await api('/api/proposals/accept',{id});await refresh(true);toast('Knowledge committed as version '+result.version+'. Earlier evidence is retained.');break;}
 
  case'reject':await api('/api/proposals/reject',{id});await refresh(true);toast('Proposal rejected. Source evidence and proposal history are retained.');break;
 
- case'edit-proposal':{const p=state.proposals.find(p=>p.id===selectedProposal);modal('Edit structured proposal',`<div class="notice">Edits are audited. The validator runs again before acceptance. Remove or correct dependent operations together.</div><textarea class="json-editor" id="patch-json" spellcheck="false" aria-label="Proposal JSON">${esc(JSON.stringify(p.body,null,2))}</textarea><div class="form-row" style="margin-top:20px"><label for="correction-lesson">What should the AI remember from this correction? (optional)</label><textarea id="correction-lesson" maxlength="1200" style="width:100%" placeholder="State a reusable lesson, rather than only the corrected fact."></textarea><p class="micro">Saved for separate review under Project understanding. Accept this plant update before approving the lesson.</p></div><div class="form-row"><label for="correction-scope">Lesson scope (comma-separated; blank applies to all documents)</label><input id="correction-scope" placeholder="e.g. BC-04, protection logic"></div><div id="edit-errors"></div><div class="dialog-actions">${btn('Validate and save','save-proposal',`data-id="${p.id}"`,'')}</div>`);break;}
+ case'edit-proposal':{const p=stateIdx().proposalById.get(selectedProposal);modal('Edit structured proposal',`<div class="notice">Edits are audited. The validator runs again before acceptance. Remove or correct dependent operations together.</div><textarea class="json-editor" id="patch-json" spellcheck="false" aria-label="Proposal JSON">${esc(JSON.stringify(p.body,null,2))}</textarea><div class="form-row" style="margin-top:20px"><label for="correction-lesson">What should the AI remember from this correction? (optional)</label><textarea id="correction-lesson" maxlength="1200" style="width:100%" placeholder="State a reusable lesson, rather than only the corrected fact."></textarea><p class="micro">Saved for separate review under Project understanding. Accept this plant update before approving the lesson.</p></div><div class="form-row"><label for="correction-scope">Lesson scope (comma-separated; blank applies to all documents)</label><input id="correction-scope" placeholder="e.g. BC-04, protection logic"></div><div id="edit-errors"></div><div class="dialog-actions">${btn('Validate and save','save-proposal',`data-id="${p.id}"`,'')}</div>`);break;}
 
  case'save-proposal':{let body;try{body=JSON.parse($('#patch-json').value);}catch{throw new Error('The edited proposal is not valid JSON.');}const text=$('#correction-lesson').value.trim();const lesson=text?{kind:'lesson',text,scope:$('#correction-scope').value.split(',').map(s=>s.trim()).filter(Boolean)}:null;const result=await api('/api/proposals/edit',{id,body,lesson});closeModal();await refresh(true);toast(result.errors.length?'Edits saved; validation still needs attention.':'Edits saved and validated.',!!result.errors.length);break;}
 
@@ -376,7 +537,176 @@ window.addEventListener('hashchange',()=>{const more=$('#topbar-more');if(more)m
 
  }
 
- async function init(){try{const boot=await api('/api/bootstrap');token=boot.token;settings=boot.settings;await startClientLease();await refresh(true);setInterval(()=>poll().catch(()=>{}),2000);}catch(err){$('#main').innerHTML=empty('The local server is not available','Start the application using start.bat or start.sh, then open http://127.0.0.1:8765.');toast(err.message,true);}}
+ 
+// === GLOBAL COMMAND PALETTE (⌘K / Ctrl+K) & THEME TOGGLE ===
+let cmdSelectedIdx = 0, cmdItems = [];
+function openCmdPalette() {
+  const dlg = $('#cmd-palette'); if (!dlg) return;
+  if (!dlg.open) dlg.showModal();
+  const inp = $('#cmd-input');
+  if (inp) { inp.value = ''; inp.focus(); renderCmdResults(''); }
+}
+function closeCmdPalette() { const dlg = $('#cmd-palette'); if (dlg?.open) dlg.close(); }
+function renderCmdResults(raw) {
+  const box = $('#cmd-results'); if (!box || !state) return;
+  const q = String(raw || '').trim();
+  const p = (typeof PlantExplorer !== 'undefined' && PlantExplorer.projection) ? PlantExplorer.projection() : PlantExplorerModel.build(state.model);
+  cmdItems = [];
+  const groups = [];
+
+  if (q.toLowerCase().startsWith('c:')) {
+    const conflicts = state.model.conflicts || [];
+    groups.push({
+      title: `Unresolved Conflicts (${conflicts.length})`,
+      rows: conflicts.slice(0, 20).map(c => ({
+        title: label(c.subject, state.model),
+        sub: String(c.predicate || '').replaceAll('_', ' '),
+        tag: 'Conflict',
+        run: () => { selectedEntity = c.subject; location.hash = 'overview?equipment=' + encodeURIComponent(c.subject) + '&wb=1'; }
+      }))
+    });
+  } else if (q.toLowerCase().startsWith('t:')) {
+    const sub = q.slice(2).trim();
+    const hits = (sub ? PlantExplorerModel.searchEntities(p, sub) : currentEntities(state.model)).slice(0, 14);
+    groups.push({
+      title: 'Trace Downstream Network',
+      rows: hits.map(e => ({
+        title: e.label,
+        sub: PlantExplorerModel.commonName(p, e.id) || 'Run downstream material trace',
+        tag: 'Trace ⇄',
+        run: () => { selectedEntity = e.id; location.hash = 'networks'; runNetworkTrace({ equipment: e.id, network: 'material', direction: 'downstream', condition: '', follow_all: '1' }); }
+      }))
+    });
+  } else if (q.toLowerCase().startsWith('d:')) {
+    const sub = q.slice(2).trim().toLowerCase();
+    const docs = state.documents.filter(d => !sub || (d.name + ' ' + (d.authority || '')).toLowerCase().includes(sub)).slice(0, 16);
+    groups.push({
+      title: 'Source Documents (270 Originals)',
+      rows: docs.map(d => ({
+        title: d.name,
+        sub: (d.authority || 'Unclassified') + ' · ' + d.evidence_count + ' blocks',
+        tag: 'PDF',
+        run: () => { documentModal(d.id); }
+      }))
+    });
+  } else if (q.toLowerCase().startsWith('l:')) {
+    const sub = q.slice(2).trim();
+    const hits = (sub ? PlantExplorerModel.searchEntities(p, sub) : currentEntities(state.model)).slice(0, 12);
+    groups.push({
+      title: 'Log Shift Observation / Breakdown',
+      rows: hits.map(e => ({
+        title: e.label,
+        sub: 'Open shift log entry pre-filled for this equipment',
+        tag: 'Log ＋',
+        run: () => { selectedEntity = e.id; eventEditor(); }
+      }))
+    });
+  } else {
+    if (q) {
+      const hits = PlantExplorerModel.searchEntities(p, q).slice(0, 12);
+      if (hits.length) {
+        groups.push({
+          title: 'Equipment & Assemblies',
+          rows: hits.map(e => ({
+            title: e.label,
+            sub: PlantExplorerModel.commonName(p, e.id) || (p.classes.get(e.id) || []).join(', ') || 'Plant entity',
+            tag: 'Schematic ↗',
+            run: () => { selectedEntity = e.id; location.hash = 'overview?equipment=' + encodeURIComponent(e.id); }
+          }))
+        });
+      }
+      const docs = state.documents.filter(d => (d.name + ' ' + (d.authority || '')).toLowerCase().includes(q.toLowerCase())).slice(0, 6);
+      if (docs.length) {
+        groups.push({
+          title: 'Documents',
+          rows: docs.map(d => ({
+            title: d.name,
+            sub: d.authority || 'Source document',
+            tag: 'Doc',
+            run: () => { documentModal(d.id); }
+          }))
+        });
+      }
+    }
+    const navShortcuts = [
+      ['Plant Atlas (2.5D · 3D)', 'Whole plant interactive schematic', 'overview'],
+      ['Flow & Network Tracer', 'Multi-hop coal, drive, power & control tracer', 'networks'],
+      ['Document & Drawing Vault', 'Browse 270 originals by category', 'documents'],
+      ['Evidence Full-Text Search', 'Search extracted text across all PDFs', 'sources'],
+      ['Shift Desk & Watchlist', 'Pinned units, quick shift log & open issues', 'desk'],
+      ['Review Queue', 'Pending & historical knowledge proposals', 'review'],
+      ['Model & Unresolved Conflicts', 'Entity relationship graph & conflict list', 'knowledge'],
+      ['Ontology Definitions', 'Browse 1,147 engineering concepts', 'ontology'],
+      ['Data Health Audit', 'Missing context, network & unit checks', 'migration'],
+      ['Version History & Backup', 'Inspect committed versions & export backup', 'history'],
+      ['AI Brief & Backends', 'Interpretation guidance & model settings', 'settings']
+    ].filter(([t, s]) => !q || (t + ' ' + s).toLowerCase().includes(q.toLowerCase()));
+    if (navShortcuts.length) {
+      groups.push({
+        title: q ? 'Workspaces' : 'Quick Jump',
+        rows: navShortcuts.map(([t, s, r]) => ({
+          title: t, sub: s, tag: '#' + r,
+          run: () => { if (r === 'migration') { api('/api/migration').then(m => { migrationResult = m; location.hash = 'migration'; render(); }); } else { location.hash = r; } }
+        }))
+      });
+    }
+  }
+
+  let html = '';
+  for (const g of groups) {
+    if (!g.rows.length) continue;
+    html += `<div class="cmd-group">${esc(g.title)}</div>`;
+    for (const row of g.rows) {
+      const idx = cmdItems.length;
+      cmdItems.push(row);
+      html += `<button type="button" class="cmd-row ${idx === 0 ? 'is-selected' : ''}" data-cmd-idx="${idx}"><div><strong>${esc(row.title)}</strong><small>${esc(row.sub)}</small></div><span class="cmd-tag">${esc(row.tag)}</span></button>`;
+    }
+  }
+  cmdSelectedIdx = 0;
+  box.innerHTML = html || '<div class="card-body muted">No matching equipment, document, or workspace.</div>';
+}
+
+$('#open-cmd')?.addEventListener('click', openCmdPalette);
+$('#close-cmd')?.addEventListener('click', closeCmdPalette);
+$('#cmd-palette')?.addEventListener('click', e => { if (e.target === $('#cmd-palette')) closeCmdPalette(); });
+$('#cmd-input')?.addEventListener('input', e => renderCmdResults(e.target.value));
+$('#cmd-input')?.addEventListener('keydown', e => {
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (!cmdItems.length) return;
+    cmdSelectedIdx = (cmdSelectedIdx + (e.key === 'ArrowDown' ? 1 : -1) + cmdItems.length) % cmdItems.length;
+    document.querySelectorAll('#cmd-results .cmd-row').forEach((el, i) => {
+      el.classList.toggle('is-selected', i === cmdSelectedIdx);
+      if (i === cmdSelectedIdx) el.scrollIntoView({ block: 'nearest' });
+    });
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    const item = cmdItems[cmdSelectedIdx];
+    if (item) { closeCmdPalette(); item.run(); }
+  } else if (e.key === 'Escape') {
+    closeCmdPalette();
+  }
+});
+$('#cmd-results')?.addEventListener('click', e => {
+  const row = e.target.closest('[data-cmd-idx]');
+  if (!row) return;
+  const item = cmdItems[Number(row.dataset.cmdIdx)];
+  if (item) { closeCmdPalette(); item.run(); }
+});
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    if ($('#cmd-palette')?.open) closeCmdPalette();
+    else openCmdPalette();
+  }
+});
+$('#theme-toggle')?.addEventListener('click', () => {
+  const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  if (typeof window.__redraw3D === 'function') window.__redraw3D();
+  toast(next === 'dark' ? 'Control-Room Dark Mode enabled.' : 'Daylight Engineering Mode enabled.');
+});
+
+async function init(){try{const boot=await api('/api/bootstrap');token=boot.token;settings=boot.settings;await startClientLease();await refresh(true);setInterval(()=>poll().catch(()=>{}),2000);}catch(err){$('#main').innerHTML=empty('The local server is not available','Start the application using start.bat or start.sh, then open http://127.0.0.1:8765.');toast(err.message,true);}}
 
  init();
-

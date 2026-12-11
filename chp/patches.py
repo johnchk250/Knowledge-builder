@@ -33,6 +33,8 @@ FIELDS = {
 }
 FIELDS.update(operating.EXTRA_FIELDS)
 PROV = {'confidence','origin','evidence'}
+_ONT_KEY_RE = re.compile(r'[a-z][a-z0-9_]{0,79}')
+_TMP_ID_RE = re.compile(r'tmp_[A-Za-z0-9_]{1,80}')
 
 
 def provenance(op):
@@ -58,7 +60,7 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
     model = store.model(db=db)
     entities = {e['id']:e for e in model['entities']}
     ont = {o['key']:o for o in model['ontology']}
-    assertions = {a['id']:a for a in model['assertions']}
+    assertions = {a['id']:dict(a) if any(isinstance(o,dict) and o.get('op')=='qualify' and o.get('assertion_id')==a['id'] for o in ops) else a for a in model['assertions']}
     evidence = {e['id']:e for e in store.rows('SELECT * FROM evidence WHERE document_id=?',(document_id,),db)}
     retracting = {o.get('alias_id') for o in ops if isinstance(o,dict) and o.get('op')=='retract_alias'}
     invalidating = {o.get('entity') for o in ops if isinstance(o,dict) and o.get('op')=='invalidate_entity'}
@@ -100,7 +102,7 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
         if op['origin']=='inferred' or op['confidence']<0.85:
             warnings.append(prefix+'inferred or low-confidence change; inspect the supporting source')
         if name=='define':
-            if not re.fullmatch('[a-z][a-z0-9_]{0,79}',op['key']): err(prefix+'invalid ontology key')
+            if not _ONT_KEY_RE.fullmatch(op['key']): err(prefix+'invalid ontology key')
             if op['kind'] not in ('entity_type','property','relation') or op['cardinality'] not in ('one','many') or op['value_type'] not in ('string','number','boolean','entity'):
                 err(prefix+'invalid ontology definition')
             elif (op['kind']=='relation') != (op['value_type']=='entity'):
@@ -109,9 +111,10 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
             else: ont[op['key']] = op
             warnings.append(prefix+'new ontology concept')
         elif name=='entity':
-            if not re.fullmatch('tmp_[A-Za-z0-9_]{1,80}',op['id']) or op['id'] in entities: err(prefix+'new entity needs a unique temporary ID')
-            if normalize(op['label']) in known_names: err(prefix+'label matches an existing entity or alias; reference that entity instead')
-            else: known_names[normalize(op['label'])] = op['id']
+            if not _TMP_ID_RE.fullmatch(op['id']) or op['id'] in entities: err(prefix+'new entity needs a unique temporary ID')
+            norm_lbl = normalize(op['label'])
+            if norm_lbl in known_names: err(prefix+'label matches an existing entity or alias; reference that entity instead')
+            else: known_names[norm_lbl] = op['id']
             entities[op['id']] = {'id':op['id'],'label':op['label'],'canonical_id':op['id']}
         good.append((i,op))
     # Validate all references after collecting declarations; SQL commit orders dependencies explicitly.
@@ -146,11 +149,12 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
             except ValueError as exc: err(prefix+str(exc))
         elif name=='alias':
             if check_entity(op['entity']):
-                match=known_names.get(normalize(op['alias']))
+                norm_al = normalize(op['alias'])
+                match=known_names.get(norm_al)
                 if match and match != op['entity']: err(prefix+'alias collides with another entity; requires explicit identity review')
                 if (op['entity'],op['alias']) in alias_seen: err(prefix+'duplicate alias operation')
                 alias_seen.add((op['entity'],op['alias']))
-                known_names[normalize(op['alias'])]=op['entity']
+                known_names[norm_al]=op['entity']
         elif name=='assert':
             check_entity(op['subject'])
             p=ont.get(op['predicate'])
@@ -185,22 +189,31 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
     # Validate the resulting alias ownership and hierarchy before exposing the old identity.
     for _, op in good:
         if op['op'] == 'unmerge': redirects.pop(op['entity'], None)
+    resolved_cache = {}
     def resolve(eid):
-        seen=set()
+        if eid not in redirects:
+            return eid
+        if eid in resolved_cache:
+            return resolved_cache[eid]
+        start = eid
+        seen = set()
         while eid in redirects:
             if eid in seen: raise ValueError('Merge operations create a cycle')
-            seen.add(eid); eid=redirects[eid]
+            seen.add(eid); eid = redirects[eid]
+        resolved_cache[start] = eid
         return eid
     if errors:
         return {'errors':list(dict.fromkeys(errors)), 'warnings':list(dict.fromkeys(warnings))}
     try:
         for eid in redirects: resolve(eid)
         _, inactive, retracted = operating.identity_state(store, model['version'], db)
+        has_identity_edit = False
         for _,o in good:
-            if o['op']=='invalidate_entity': inactive.add(o['entity'])
-            elif o['op']=='restore_entity': inactive.discard(o['entity'])
-            elif o['op']=='retract_alias': retracted.add(o['alias_id'])
-            elif o['op']=='restore_alias': retracted.discard(o['alias_id'])
+            if o['op']=='invalidate_entity': inactive.add(o['entity']); has_identity_edit = True
+            elif o['op']=='restore_entity': inactive.discard(o['entity']); has_identity_edit = True
+            elif o['op']=='retract_alias': retracted.add(o['alias_id']); has_identity_edit = True
+            elif o['op']=='restore_alias': retracted.discard(o['alias_id']); has_identity_edit = True
+            elif o['op'] in ('merge', 'unmerge'): has_identity_edit = True
         ownership={}
         aliases=list(model['aliases']) + [{'id':'new_'+str(i),'entity_id':o['id'] if o['op']=='entity' else o['entity'],'normalized':normalize(o['label'] if o['op']=='entity' else o['alias'])} for i,o in good if o['op'] in ('entity','alias')]
         for a in aliases:
@@ -208,13 +221,19 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
             target=resolve(a['entity_id'])
             if a['normalized'] in ownership and ownership[a['normalized']]!=target: raise ValueError('Correction creates an alias collision; retract the incorrect alias first')
             ownership[a['normalized']]=target
-        retired_ids={r['assertion_id'] for r in store.rows('SELECT assertion_id FROM retirements',db=db)} | retire
-        live=[dict(a) for a in model['assertions'] if a['id'] not in retired_ids]+new_facts
-        live=[a for a in live if resolve(a['subject']) not in inactive and (not a.get('object_entity') or resolve(a['object_entity']) not in inactive)]
-        for a in live:
-            a['retirement']=None
-            a['canonical_subject']=resolve(a['subject'])
-            a['canonical_object']=resolve(a['object_entity']) if a.get('object_entity') else None
+        if has_identity_edit:
+            retired_ids={r['assertion_id'] for r in store.rows('SELECT assertion_id FROM retirements',db=db)} | retire
+            live=[dict(a) for a in assertions.values() if a['id'] not in retired_ids]+new_facts
+            live=[a for a in live if resolve(a['subject']) not in inactive and (not a.get('object_entity') or resolve(a['object_entity']) not in inactive)]
+            for a in live:
+                a['retirement']=None
+                a['canonical_subject']=resolve(a['subject'])
+                a['canonical_object']=resolve(a['object_entity']) if a.get('object_entity') else None
+        else:
+            for a in new_facts:
+                a['canonical_subject']=resolve(a['subject'])
+                a['canonical_object']=resolve(a['object_entity']) if a.get('object_entity') else None
+            live=[a for a in assertions.values() if not a.get('retirement') and a['id'] not in retire]+new_facts
         document_entities={a['canonical_subject'] for a in live if a['predicate']=='instance_of' and a['value'] in operating.DOCUMENT_TYPES}
         for a in live:
             if a.get('context',{}).get('network') and (a['predicate'] in operating.NON_NETWORK_RELATIONS or a['canonical_subject'] in document_entities or a['canonical_object'] in document_entities):
@@ -222,9 +241,12 @@ def validate(store, body, document_id, base_version, db=None, visual_ids=()):
         graph={}
         for a in live:
             if a['predicate']=='part_of': graph.setdefault(a['canonical_subject'],set()).add(a['canonical_object'])
+        visited_ok = set()
         def visit(node, path):
             if node in path: raise ValueError('The proposed part_of hierarchy contains a cycle')
+            if node in visited_ok: return
             for parent in graph.get(node,()): visit(parent,path|{node})
+            visited_ok.add(node)
         for node in graph: visit(node,set())
         for c in conflicts(live,list(ont.values())):
             warnings.append(f"Conflict retained: {entities[c['subject']]['label']} / {c['predicate']} has different active values")

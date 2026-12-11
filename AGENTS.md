@@ -1,17 +1,27 @@
-# CHP plant-model continuation
+# Maitree CHP Spatial Knowledge Studio — Agent Guidance
 
-For a general request to continue or finish the detailed plant implementation, read:
+## Active documentation & workflows
 
-1. `docs/plant-handoff/FIVE_PHASE_PLAN.md`
-2. `docs/plant-handoff/phase-progress.json`
-3. `docs/plant-handoff/CONTINUATION_GUIDE.md`
-4. The indicated batch checkpoint, section/family contract and original source material.
+- **[README.md](README.md)** — Live workspace state (v1238), startup, daily workflow, and verification commands.
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** — Schema v4 data model, HTTP/API routes, performance optimizations, and development history.
+- **[PLANT_EXPLORER.md](PLANT_EXPLORER.md)** — Visual Plant Explorer & Spatial Engineering Studio UI architecture and feature reference.
+- **[OPERATIONS_INGESTION_WORKFLOW.md](OPERATIONS_INGESTION_WORKFLOW.md)** — Authoritative contract for document intake, operational context, network semantics, and corrections.
+- **[VISUAL_CHECK_GUIDANCE.md](VISUAL_CHECK_GUIDANCE.md)** — Tier 1 code/integrity checks and Tier 2 browser visual verification (`tools/visual_sweep.cjs`).
 
-Resume the saved phase/batch and exact next action. A named user target takes priority. Do not restart accepted pilots or stop after replanning when implementation is requested. Check live model IDs/version; frozen v510 inventories and historical accepted exports are not current state.
+## Engineering & data rules
 
-**Work breadth-first.** While `phase-progress.json` has `"pass": "A"`, take each batch only to the plan's Tier 1 ("breadth-complete") definition, record finer detail in `docs/plant-handoff/current/depth-queue.json`, mark the batch `breadth_complete` and move to the next batch in the same run. Do not go deeper into one subsystem (vendor BOM rows, internals, setting tables, exhaustive per-claim checks) until Pass B, unless the user names that target for full depth.
+- Always inspect the live SQLite model (`data/plant/plant.sqlite3`) rather than assuming historical counts or IDs.
+- Keep all canonical knowledge changes source-reviewed through the existing proposal APIs (`chp/reviewed_ingestion.py`, `chp/patches.py`, `chp/usage_intake.py`); never edit canonical SQLite tables directly or replay old enrichment migrations.
+- Keep `data/` and `output/` untracked in Git; preserve unrelated workspace changes.
+- After code or model changes, run the verification checks in [VISUAL_CHECK_GUIDANCE.md](VISUAL_CHECK_GUIDANCE.md) (`node --check`, Node test suite, Python `unittest`, `python -m chp.verify --data data/plant --require-files`, and browser visual sweep when UI/model visuals change).
 
-Update the phase pointer, batch status, depth queue and source/claim/verification checkpoint after accepted work, then commit the repository changes (docs/tools/code; `data/` and `output/` stay untracked). Finish every accepted batch with the visual pass in `VISUAL_CHECK_GUIDANCE.md` (Tier 1 checks + `tools/visual_sweep.cjs` sweep, 0 console errors) and record its one-line result in the batch checkpoint before committing. Keep canonical changes source-reviewed through the existing proposal APIs; no direct SQL edits or replay of old enrichment migrations. Preserve unrelated workspace changes. See the plan for acceptance and source-gap rules.
+## Cloud ↔ PC Google Drive bridge
+
+This workspace syncs checkpoints with Gemini Cloud Task via `G:\My Drive\CHP knowledge\checkpoints\` (static immutable PDFs live separately in `G:\My Drive\CHP knowledge\data\plant\originals\`):
+- Check sync status: `python tools/drive_sync.py status`
+- Pull latest cloud checkpoint onto PC (preserves local `originals/`, `renders/`, and `settings.json`; verifies DB hash-chain before applying): `python tools/drive_sync.py pull`
+- Push verified PC checkpoint to Drive before stepping away: `python tools/drive_sync.py push --note "summary of work & next step"`
+- Never modify `plant.sqlite3` concurrently in both PC and Cloud; treat `LATEST.json` as the single baton.
 
 ## Quiet working mode (transcript hygiene)
 
@@ -19,5 +29,5 @@ Keep the session transcript readable: reasoning summaries first, verbose tool ou
 - Prefer dedicated tools (`read`, `glob`, `grep`, `edit`, `write`) over `shell` for file inspection and edits.
 - Reserve `shell` for builds, tests, and commands that require execution. Use quiet flags, combine related checks into one call, and avoid dump-style output (`Write-Host` of full listings, `tar -tf` of whole archives, recursive unfiltered logs).
 - When verification needs a large listing, summarize counts and failures in chat and leave full output in the tool result; do not re-echo it.
-- Batch independent file reads in parallel via Code Mode `execute` where supported.
+- Batch independent file reads in parallel where supported.
 - Narrate each step briefly in chat (goal, result, next action) so progress is visible without expanding collapsed tool calls.

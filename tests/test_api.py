@@ -168,7 +168,7 @@ class HTTPTests(unittest.TestCase):
         h={'X-CHP-Token':'test-token','Content-Type':'application/json',**(headers or {})}
         return urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{self.port}'+path,data=data,headers=h),timeout=5)
     def test_upload_analyze_review_and_download_backup_over_http(self):
-        with self.request('/') as r:self.assertIn(b'CHP Operations Helper',r.read())
+        with self.request('/') as r:self.assertIn(b'Maitree CHP',r.read())
         with self.request('/api/bootstrap') as r:self.assertEqual(json.load(r)['token'],'test-token')
         with self.request('/api/documents?name=note.txt',b'BC-04 is equipment.',{'Content-Type':'application/octet-stream'}) as r:self.assertFalse(json.load(r)['duplicate'])
         with self.request('/api/demo/next',{}) as r:self.assertIn('run_id',json.load(r))
@@ -337,7 +337,7 @@ class HTTPTests(unittest.TestCase):
         with self.request('/') as response:
             html=response.read()
             self.assertNotIn(b'data-nav="spatial"',html)
-            self.assertIn(b'Operating history',html)
+            self.assertIn(b'data-nav="desk"',html)
 
     def test_operational_read_routes(self):
         ingest(self.service.store('plant'),'index.txt',b'BC-04 feeder manual')

@@ -2,15 +2,23 @@
 (function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.PlantSceneModel=api;})(typeof globalThis!=='undefined'?globalThis:this,function(){
   'use strict';
   const unique=xs=>[...new Set(xs)];
+  const natCmp=new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}).compare;
   const label=(p,id)=>p.entities.get(id)?.label||'';
-  function kind(p,id){
-    const c=(p.classes.get(id)||[]).join(' ').toLowerCase(),n=label(p,id).toLowerCase(),t=c+' '+n;
+  const _kindMapCache=new WeakMap();
+  const _closestParentsCache=new WeakMap();
+  const _sceneCache=new WeakMap();
+
+  function computeKind(p,id){
     if(p.refs.has(id))return 'reference';
+    const own=p.outgoing?.get(id)||[];
+    const explicitArch=own.find(a=>a.predicate==='scene_archetype'&&typeof a.value==='string'&&a.value);
+    if(explicitArch)return explicitArch.value;
+    const c=(p.classes.get(id)||[]).join(' ').toLowerCase(),n=label(p,id).toLowerCase(),t=c+' '+n;
     // Specific physical types win over words inherited in a component's label.
     if(/^uee-1$/i.test(n)||/primary_screen_house/.test(c))return 'screenhouse';
     if(/crusher_house/.test(c))return 'crusher-house';
     if(/crusher_dust_extraction_stream/.test(c))return 'de-stream';
-    if(/crusher_dust_extraction/.test(c)||/bunker house dust extraction/i.test(n))return 'de-house';
+    if(/crusher_dust_extraction/.test(c)||/bunker house (?:dust extraction|de system)/i.test(n))return 'de-house';
     if(/coal_sampling_system/.test(c)||/coal sampling system|^eau-[12]$/i.test(n))return 'sampler-system';
     if(/sampling_component/.test(c)){
       if(/rotary sample collector|collector/i.test(n))return 'collector';
@@ -66,7 +74,7 @@
     if(/progressive.*distributor|metering distributor|\bvsg\b|\bssv\b|\bssvd\b|zone-[123].*lubrication circuit|lubrication system-(?:i|ii|iii|iv)\b/i.test(n))return 'distributor-block';
     if((/pump station|grease pump|\bzpu\b|\bmfe5\b|electric pump unit|manual hand-pump circuit/i.test(n))&&!/motor/i.test(c))return 'grease-pump';
     if(/hose reel/i.test(n))return 'hose-reel';
-    if(/spray header/i.test(n))return 'spray';
+    if(/spray header|dry-fog header|spray_application_point|spray_header/i.test(t))return 'spray';
     // Prevent parent assembly names (Slewing, Long-travel, Tripper, Trolley, Grab, Elevator, Hopper, Boom) from overriding child component kinds:
     if(/slewing_bearing/.test(c)||/slew ring/i.test(n))return 'slew';
     if(/lubrication_pump/.test(c)||/pump unit$/i.test(n))return 'grease-pump';
@@ -82,7 +90,9 @@
     if(/pressurization fans/i.test(n))return 'fan';
     if(/machinery house structural enclosure/i.test(n))return 'building';
     if(/holding & closing rope drums|twin luffing rope drums/i.test(n))return 'hoist';
-    if(/gearbox/.test(c)||(/gearbox/i.test(n)&&!/lubrication/i.test(n)))return 'gearbox';
+    if(/cooling fan|fan and cowl/i.test(n))return 'fan';
+    if(/dipstick|sight glass/i.test(n))return 'sensor';
+    if(/gearbox/.test(c)||(/gearbox/i.test(n)&&!/lubrication|cooling fan|fan and cowl|dipstick|breather|drain plug|filling cover|holdback|sprag/i.test(n)))return 'gearbox';
     if(/coupling/.test(c)&&!/plug_group/.test(c))return 'coupling';
     if(/brake_assembly|thruster_drum_brake/.test(c)||(/disc brake|drum brake|caliper brake|emergency brake/i.test(n)&&!/motor|hoist drive|winch|drums/i.test(n)))return 'brake';
     if(/(?:^| )pulley(?: |$)/.test(c)&&!/clamshell|grab|trolley/i.test(n))return 'pulley';
@@ -109,6 +119,7 @@
     if(/scraper boom|boom conveyor|hinged boom|luffing boom/i.test(n)&&!/drive group|motor|gearbox|coupling|brake|blade|take-up|belt and pulley|weigher/i.test(n))return 'boom';
     if(/receiving hopper|surge hopper|hopper/i.test(n))return 'chute';
     if(/cardan|belt and pulley transmission|shrink-disc/i.test(n))return 'shaft-coupling';
+    if(/screen body and deck/i.test(n))return 'screen-plate';
     if(/blind feed deck|screen body and grizzly deck/i.test(n))return 'screen';
     if(/diverging|diverter flap blade/i.test(n))return 'gate';
     if(/skirt_sealing_system/.test(c)||/deck plate, seal plate and skirtboard/i.test(n))return 'chute';
@@ -117,7 +128,7 @@
     if(/detector and cradle/i.test(n))return 'sensor';
     if(/frame and shielding/i.test(n))return 'protection';
     if(/hood and access/i.test(n))return 'access';
-    if(/idler_set/.test(c)||/carrying idlers|impact.*idlers|transition idlers|return idlers/i.test(n))return 'idler';
+    if(/idler_set/.test(c)||/carrying idlers|impact.*idlers|transition idlers|return idlers|flat return rollers|return rollers/i.test(n))return 'idler';
     if(/mechanical_component/.test(c)){
       if(/sandbag marker$/.test(n))return 'marker';
       if(/blade blocks$|rubber blade$|v-plough$|urethane blade|tungsten-carbide|cushion module/i.test(n))return 'scraper';
@@ -146,6 +157,7 @@
       if(/impeller and suction volute|pump impeller|strainer and foot valve|pump shroud|pump cover|motor stool/i.test(n))return 'impeller';
       if(/passenger car|lift cage|landing doors|guide rails/i.test(n))return 'elevator-car';
       if(/weighbridge|weight supports and hangers/i.test(n))return 'weigher';
+      if(/flat return rollers|return rollers|weighing idlers|nonmagnetic idlers|carrying idlers|impact idlers|transition idlers|return idlers/i.test(n))return 'idler';
       if(/clean-air plenum/i.test(n))return 'duct';
       if(/manual release devices/i.test(n))return 'actuator';
       if(/restraint arm|retaining spring|mechanical stop/i.test(n))return 'sensor';
@@ -169,6 +181,7 @@
     if(/silo_vent_filter/.test(c))return 'filter';
     if(/fan/.test(c))return 'fan';
     if(/diverter_gate|rod_gate|slide_gate/.test(c))return 'gate';
+    if(/^ebd-[1-6]$/i.test(n)||/vibrating_screen/.test(c))return 'screen';
     if(/belt_feeder|vibrating_feeder/.test(c))return 'feeder';
     if(/maintenance_access/.test(c))return 'access';
     if(/ventilation_duct|hvac_system/.test(c))return 'duct';
@@ -182,9 +195,9 @@
     if(/level and temperature instruments$/.test(n))return 'level-sensor';
     if(/electrical|control|pulse_valve/.test(c))return 'panel';
     if(/functional_area/.test(c))return /yard|stockpile/.test(n)?'yard':'assembly';
-    if(/drive (?:assembly|group)(?: \d+)?$|geared brake drive$/i.test(n))return 'drive';
+    if(/drive (?:assembly|group)(?: \d+)?$|geared brake drive$|reversible geared drive$/i.test(n))return 'drive';
     if(/shared cyclone hopper and dust return$/.test(n))return 'cyclone';
-    if(/(?:belt protection(?: devices)?|protection and instrumentation)$/i.test(n))return 'protection';
+    if(/(?:belt protection|protection and instrumentation)(?: and instrumentation)?(?: devices)?$/i.test(n))return 'protection';
     if(/(?:belt and mechanical|mechanical and structural)(?: assembl(?:y|ies))?$/i.test(n))return 'mechanical';
     if(/radiator|cooler/.test(t))return 'cooler';
     if(/motor/.test(t))return 'motor';
@@ -223,113 +236,168 @@
     if(/belt|idler|scraper|take.up/.test(t))return 'belt';
     return 'assembly';
   }
+  function kind(p,id){
+    let map=_kindMapCache.get(p);
+    if(!map){map=new Map();_kindMapCache.set(p,map);}
+    let k=map.get(id);
+    if(k===undefined){k=computeKind(p,id);map.set(id,k);}
+    return k;
+  }
   function hasInAssembly(p,anc,desc){
     if(anc===desc)return false;
+    if(!(p.children.get(anc)?.length))return false;
     const a=p.assembly(anc);
     return a._ids?a._ids.has(desc):a.slice(1).some(n=>n.id===desc);
   }
   function closestParents(p,id){
+    let map=_closestParentsCache.get(p);
+    if(!map){map=new Map();_closestParentsCache.set(p,map);}
+    let cached=map.get(id);
+    if(cached!==undefined)return cached;
     const parents=unique((p.parents.get(id)||[]).map(a=>a.canonical_object));
-    // Remove a distant ancestor when a more specific parent also owns the item.
-    return parents.filter(candidate=>!parents.some(other=>other!==candidate&&hasInAssembly(p,candidate,other)));
+    const res=parents.length<=1?parents:parents.filter(candidate=>!parents.some(other=>other!==candidate&&hasInAssembly(p,candidate,other)));
+    map.set(id,res);
+    return res;
   }
   function breadcrumbs(p,id){
     const chain=[],seen=new Set();let next=id;
-    while(next&&!seen.has(next)&&chain.length<16){seen.add(next);chain.unshift(next);next=closestParents(p,next).sort((a,b)=>label(p,a).localeCompare(label(p,b)))[0];}
+    while(next&&!seen.has(next)&&chain.length<16){seen.add(next);chain.unshift(next);next=closestParents(p,next).slice().sort((a,b)=>natCmp(label(p,a),label(p,b)))[0];}
     return chain;
   }
   function roots(p,ids){
+    if(ids.length<=1)return ids.slice();
     const set=new Set(ids);
-    return ids.filter(id=>!ids.some(other=>other!==id&&hasInAssembly(p,other,id)&&!hasInAssembly(p,id,other))).filter(id=>set.has(id));
+    const nonRoots=new Set();
+    for(let i=0;i<ids.length;i++){
+      const other=ids[i];
+      if(!(p.children.get(other)?.length))continue;
+      const asm=p.assembly(other);
+      for(let j=1;j<asm.length;j++){
+        const desc=asm[j].id;
+        if(desc!==other&&set.has(desc)&&!hasInAssembly(p,desc,other)){
+          nonRoots.add(desc);
+        }
+      }
+    }
+    return ids.filter(id=>set.has(id)&&!nonRoots.has(id));
   }
-  function expandPhysicalParts(p,ids,maxDepth=2){
+  function expandPhysicalParts(p,ids,maxDepth=2,parentKind=''){
     const out=[];
     const visit=(cid,depth)=>{
-      const cls=p.classes.get(cid)||[];
+      const cls=p.classes.get(cid)||[],lbl=label(p,cid);
       const children=unique((p.children.get(cid)||[]).map(a=>a.canonical_subject)).filter(x=>!p.refs.has(x));
-      const isContainer=cls.some(c=>['functional_assembly','take_up_assembly','hgtu_assembly'].includes(c))||['drive','mechanical','protection','assembly','takeup'].includes(kind(p,cid))||/HT Switch Board$|LT Switch Board$/i.test(label(p,cid));
+      if(parentKind==='screenhouse'&&!/Chutes, Gates and Process Equipment/i.test(lbl)){
+        out.push(cid);
+        return;
+      }
+      const isContainer=cls.some(c=>['functional_assembly','take_up_assembly','hgtu_assembly'].includes(c))||['drive','mechanical','protection','assembly','takeup'].includes(kind(p,cid))||(parentKind==='screen'&&/vibrating drive assembly|screen body and deck|springs and supports/i.test(lbl));
       if(children.length&&isContainer&&depth<maxDepth){
-        if(cls.some(c=>['take_up_assembly','hgtu_assembly'].includes(c))||/HT Switch Board$|LT Switch Board$/i.test(label(p,cid)))out.push(cid);
         children.forEach(gc=>visit(gc,depth+1));
       }else{
         out.push(cid);
       }
     };
     ids.forEach(cid=>visit(cid,0));
-    return unique(out);
+    return roots(p,unique(out));
   }
   function expandYardMachineParts(p,ids){
     const out=[];
     const visit=(cid,depth)=>{
       const k=kind(p,cid),lbl=label(p,cid).toLowerCase();
       const children=unique((p.children.get(cid)||[]).map(a=>a.canonical_subject)).filter(x=>!p.refs.has(x));
-      const isSkid=['water','lubrication','protection','hydraulic','cabin','building','cable-reel'].includes(k)||/hydraulic power pack|onboard.*dss|lubrication|fire detection/i.test(lbl);
+      const isSkid=['water','spray-system','lubrication','protection','hydraulic','cabin','building','cable-reel','weigher'].includes(k)||/hydraulic power pack|onboard.*(?:dss|dfds|pwds|dust)|lubrication|fire detection|belt weigher/i.test(lbl);
       if(isSkid||!children.length||depth>=2){
         out.push(cid);
         return;
       }
-      if(!/drive group$/i.test(lbl))out.push(cid);
       children.forEach(gc=>visit(gc,depth+1));
     };
     ids.forEach(cid=>visit(cid,0));
-    return unique(out);
+    return roots(p,unique(out));
   }
   function scene(p,id,area){
-    const current=a=>PlantCurrent(a);
-    function PlantCurrent(a){const c=a.context||{},now=Date.now();return (!c.valid_from||Date.parse(c.valid_from)<=now)&&(!c.valid_to||Date.parse(c.valid_to)>now);}
+    let sMap=_sceneCache.get(p);
+    if(!sMap){sMap=new Map();_sceneCache.set(p,sMap);}
+    const cacheKey=`${id||''}|${area||''}`;
+    if(sMap.has(cacheKey)){
+      const cached=sMap.get(cacheKey);
+      return {...cached,nodes:cached.nodes.slice(),edges:cached.edges.slice(),relationships:cached.relationships?cached.relationships.slice():[]};
+    }
+    const nowMs=Date.now();
+    const current=a=>{
+      const c=a.context;
+      if(!c||(!c.valid_from&&!c.valid_to))return true;
+      return (!c.valid_from||Date.parse(c.valid_from)<=nowMs)&&(!c.valid_to||Date.parse(c.valid_to)>nowMs);
+    };
+    function node(x,role){return {id:x,label:label(p,x),kind:kind(p,x),role};}
     if(!id){
       const stage=p.stages.find(s=>s.id===area);if(!stage)return {kind:'plant',id:null,nodes:[],edges:[],title:'Maitree coal handling plant',description:'Follow coal from unloading to the boiler bunkers. Open a process area to explore its equipment.'};
       const members=stage.entities.filter(e=>!p.refs.has(e.id)).map(e=>e.id),set=new Set(members);
       const flow=unique(p.material.flatMap(a=>[a.canonical_subject,a.canonical_object]).filter(x=>set.has(x)));
       const entries=unique([...members.filter(x=>(p.classes.get(x)||[]).includes('functional_area')),...roots(p,members).filter(x=>(p.children.get(x)||[]).length||(p.incoming.get(x)||[]).some(a=>a.predicate==='located_at')||!flow.length)]);
       const ids=unique([...flow,...entries]);
-      return {kind:'area',id:null,area:stage.id,title:stage.title,description:stage.description,nodes:ids.map(x=>node(x,'equipment')),edges:p.material.filter(a=>ids.includes(a.canonical_subject)&&ids.includes(a.canonical_object)),all:members};
+      const idSet=new Set(ids);
+      const res={kind:'area',id:null,area:stage.id,title:stage.title,description:stage.description,nodes:ids.map(x=>node(x,'equipment')),edges:p.material.filter(a=>idSet.has(a.canonical_subject)&&idSet.has(a.canonical_object)),all:members};
+      sMap.set(cacheKey,res);
+      return {...res,nodes:res.nodes.slice(),edges:res.edges.slice()};
     }
     if(!p.entities.has(id))return {kind:'missing',id,nodes:[],edges:[],title:'Equipment unavailable',description:'This equipment is not active in the current model.'};
     const k=kind(p,id);
     const rawDirectChildren=unique((p.children.get(id)||[]).map(a=>a.canonical_subject)).filter(x=>!p.refs.has(x));
     const selfLbl=label(p,id);
-    const fdZoneMatch=/^(EAD-[1-4]) Fire detection and clean-agent system (Z[12]01) Protected zone/i.exec(selfLbl);
-    const fdSysMatch=!fdZoneMatch&&/^(EAD-[1-4]) Fire detection and clean-agent system$/i.exec(selfLbl);
+    const fdZoneMatch=!rawDirectChildren.length&&/^(EAD-[1-4]) Fire detection and clean-agent system (Z[12]01) Protected zone$/i.exec(selfLbl);
+    const fdSysMatch=!rawDirectChildren.length&&!fdZoneMatch&&/^(EAD-[1-4]) Fire detection and clean-agent system$/i.exec(selfLbl);
     const extraFdChildren=fdZoneMatch?[...p.entities.values()].filter(e=>e.id!==id&&e.label.startsWith(`${fdZoneMatch[1]} Fire detection`)&&e.label.includes(` ${fdZoneMatch[2]} `)).map(e=>e.id):fdSysMatch?[...p.entities.values()].filter(e=>e.id!==id&&e.label.startsWith(`${fdSysMatch[1]} Fire detection`)&&/Z[12]01 /.test(e.label)).map(e=>e.id):[];
     const directChildren=unique([...rawDirectChildren,...extraFdChildren]);
-    const own=['conveyor','feeder'].includes(k)?expandPhysicalParts(p,directChildren,2):['stacker','reclaimer'].includes(k)?expandYardMachineParts(p,directChildren):['ship','mechanical','screenhouse','boom','switchboard'].includes(k)?expandPhysicalParts(p,directChildren,1):roots(p,directChildren);
-    const assembly=new Set(p.assembly(id).map(n=>n.id));
-    const situated=roots(p,unique((p.incoming.get(id)||[]).filter(a=>a.predicate==='located_at'&&current(a)&&!assembly.has(a.canonical_subject)).map(a=>a.canonical_subject)));
+    const own=['conveyor','feeder'].includes(k)?expandPhysicalParts(p,directChildren,2,k):['stacker','reclaimer'].includes(k)?expandYardMachineParts(p,directChildren):['ship','mechanical','screenhouse','screen','boom','switchboard','elevator'].includes(k)?expandPhysicalParts(p,directChildren,1,k):roots(p,directChildren);
+    const assembly=p.assembly(id)._ids||new Set(p.assembly(id).map(n=>n.id));
+    const isMisplacedSituated=cid=>{
+      const cLbl=label(p,cid);
+      if(selfLbl==='Coal Blending Silo House'&&(/^(?:QB-[34]|AT-[34])\b/i.test(cLbl)||/DE System Atlas Copco ZT55/i.test(cLbl)))return true;
+      if(selfLbl==='UEF-7'&&/Fixed Tripper Discharge Chute/i.test(cLbl))return true;
+      return false;
+    };
+    const rawSituated=unique((p.incoming.get(id)||[]).filter(a=>a.predicate==='located_at'&&current(a)&&!assembly.has(a.canonical_subject)&&!p.refs.has(a.canonical_subject)&&!isMisplacedSituated(a.canonical_subject)).map(a=>a.canonical_subject));
+    const situated=roots(p,rawSituated).filter(x=>!own.some(o=>hasInAssembly(p,o,x)||hasInAssembly(p,x,o)));
+    const situatedSet=new Set(situated);
     const detail=['extractor','crusher'].includes(k)?unique(own.filter(x=>kind(p,x)==='drive').flatMap(x=>(p.children.get(x)||[]).map(a=>a.canonical_subject))):[];
     const isHtBusSec=k==='switchboard'&&/#00BB([D-J])/i.test(selfLbl);
     const htBusCode=isHtBusSec?/#00BB([D-J])/i.exec(selfLbl)[0].toUpperCase():null;
     const parentSwb=k==='switchboard'&&(isHtBusSec||/Switchgear & Feeder Lineup|415 V Bus Sections|415 V Incomer|3\.3 kV Bus-Coupler/i.test(selfLbl))?closestParents(p,id).filter(pid=>/Switch Board$/i.test(label(p,pid))):[];
-    const swbSiblings=parentSwb.flatMap(pid=>unique((p.children.get(pid)||[]).map(a=>a.canonical_subject)).filter(x=>x!==id&&!p.refs.has(x)));
-    if(parentSwb.length){parentSwb.forEach(pid=>{if(!own.includes(pid))own.unshift(pid);});swbSiblings.forEach(sid=>{if(!own.includes(sid))own.push(sid);});}
     const visible=new Set([id,...own,...situated,...detail]);
     const netVisible=isHtBusSec?new Set([id]):k==='switchboard'?new Set([id,...own,...situated.filter(s=>kind(p,s)==='switchboard'),...detail]):visible;
     const extraBusLoads=isHtBusSec?parentSwb.flatMap(pid=>p.networks.filter(a=>a.context?.network==='electrical'&&(a.canonical_subject===pid||a.canonical_object===pid)).map(a=>a.canonical_subject===pid?a.canonical_object:a.canonical_subject).filter(lid=>lid!==id&&(p.outgoing.get(lid)||[]).some(fa=>fa.predicate==='compartment_number'&&String(fa.value).toUpperCase().includes(htBusCode)))):[];
-    const allowedNets=k==='switchboard'?['electrical']:['mechanical','material','control','electrical'];
+    const allowedNets=new Set(k==='switchboard'?['electrical']:['mechanical','material','control','electrical']);
     const utilityTrain=['water','assembly'].includes(k)&&(p.classes.get(id)||[]).includes('functional_assembly')&&/common (?:water|compressed-air) supply train$/i.test(label(p,id));
     const waterSystem=(p.classes.get(id)||[]).some(c=>['service_water_system','potable_water_system','dust_suppression_system','feed_water_system'].includes(c));
     const boundary=['silo-house','crusher-house','transfer','screenhouse','sampler-system'].includes(k)?p.material.filter(a=>visible.has(a.canonical_subject)||visible.has(a.canonical_object)).flatMap(a=>[a.canonical_subject,a.canonical_object]):['de-house','de-stream','spray-system'].includes(k)||utilityTrain||waterSystem?p.networks.filter(a=>assembly.has(a.canonical_subject)!==assembly.has(a.canonical_object)).flatMap(a=>[a.canonical_subject,a.canonical_object]):[];
-    const related=unique([...p.networks.filter(a=>(a.canonical_subject===id||a.canonical_object===id)||(allowedNets.includes(a.context?.network)&&(netVisible.has(a.canonical_subject)||netVisible.has(a.canonical_object)))).flatMap(a=>[a.canonical_subject,a.canonical_object]),...(p.incoming.get(id)||[]).filter(a=>current(a)&&['serves','serves_equipment','protects_equipment','sprays_at','covered_by'].includes(a.predicate)).map(a=>a.canonical_subject),...(p.outgoing.get(id)||[]).filter(a=>current(a)&&['covered_by','associated_with'].includes(a.predicate)).map(a=>a.canonical_object)]).filter(x=>x!==id&&!assembly.has(x)&&!situated.includes(x));
-    const external=unique([...related,...extraBusLoads,...boundary]).filter(x=>!visible.has(x)&&!assembly.has(x)&&!p.refs.has(x));
+    const related=unique([...p.networks.filter(a=>(a.canonical_subject===id||a.canonical_object===id)||(allowedNets.has(a.context?.network)&&(netVisible.has(a.canonical_subject)||netVisible.has(a.canonical_object)))).flatMap(a=>[a.canonical_subject,a.canonical_object]),...(p.incoming.get(id)||[]).filter(a=>current(a)&&['serves','serves_equipment','protects_equipment','sprays_at','covered_by'].includes(a.predicate)).map(a=>a.canonical_subject),...(p.outgoing.get(id)||[]).filter(a=>current(a)&&['covered_by','associated_with'].includes(a.predicate)).map(a=>a.canonical_object)]).filter(x=>x!==id&&!assembly.has(x)&&!situatedSet.has(x));
+    const ancestors=new Set(breadcrumbs(p,id));
+    const rawExternal=unique([...related,...extraBusLoads,...boundary]).filter(x=>!visible.has(x)&&!assembly.has(x)&&!ancestors.has(x)&&!p.refs.has(x)&&!own.some(o=>hasInAssembly(p,o,x))&&!situated.some(s=>hasInAssembly(p,s,x)));
+    const tripperGates=['conveyor'].includes(k)?own.filter(o=>kind(p,o)==='tripper').flatMap(t=>p.material.filter(a=>a.canonical_subject===t&&kind(p,a.canonical_object)==='gate').flatMap(a=>[a.canonical_object,...p.material.filter(b=>b.canonical_subject===a.canonical_object&&kind(p,b.canonical_object)==='bunker-bay').map(b=>b.canonical_object)])):[];
+    const matEndpoints=new Set(['conveyor','feeder'].includes(k)?p.material.filter(a=>visible.has(a.canonical_subject)||visible.has(a.canonical_object)).flatMap(a=>[a.canonical_subject,a.canonical_object]).filter(x=>rawExternal.includes(x)&&(['conveyor','gate','sampler'].includes(kind(p,x))||/reject return chute/i.test(label(p,x)))):[]);
+    const external=unique([...roots(p,rawExternal),...matEndpoints,...tripperGates]);
     const nodes=[node(id,'self'),...own.map(x=>node(x,'part')),...situated.map(x=>node(x,'located')),...detail.map(x=>node(x,'detail')),...external.map(x=>node(x,'connected'))];
     const set=new Set(nodes.map(n=>n.id));
     const edges=p.networks.filter(a=>set.has(a.canonical_subject)&&set.has(a.canonical_object));
+    const relPreds=new Set(['part_of','located_at','covered_by','serves_equipment','associated_with','monitors_equipment','protects_equipment']);
     const relationships=[];
     for(const uid of set){
       for(const a of (p.outgoing.get(uid)||[])){
-        if(a.canonical_object&&set.has(a.canonical_object)&&['part_of','located_at','covered_by','serves_equipment','associated_with','monitors_equipment','protects_equipment'].includes(a.predicate)&&current(a))relationships.push(a);
+        if(a.canonical_object&&set.has(a.canonical_object)&&relPreds.has(a.predicate)&&current(a))relationships.push(a);
       }
     }
     const role=(p.outgoing.get(id)||[]).find(a=>['equipment_role','purpose','equipment_description','function'].includes(a.predicate)&&typeof a.value==='string');
-    return {kind:k,id,title:label(p,id),description:role?.value||((p.classes.get(id)||[]).join(' ').replaceAll('_',' ')),nodes,edges,relationships,all:unique([...assembly,...situated,...external])};
-    function node(x,role){return {id:x,label:label(p,x),kind:kind(p,x),role};}
+    const res={kind:k,id,title:label(p,id),description:role?.value||((p.classes.get(id)||[]).join(' ').replaceAll('_',' ')),nodes,edges,relationships,all:unique([...assembly,...situated,...external])};
+    sMap.set(cacheKey,res);
+    return {...res,nodes:res.nodes.slice(),edges:res.edges.slice(),relationships:res.relationships.slice()};
   }
   function groupEdges(edges){
     const map=new Map();for(const a of edges){const k=[a.canonical_subject,a.canonical_object,a.context?.network||a.predicate].join('|');if(!map.has(k))map.set(k,{from:a.canonical_subject,to:a.canonical_object,network:a.context?.network||a.predicate,facts:[]});map.get(k).facts.push(a);}return [...map.values()];
   }
   function siloColumns(p,id){
-    const owned=new Set(p.assembly(id).map(n=>n.id));
-    const vessels=roots(p,[...owned].filter(x=>(p.classes.get(x)||[]).includes('coal_silo'))).sort((a,b)=>label(p,a).localeCompare(label(p,b)));
+    const owned=p.assembly(id)._ids||new Set(p.assembly(id).map(n=>n.id));
+    const vessels=roots(p,[...owned].filter(x=>(p.classes.get(x)||[]).includes('coal_silo'))).sort((a,b)=>natCmp(label(p,a),label(p,b)));
     const next=(from,type)=>unique(p.material.filter(a=>a.canonical_subject===from&&owned.has(a.canonical_object)&&(p.classes.get(a.canonical_object)||[]).includes(type)).map(a=>a.canonical_object));
     const inletSources=(cid,seen=new Set())=>{
       if(seen.has(cid))return [];
@@ -350,15 +418,15 @@
     return {modes,selected,facts:selected?facts.filter(a=>mode(a)===selected):[],general:facts.filter(a=>!mode(a))};
   }
   function crusherColumns(p,id){
-    const owned=new Set(p.assembly(id).map(n=>n.id));
+    const owned=p.assembly(id)._ids||new Set(p.assembly(id).map(n=>n.id));
     const is=(id,k)=>kind(p,id)===k;
     const next=(id,k)=>unique(p.material.filter(a=>a.canonical_subject===id&&is(a.canonical_object,k)).map(a=>a.canonical_object));
     const prev=(id,k)=>unique(p.material.filter(a=>a.canonical_object===id&&is(a.canonical_subject,k)).map(a=>a.canonical_subject));
-    return [...owned].filter(x=>is(x,'crusher')).sort((a,b)=>label(p,a).localeCompare(label(p,b))).map(crusher=>{
+    return [...owned].filter(x=>is(x,'crusher')).sort((a,b)=>natCmp(label(p,a),label(p,b))).map(crusher=>{
       const screens=prev(crusher,'screen').filter(x=>owned.has(x)),feeders=next(crusher,'feeder').filter(x=>owned.has(x));
       const inletGates=unique(screens.flatMap(x=>prev(x,'gate'))).filter(x=>owned.has(x));
       const outletGates=unique(feeders.flatMap(x=>next(x,'gate'))).filter(x=>owned.has(x));
-      return {crusher,screens,feeders,inletGates,outletGates,inlets:unique(inletGates.flatMap(x=>prev(x,'conveyor'))),outlets:unique(outletGates.flatMap(x=>next(x,'conveyor'))).sort((a,b)=>label(p,a).localeCompare(label(p,b)))};
+      return {crusher,screens,feeders,inletGates,outletGates,inlets:unique(inletGates.flatMap(x=>prev(x,'conveyor'))),outlets:unique(outletGates.flatMap(x=>next(x,'conveyor'))).sort((a,b)=>natCmp(label(p,a),label(p,b)))};
     });
   }
   function crusherRoute(p,column,route='screen',outlet){
@@ -383,20 +451,21 @@
     return houses.length===1?houses[0].id:null;
   }
   function transferColumns(p,id){
-    const owned=new Set(p.assembly(id).map(n=>n.id));
+    const owned=p.assembly(id)._ids||new Set(p.assembly(id).map(n=>n.id));
     const located=(p.incoming.get(id)||[]).filter(a=>a.predicate==='located_at').map(a=>a.canonical_subject);
     const gates=unique([...located,...owned].filter(x=>kind(p,x)==='gate'));
-    return gates.sort((a,b)=>label(p,a).localeCompare(label(p,b))).map(gate=>{
+    const gateSet=new Set(gates);
+    return gates.sort((a,b)=>natCmp(label(p,a),label(p,b))).map(gate=>{
       const paths=[];
       const walk=(from,path,seen)=>p.material.filter(a=>a.canonical_subject===from).forEach(a=>{
         const to=a.canonical_object;
         if(kind(p,to)==='conveyor')paths.push({outlet:to,edges:[...path,a]});
-        else if(gates.includes(to)&&!seen.has(to))walk(to,[...path,a],new Set([...seen,to]));
+        else if(gateSet.has(to)&&!seen.has(to))walk(to,[...path,a],new Set([...seen,to]));
       });
       walk(gate,[],new Set([gate]));
       return {gate,paths,gates:unique([gate,...paths.flatMap(x=>x.edges.map(a=>a.canonical_subject))]),
         inlets:unique(p.material.filter(a=>a.canonical_object===gate&&kind(p,a.canonical_subject)==='conveyor').map(a=>a.canonical_subject)),
-        outlets:unique(paths.map(x=>x.outlet)).sort((a,b)=>label(p,a).localeCompare(label(p,b)))};
+        outlets:unique(paths.map(x=>x.outlet)).sort((a,b)=>natCmp(label(p,a),label(p,b)))};
     }).filter(c=>c.inlets.length&&c.outlets.length);
   }
   function transferRoute(p,column,outlet){
@@ -406,7 +475,7 @@
   }
   function fixedTripperColumns(p,id){
     const located=new Set([...(p.incoming.get(id)||[]).filter(a=>a.predicate==='located_at').map(a=>a.canonical_subject),...p.assembly(id).map(n=>n.id)]);
-    return [...located].filter(x=>(p.classes.get(x)||[]).includes('tripper')||kind(p,x)==='tripper').sort((a,b)=>label(p,a).localeCompare(label(p,b))).flatMap(tripper=>{
+    return [...located].filter(x=>(p.classes.get(x)||[]).includes('tripper')||kind(p,x)==='tripper').sort((a,b)=>natCmp(label(p,a),label(p,b))).flatMap(tripper=>{
       const inlet=p.material.find(a=>a.canonical_object===tripper&&kind(p,a.canonical_subject)==='conveyor')?.canonical_subject;
       const gate=p.material.find(a=>a.canonical_subject===tripper&&located.has(a.canonical_object)&&kind(p,a.canonical_object)==='gate')?.canonical_object;
       if(!inlet||!gate)return [];

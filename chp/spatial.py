@@ -1,8 +1,9 @@
 """Versioned, evidence-labeled geometry. Never writes canonical plant assertions."""
+import functools
 import hashlib
 import json
 import math
-from .store import dumps, now, uid
+from .store import dumps, now, uid, fast_loads
 from .ingest import save_bytes
 
 AXES=('x','y','z')
@@ -29,7 +30,7 @@ def initialize(store):
 def current(store,db=None,revision=None):
     rows=store.rows('SELECT * FROM spatial_revisions '+('ORDER BY revision DESC LIMIT 1' if revision is None else 'WHERE revision=?'),() if revision is None else (int(revision),),db)
     if not rows: raise ValueError('Spatial revision not found')
-    return {**rows[0],'scene':json.loads(rows[0]['scene'])}
+    return {**rows[0],'scene':fast_loads(rows[0]['scene'])}
 
 
 def state(store):
@@ -43,7 +44,7 @@ def state(store):
                     reconstructions.append(summary)
             except (ValueError,OSError):pass
     return {**current(store),'reconstructions':reconstructions,'history':store.rows('SELECT revision,model_version,created,reason FROM spatial_revisions ORDER BY revision DESC'),
-            'suggestions':[{**s,'body':json.loads(s['body']),'errors':json.loads(s['errors'])} for s in store.rows("SELECT s.*,coalesce(d.decision,'pending') status FROM spatial_suggestions s LEFT JOIN spatial_decisions d ON d.suggestion_id=s.id ORDER BY s.created DESC")]}
+            'suggestions':[{**s,'body':fast_loads(s['body']),'errors':fast_loads(s['errors'])} for s in store.rows("SELECT s.*,coalesce(d.decision,'pending') status FROM spatial_suggestions s LEFT JOIN spatial_decisions d ON d.suggestion_id=s.id ORDER BY s.created DESC")]}
 
 
 def parameter(value,note='Illustrative value; not measured or established by source evidence.'):
@@ -63,12 +64,16 @@ def template(entity,index,model):
         **{'rotation.'+axis:parameter(0) for axis in AXES}},'notes':'Generic '+shape+' proxy. Its surface detail is not reconstructed from a drawing.'}
 
 
-def evidence_errors(store,refs,visual_ids=None,document_id=None,db=None):
+def evidence_errors(store,refs,visual_ids=None,document_id=None,db=None,evidence_map=None):
     if not isinstance(refs,list) or not 1<=len(refs)<=10: return ['Document-supported values require 1–10 source references.']
     errors=[]
     for r in refs:
         if not isinstance(r,dict) or set(r)-{'evidence_id','quote','region'} or not isinstance(r.get('evidence_id'),str): errors.append('Invalid evidence reference');continue
-        rows=store.rows('SELECT * FROM evidence WHERE id=?',(r['evidence_id'],),db)
+        if evidence_map is not None:
+            ev = evidence_map.get(r['evidence_id'])
+            rows = [ev] if ev is not None else []
+        else:
+            rows=store.rows('SELECT * FROM evidence WHERE id=?',(r['evidence_id'],),db)
         if not rows or (document_id and rows[0]['document_id']!=document_id): errors.append('Unknown or unrelated source evidence');continue
         e=rows[0];q=r.get('quote','');box=r.get('region')
         if not isinstance(q,str) or (q and q not in e['text']): errors.append('Source quote does not match immutable text')
@@ -79,7 +84,7 @@ def evidence_errors(store,refs,visual_ids=None,document_id=None,db=None):
     return errors
 
 
-def validate_parameters(store,params,complete=True,visual_ids=None,document_id=None,db=None):
+def validate_parameters(store,params,complete=True,visual_ids=None,document_id=None,db=None,evidence_map=None):
     errors=[];keys={group+'.'+a for group in ('size','position','rotation') for a in AXES}
     if not isinstance(params,dict) or set(params)-keys or (complete and set(params)!=keys):return ['Invalid geometry parameters; use size, position and rotation x/y/z.']
     for key,p in params.items():
@@ -89,7 +94,7 @@ def validate_parameters(store,params,complete=True,visual_ids=None,document_id=N
         if basis not in ('schematic','document','operator'):errors.append(key+': invalid basis')
         if not isinstance(p['note'],str) or len(p['note'])>1200:errors.append(key+': invalid note')
         if basis=='operator' and (not isinstance(p['note'],str) or not p['note'].strip()):errors.append(key+': identify the measurement or operator basis')
-        if basis=='document': errors.extend(key+': '+e for e in evidence_errors(store,p['evidence'],visual_ids,document_id,db))
+        if basis=='document': errors.extend(key+': '+e for e in evidence_errors(store,p['evidence'],visual_ids,document_id,db,evidence_map=evidence_map))
         elif p['evidence']!=[]:errors.append(key+': source references require document basis')
     return errors
 
@@ -97,6 +102,7 @@ def validate_parameters(store,params,complete=True,visual_ids=None,document_id=N
 def validate_scene(store,scene,db=None):
     if not isinstance(scene,list) or len(scene)>MAX_ITEMS:return [f'Scene must contain at most {MAX_ITEMS} equipment representations.']
     model=store.model(db=db);ids={e['id'] for e in model['entities'] if e['id']==e['canonical_id']};seen=set();errors=[]
+    evidence_map={r['id']:r for r in store.rows('SELECT id,document_id,text,image FROM evidence',(),db)}
     for item in scene:
         if not isinstance(item,dict) or set(item)!={'entity_id','shape','mesh_sha256','parameters','notes'}:errors.append('Invalid scene item fields');continue
         eid=item['entity_id']
@@ -107,7 +113,7 @@ def validate_scene(store,scene,db=None):
         if item['shape']=='mesh':
             if not isinstance(item['mesh_sha256'],str) or not store.rows('SELECT sha256 FROM mesh_assets WHERE sha256=?',(item['mesh_sha256'],),db):errors.append('Imported mesh not found')
         elif item['mesh_sha256'] is not None:errors.append('Only mesh shapes can reference mesh assets')
-        errors.extend(validate_parameters(store,item['parameters'],db=db))
+        errors.extend(validate_parameters(store,item['parameters'],db=db,evidence_map=evidence_map))
     return list(dict.fromkeys(errors))
 
 
@@ -235,6 +241,7 @@ def import_obj(store,entity_id,name,content,scale):
     return {**old,'model_version':model['version'],'scene':scene}
 
 
+@functools.lru_cache(maxsize=64)
 def unit_mesh(shape):
     triangles=[]
     def tri(a,b,c):triangles.extend([a,b,c])
@@ -300,20 +307,20 @@ def unit_mesh(shape):
         tri(bottom[0],bottom[2],bottom[1]);tri(bottom[0],bottom[3],bottom[2])
     else:raise ValueError('Unknown mesh shape')
     lo=[min(p[i] for p in triangles) for i in range(3)];hi=[max(p[i] for p in triangles) for i in range(3)]
-    return [[(p[i]-(lo[i]+hi[i])/2)/(hi[i]-lo[i]) for i in range(3)] for p in triangles]
+    return tuple(tuple((p[i]-(lo[i]+hi[i])/2)/(hi[i]-lo[i]) for i in range(3)) for p in triangles)
 
 
 def world_mesh(store,item,db=None):
     if item['shape']=='mesh':
         rows=store.rows('SELECT vertices FROM mesh_assets WHERE sha256=?',(item['mesh_sha256'],),db)
         if not rows:raise ValueError('Mesh asset missing')
-        vertices=json.loads(rows[0]['vertices'])
+        vertices=fast_loads(rows[0]['vertices'])
     else:vertices=unit_mesh(item['shape'])
     params=item['parameters'];size=[params['size.'+a]['value'] for a in AXES];pos=[params['position.'+a]['value'] for a in AXES];rot=[params['rotation.'+a]['value']*math.pi/180 for a in AXES]
     cx,cy,cz=[math.cos(r) for r in rot];sx,sy,sz=[math.sin(r) for r in rot]
     output=[]
     for v in vertices:
-        x,y,z=[v[i]*size[i] for i in range(3)]
+        x,y,z=v[0]*size[0],v[1]*size[1],v[2]*size[2]
         y,z=y*cx-z*sx,y*sx+z*cx;x,z=x*cy+z*sy,-x*sy+z*cy;x,y=x*cz-y*sz,x*sz+y*cz
         output.append([x+pos[0],y+pos[1],z+pos[2]])
     return output

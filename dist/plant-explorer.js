@@ -2,14 +2,32 @@
 'use strict';
 const PlantExplorer=(()=>{
   let cachedModel,cachedProjection,resizeObserver,lastExplorerTarget='';
+  let cachedEvRef=null,cachedEvMap=new Map(),cachedConflictModel=null,cachedConflictSet=new Set();
+  const natCmp=PlantExplorerModel.natCmp||new Intl.Collator(undefined,{numeric:true,sensitivity:'base'}).compare;
   const parameters=()=>new URLSearchParams(location.hash.split('?')[1]||'');
   const projection=()=>{
     if(cachedModel!==state.model){cachedModel=state.model;cachedProjection=PlantExplorerModel.build(state.model);}
     return cachedProjection;
   };
+  function evidenceIndex(){
+    const arr=state?.evidence_index||[];
+    if(cachedEvRef!==arr){
+      cachedEvRef=arr;
+      cachedEvMap=new Map(arr.map(e=>[e.id,e]));
+    }
+    return cachedEvMap;
+  }
+  function conflictSet(){
+    const m=state?.model;
+    if(cachedConflictModel!==m){
+      cachedConflictModel=m;
+      cachedConflictSet=new Set((m?.conflicts||[]).flatMap(c=>c.assertion_ids||[]));
+    }
+    return cachedConflictSet;
+  }
   const nice=PlantExplorerModel.pretty;
   const value=a=>a.canonical_object?projection().entities.get(a.canonical_object)?.label||a.canonical_object:typeof a.value==='string'?a.value:typeof a.value==='boolean'?(a.value?'Yes':'No'):JSON.stringify(a.value);
-  const url=(changes={},reset=false)=>{const p=reset?new URLSearchParams():parameters();for(const[k,v]of Object.entries(changes)){if(v===null||v===undefined||v==='')p.delete(k);else p.set(k,v);}return '#overview'+(p.size?'?'+p.toString():'');};
+  const url=(changes={},reset=false)=>{const p=reset?new URLSearchParams():parameters();p.delete('leaf');for(const[k,v]of Object.entries(changes)){if(v===null||v===undefined||v==='')p.delete(k);else p.set(k,v);}return '#overview'+(p.size?'?'+p.toString():'');};
   const entityLink=(id,text,cls='pe-entity-link')=>{
     const groups=projection().memberships.get(id),area=parameters().get('area'),viewMode=parameters().get('view');
     const destination=groups?.has(area)?area:groups?.size===1?[...groups][0]:null;
@@ -20,16 +38,16 @@ const PlantExplorer=(()=>{
   const unique=items=>[...new Set(items)];
   const emptyText=text=>`<p class="pe-empty">${esc(text)}</p>`;
   function sourceLabel(a){
-    const index=state.evidence_index||[];const s=index.find(e=>e.id===a?.evidence?.[0]?.evidence_id);
+    const eid=a?.evidence?.[0]?.evidence_id;
+    const s=eid?evidenceIndex().get(eid):null;
     return s?s.locator||'Page '+s.page:'Source';
   }
   function fact(a,via,severity=null){
     const c=a.context||{};
-    const conflict=state.model.conflicts.some(x=>x.assertion_ids.includes(a.id));
+    const conflict=conflictSet().has(a.id);
     const sevBadge=severity?`<span class="ps-sev-badge is-${esc(severity)}">${esc(severity.toUpperCase())}</span>`:'';
     return `<article class="pe-fact"><div class="pe-fact-top"><span>${sevBadge}${esc(nice(a.predicate))}</span>${cite(a,sourceLabel(a))}</div><div class="pe-fact-value">${a.canonical_object?entityLink(a.canonical_object):esc(value(a))}${a.unit?` <span class="pe-unit">${esc(a.unit)}</span>`:''}</div>${c.condition?`<p class="pe-condition">${esc(c.condition)}</p>`:''}${via?`<p class="pe-via">From ${entityLink(via.canonical_subject)} · ${cite(via,'Applicability source')}</p>`:''}${conflict?'<p class="pe-caution">Competing source values are retained.</p>':''}${!PlantExplorerModel.current(a,Date.now())?'<p class="pe-caution">Outside its recorded validity period.</p>':''}<details class="pe-context"><summary>Basis & evidence</summary><p>${esc(c.basis||'Source basis not specified in this record.')}</p>${c.valid_from||c.valid_to?`<p>Validity: ${esc(c.valid_from||'start unknown')} → ${esc(c.valid_to||'end unknown')}</p>`:''}<p>${esc(c.kind||'Unqualified')} · ${esc(a.origin||'source record')} · model v${a.created_version}</p><div class="pe-inline">${(a.evidence||[]).map((s,i)=>`<button class="pe-source" data-action="fact-source" data-id="${esc(a.id)}" data-support="${i}">Source ${i+1} ↗</button>`).join('')}</div></details></article>`;
   }
-  function evidenceIndex(){return new Map((state.evidence_index||[]).map(e=>[e.id,e]));}
   function sourceDocument(){
     return state.documents.find(d=>d.sha256==='c2230808a454b87e4b08648f2d6a45feab6785f24cff31545c34822c85723359');
   }
@@ -87,7 +105,7 @@ const PlantExplorer=(()=>{
     let entities=stage?.entities||[...p.entities.values()].filter(e=>area==='references'?p.refs.has(e.id):!p.refs.has(e.id));
     if(area==='unplaced')entities=entities.filter(e=>!p.memberships.has(e.id));
     const ids=new Set(entities.map(e=>e.id));
-    const roots=entities.filter(e=>!(p.parents.get(e.id)||[]).some(a=>ids.has(a.canonical_object))).sort((a,b)=>a.label.localeCompare(b.label,undefined,{numeric:true}));
+    const roots=entities.filter(e=>!(p.parents.get(e.id)||[]).some(a=>ids.has(a.canonical_object))).sort((a,b)=>natCmp(a.label,b.label));
     const areaEdges=stage?p.material.filter(a=>ids.has(a.canonical_subject)||ids.has(a.canonical_object)):[];
     const title=stage?.title||({unplaced:'Other equipment & systems',references:'Engineering references'}[area])||'Equipment directory';
     return `<section id="pe-workspace" class="pe-workspace"><div class="pe-section-heading"><div><span class="pe-section-label">PLANT EXPLORER</span><h2>${esc(title)}</h2><p class="pe-muted">${stage?stage.description:'Search any equipment tag, name or alias, or browse the recorded component relationships.'}</p></div><div class="pe-inline">${stage?`<a class="button secondary small" href="${url({focus:parameters().get('focus')==='area'?null:'area'})}">${parameters().get('focus')==='area'?'Exit focus':'Expand area'}</a>`:''}<a class="button secondary small" href="${url({area:null,equipment:null,tab:null,q:null,focus:parameters().get('focus')?'map':null})}">Back to flow map ↑</a></div></div>${areaEntries(p,stage)}${stage?areaMap(p,stage):''}<div class="pe-directory-tools"><span>${entities.length} records · ${roots.length} root entries</span><div class="pe-inline"><a href="${url({area:'all',equipment:null,tab:null})}">All equipment</a><a href="${url({area:'unplaced',equipment:null,tab:null})}">Other systems</a><a href="${url({area:'references',equipment:null,tab:null})}">Engineering references</a></div></div>${stage?`<details class="pe-area-flow"><summary>Coal-flow links in this area (${areaEdges.length})</summary><p class="pe-help">Includes incoming, internal and outgoing branches; each retains its own source condition.</p>${areaEdges.map(a=>`<article class="pe-connection"><div class="pe-inline">${entityLink(a.canonical_subject)} → ${entityLink(a.canonical_object)} ${cite(a)}</div><p>${esc(a.context?.condition||'No condition specified.')}</p></article>`).join('')}</details>`:''}${entities.length?`<ul class="pe-tree pe-directory-tree">${roots.slice(0,limit).map(e=>tree(e.id)).join('')}</ul>${roots.length>limit?`<a class="button secondary" href="${url({limit:limit+60})}">Show more (${roots.length-limit} remaining)</a>`:''}`:emptyText('No equipment is placed in this group yet. Search the full directory for related records.')}<p class="pe-help">Browse groups organize the model. Expanders follow recorded “part of” relationships; shared items may appear in more than one branch.</p></section>`;
@@ -97,8 +115,10 @@ const PlantExplorer=(()=>{
     const matches=PlantExplorerModel.searchEntities(p,query);
     return `<div class="pe-search-heading" role="status">${matches.length} matches${matches.length>35?' · first 35 shown':''}</div>${matches.slice(0,35).map(e=>{
       const cn=PlantExplorerModel.commonName(p,e.id);
+      const crumbs=(typeof PlantSceneModel!=='undefined'&&PlantSceneModel.breadcrumbs)?PlantSceneModel.breadcrumbs(p,e.id).filter(cid=>cid!==e.id&&!/Maitree Coal Handling Plant|Coal Stockpile Yard/i.test(p.entities.get(cid)?.label||'')):[];
+      const pathTxt=crumbs.length?crumbs.map(cid=>p.entities.get(cid)?.label||cid).join(' › ')+' › ':'';
       const tierLabel=p.refs.has(e.id)?'Engineering reference':PlantExplorerModel.isPrimaryEquipment(p,e.id)?'Primary equipment · '+((p.classes.get(e.id)||[]).map(nice).join(', ')||'Plant unit'):((p.classes.get(e.id)||[]).map(nice).join(', ')||'Component');
-      return `<div class="pe-search-hit">${entityLink(e.id)}<span>${esc(cn?cn+' · '+tierLabel:tierLabel)}</span></div>`;
+      return `<div class="pe-search-hit">${entityLink(e.id)}<span>${esc((pathTxt?pathTxt:'')+(cn?cn+' · '+tierLabel:tierLabel))}</span></div>`;
     }).join('')}${!matches.length?emptyText('No match. Try another tag or alias.'):''}`;
   }
   function searchBox(){const q=parameters().get('q')||'';return `<div class="pe-search"><label for="pe-search-input">Find equipment</label><div class="pe-search-input-row"><input type="search" id="pe-search-input" placeholder="Try TP-5, PSH, CBSH, CRH, BCN-5A, EAC-1A, coal sampler…" value="${esc(q)}" autocomplete="off" aria-controls="pe-search-results"><a class="button secondary" href="${url({area:'all',equipment:null,tab:null,q:null})}">Browse all</a></div><div id="pe-search-results" class="pe-search-results" ${q?'':'hidden'}>${q?searchResults(q):''}</div></div>`;}
@@ -141,15 +161,21 @@ const PlantExplorer=(()=>{
     if(!flow)return '';
     const metricsHtml=flow.headlineMetrics.length?`<div class="pe-section-label">KEY RATINGS & NAMEPLATE HIGHLIGHTS</div><div class="pe-metrics">${flow.headlineMetrics.map(m=>`<div class="pe-metric"><div class="pe-fact-top"><span>${esc(m.label)}</span>${cite(m.fact)}</div><strong>${esc(m.value)}</strong>${m.condition?`<span>${esc(m.condition)}</span>`:''}</div>`).join('')}</div>`:'';
 
-    const checklistHtml=flow.permissivesChecklist?.length?section(`✓ Start Permissives, Trip Conditions & Interlocks Checklist (${flow.permissivesChecklist.length})`,`<p class="pe-help">Interactive field walkdown checklist derived from documented control & protection requirements. Check items locally during pre-start verification.</p><div class="ps-checklist">${flow.permissivesChecklist.map(item=>`<label class="ps-check-row"><input type="checkbox"><span class="ps-check-badge is-${esc(item.kind)}">${esc(item.badge)}</span><span class="ps-check-body"><strong>${esc(item.text)}</strong>${item.condition?`<small>${esc(item.condition)}</small>`:''}</span>${cite(item.fact)}</label>`).join('')}</div>`):'';
+    const prot=flow.protectionSummary;
+    const protCount=(prot?.specificRules?.length||0)+(prot?.permissives?.length||0)+(prot?.trips?.length||0)+(prot?.sequence?.length||0);
+    const renderProtGroup=(cls,pill,title,items)=>items?.length?`<div class="ps-prot-group ${cls}"><div class="ps-prot-head"><span>${esc(title)}</span><span class="ps-prot-pill">${esc(pill)} · ${items.length}</span></div><div class="ps-prot-rows">${items.map(r=>`<div class="ps-prot-row"><div class="ps-prot-row-main"><strong>${esc(r.title)}</strong><span>${esc(r.detail)}</span></div>${r.fact?cite(r.fact):''}</div>`).join('')}</div></div>`:'';
+    const checklistHtml=protCount?section(`🛡 Protection, Start Permissives & Interlock Matrix (${protCount})`,`<div class="ps-prot-matrix">${renderProtGroup('is-route','ROUTE','⇄ Route & Equipment-Specific Interlocks',prot.specificRules)}${renderProtGroup('is-ready','READY','🟢 Start Permissives (Ready Conditions)',prot.permissives)}${renderProtGroup('is-trip','TRIP','🔴 Safety Trips & Fault Protection',prot.trips)}${renderProtGroup('is-seq','LOGIC','⏱ Sequence Logic & Timers',prot.sequence)}</div>`):'';
 
-    const specSectionsHtml=flow.sections.map(sec=>section(`${sec.icon} ${sec.title}`,`<div class="pe-spec-table">${sec.rows.map(r=>`<div class="pe-spec-row"><div class="pe-spec-key"><strong>${esc(r.key)}</strong>${r.condition?`<small>${esc(r.condition)}</small>`:''}</div><div class="pe-spec-val"><span>${esc(r.value)}${r.unit?' '+esc(r.unit):''}</span>${cite(r.fact)}</div></div>`).join('')}</div>`)).join('');
+    const coreSecs=flow.sections.filter(sec=>!sec.collapsedByDefault);
+    const extraSecs=flow.sections.filter(sec=>sec.collapsedByDefault);
+    const specSectionsHtml=coreSecs.map(sec=>section(`${sec.icon} ${sec.title}`,`<div class="pe-spec-table">${sec.rows.map(r=>`<div class="pe-spec-row"><div class="pe-spec-key"><strong>${esc(r.key)}</strong>${r.condition?`<small>${esc(r.condition)}</small>`:''}</div><div class="pe-spec-val"><span>${esc(r.value)}${r.unit?' '+esc(r.unit):''}</span>${cite(r.fact)}</div></div>`).join('')}</div>`)).join('')
+      +extraSecs.map(sec=>`<details class="pe-panel"><summary style="font-weight:700;cursor:pointer">${esc(sec.icon+' '+sec.title)} (${sec.rows.length})</summary><div class="pe-spec-table" style="margin-top:10px">${sec.rows.map(r=>`<div class="pe-spec-row"><div class="pe-spec-key"><strong>${esc(r.key)}</strong>${r.condition?`<small>${esc(r.condition)}</small>`:''}</div><div class="pe-spec-val"><span>${esc(r.value)}${r.unit?' '+esc(r.unit):''}</span>${cite(r.fact)}</div></div>`).join('')}</div></details>`).join('');
 
     const anatomyHtml=flow.childrenCards.length?section(`🧩 Component & Sub-Assembly Anatomy (${flow.childrenCards.length})`,`<div class="pe-anatomy-grid">${flow.childrenCards.map(c=>`<article class="pe-anatomy-card"><div class="pe-fact-top">${entityLink(c.id,c.label,'pe-anatomy-title')}${cite(c.summaryFact||c.partEdge)}</div>${c.summary?`<p class="pe-anatomy-spec">${esc(c.summary)}</p>`:''}<span class="pe-muted">${esc(c.classes[0]||'component')}${c.subCount?` · ${c.subCount} sub-parts`:''}</span></article>`).join('')}</div><div class="pe-inline" style="margin-top:12px"><a class="pe-section-link" href="${url({tab:'structure'})}">Explore full component tree →</a><a class="pe-section-link" href="${url({tab:'assembly'})}">Search all facts across this assembly →</a></div>`):'';
 
     const wiringHtml=flow.wiringGroups.length?section(`⇄ Process, Mechanical & Control Wiring`,`<div class="pe-wiring-groups">${flow.wiringGroups.map(g=>`<div class="pe-wiring-group"><h4>${esc(g.title)}</h4>${g.all.map(a=>connection(a,id)).join('')}</div>`).join('')}</div>`):'';
 
-    return `${areaDossier(id)}${metricsHtml}<div class="pe-two-col">${section('What is it? What does it do?',purpose(id))}${section('Where is it?',locationInfo(id))}</div>${checklistHtml}${specSectionsHtml}${anatomyHtml}${wiringHtml}${boundaryBody(id)}${locatedBody(id)}${designReferences(id)}`;
+    return `${areaDossier(id)}<div id="pe-sec-ratings" class="pe-scroll-anchor">${metricsHtml}</div><div id="pe-sec-purpose" class="pe-two-col pe-scroll-anchor">${section('What is it? What does it do?',purpose(id))}${section('Where is it?',locationInfo(id))}</div><div id="pe-sec-prot" class="pe-scroll-anchor">${checklistHtml}</div><div id="pe-sec-specs" class="pe-scroll-anchor">${specSectionsHtml}</div><div id="pe-sec-anatomy" class="pe-scroll-anchor">${anatomyHtml}</div><div id="pe-sec-wiring" class="pe-scroll-anchor">${wiringHtml}</div><div id="pe-sec-boundary" class="pe-scroll-anchor">${boundaryBody(id)}${locatedBody(id)}${designReferences(id)}</div>`;
   }
 
   function structureBody(id){
@@ -174,8 +200,10 @@ const PlantExplorer=(()=>{
     return `<section class="pe-panel"><h3>Every component, with its own evidence</h3><p class="pe-help">Search this equipment and its component tree together. Open any source beside a value, or open a component for its connections and history.</p><div class="pe-assembly-tools"><label>Find a component or fact<input id="pe-assembly-search" type="search" placeholder="PCS, oil, torque, nozzle, 22 kW…" aria-controls="pe-assembly-results"></label><label>Information<select id="pe-assembly-category"><option value="all">All facts</option><option value="protection">Protections & interlocks</option><option value="limits">Ratings & ranges</option><option value="mechanical">Mechanical & maintenance</option><option value="operation">Operation</option><option value="gaps">Gaps & discrepancies</option></select></label></div><div id="pe-assembly-results">${assemblyGroups(id)}</div></section>`;
   }
   function connectionsBody(id){
-    const p=projection(),all=p.networks.filter(a=>a.canonical_subject===id||a.canonical_object===id),network=parameters().get('network')||['material','utility','control','mechanical','electrical'].find(n=>all.some(a=>a.context.network===n))||'material',edges=all.filter(a=>a.context.network===network),ins=edges.filter(a=>a.canonical_object===id),outs=edges.filter(a=>a.canonical_subject===id);
-    const raw=(p.outgoing.get(id)||[]).concat(p.incoming.get(id)||[]).filter(a=>a.context?.kind==='connection'&&!all.includes(a));
+    const p=projection(),all=[...(p.outgoing.get(id)||[]),...(p.incoming.get(id)||[])].filter(a=>a.canonical_object&&a.context?.kind==='connection'&&a.context?.verification==='documented'&&a.origin!=='inferred'&&PlantExplorerModel.current(a,Date.now()));
+    const allSet=new Set(all);
+    const network=parameters().get('network')||['material','utility','control','mechanical','electrical'].find(n=>all.some(a=>a.context.network===n))||'material',edges=all.filter(a=>a.context.network===network),ins=edges.filter(a=>a.canonical_object===id),outs=edges.filter(a=>a.canonical_subject===id);
+    const raw=(p.outgoing.get(id)||[]).concat(p.incoming.get(id)||[]).filter(a=>a.context?.kind==='connection'&&!allSet.has(a));
     return `<div class="pe-network-tabs">${['material','utility','control','mechanical','electrical'].map(n=>`<a class="pe-path ${n===network?'is-active':''}" href="${url({tab:'connections',network:n})}" ${n===network?'aria-current="true"':''}>${n==='material'?'Coal flow':nice(n)} <span>${all.filter(a=>a.context.network===n).length}</span></a>`).join('')}</div><p class="pe-help">Every branch below is a documented possibility. Conditions are shown per connection; this view does not combine them into a live route or isolation boundary.</p><div class="pe-local-flow"><section><h3>Upstream / supplying</h3>${ins.map(a=>connection(a,id)).join('')||emptyText('No documented incoming link in this network.')}</section><div class="pe-flow-focus"><span>${network==='material'?'COAL FLOW':'SELECTED EQUIPMENT'}</span><strong>${esc(p.entities.get(id).label)}</strong></div><section><h3>Downstream / next branches</h3>${outs.map(a=>connection(a,id)).join('')||emptyText('No documented outgoing link in this network.')}</section></div>${raw.length?`<details class="pe-panel"><summary>Other connection records (${raw.length})</summary><p class="pe-help">Not included above: outside recorded validity, unverified, or inferred.</p>${raw.map(a=>fact(a)).join('')}</details>`:''}`;
   }
   function relatedGroups(items){
@@ -192,14 +220,16 @@ const PlantExplorer=(()=>{
     const p=projection(),index=evidenceIndex(),items=[...(p.outgoing.get(id)||[]),...(p.incoming.get(id)||[]),...p.relatedFacts(id).map(x=>x.fact)],ids=unique(items.flatMap(a=>(a.evidence||[]).map(s=>s.evidence_id))),docs=new Map();
     for(const eid of ids){const row=index.get(eid),key=row?.document_id||'unknown';if(!docs.has(key))docs.set(key,[]);docs.get(key).push(row||{id:eid,locator:'Source evidence'});}
     const records=(state.events||[]).filter(e=>e.canonical_equipment===id);
-    return section('Source documents & exact pages',[...docs].map(([key,rows])=>{const d=state.documents.find(d=>d.id===key);return `<article class="pe-document"><strong>${esc(d?.name||'Source evidence')}</strong><p>${esc(d?.revision||'Revision not specified')}</p><div class="pe-inline">${rows.sort((a,b)=>(a.page||0)-(b.page||0)).map(r=>`<button class="button secondary small" data-action="evidence" data-id="${esc(r.id)}">${esc(r.locator||'Page '+r.page)}</button>`).join('')}</div></article>`;}).join('')||emptyText('No cited source pages are recorded.'))+section('Operating & maintenance history',records.length?eventCards(records):emptyText('No observations, inspections or repairs have been recorded for this equipment yet.'))+(canRecord(id)?`<button class="button secondary" data-action="plant-record" data-id="${esc(id)}">Record an observation / maintenance event</button>`:'');
+    const docMap=new Map((state.documents||[]).map(d=>[d.id,d]));
+    return section('Source documents & exact pages',[...docs].map(([key,rows])=>{const d=docMap.get(key);return `<article class="pe-document"><strong>${esc(d?.name||'Source evidence')}</strong><p>${esc(d?.revision||'Revision not specified')}</p><div class="pe-inline">${rows.sort((a,b)=>(a.page||0)-(b.page||0)).map(r=>`<button class="button secondary small" data-action="evidence" data-id="${esc(r.id)}">${esc(r.locator||'Page '+r.page)}</button>`).join('')}</div></article>`;}).join('')||emptyText('No cited source pages are recorded.'))+section('Operating & maintenance history',records.length?eventCards(records):emptyText('No observations, inspections or repairs have been recorded for this equipment yet.'))+(canRecord(id)?`<button class="button secondary" data-action="plant-record" data-id="${esc(id)}">Record an observation / maintenance event</button>`:'');
   }
   function equipment(p,id){
     const e=p.entities.get(id);if(!e)return section('Equipment unavailable','<p>This identity is not active in the current model.</p><a href="#overview">Return to plant overview</a>');
     const tab=parameters().get('tab')||'overview',stage=p.stages.find(s=>s.id===parameters().get('area')&&p.memberships.get(id)?.has(s.id))||p.stages.find(s=>p.memberships.get(id)?.has(s.id)),parents=p.parents.get(id)||[],qualified=p.qualifications(id);
     const highCount=qualified.filter(x=>x.severity==='high').length;
-    const tabs=[['overview','Adaptive Information Flow'],['structure','Structure & auxiliaries'],['assembly','Assembly facts'],['connections','Connections'],['operation','Operation & protection'],['mechanical','Mechanical & maintenance'],['sources','Sources & history']];
-    return `<section class="pe-equipment" id="pe-workspace"><nav class="pe-breadcrumbs" aria-label="Equipment breadcrumb"><a href="#overview">Plant overview</a><span>/</span>${stage?`<a href="${url({area:stage.id,equipment:null,tab:null})}">${stage.short}</a><span>/</span>`:''}${parents.filter(a=>p.entities.get(a.canonical_object)?.label!=='Maitree Coal Handling Plant').slice(0,2).map(a=>entityLink(a.canonical_object)+'<span>/</span>').join('')}<span>${esc(e.label)}</span></nav><div class="pe-equipment-heading"><div><span class="pe-section-label">${p.refs.has(id)?'ENGINEERING REFERENCE':'EQUIPMENT KNOWLEDGE'}</span><h2>${esc(e.label)}</h2><p>${esc((p.classes.get(id)||[]).map(nice).join(' · ')||'Classification not recorded')}</p>${(()=>{const cn=PlantExplorerModel.commonName(p,id);const allAl=unique([...(e.aliases||[]),...(p.searchAliases?.get(id)||[]).filter(a=>a.length<=38&&!/^(belt|conveyor|silo|crusher|screen|tripper|feeder|stacker|reclaimer|unloader|transfer point|transfer house|transfer tower|bunker)$/i.test(a))]).filter(a=>a!==e.label);return (cn?`<p class="pe-common-alias"><strong>Common designation:</strong> ${esc(cn)}</p>`:'')+(allAl.length?`<details class="pe-aliases"><summary>Other names, plant codes & search aliases (${allAl.length})</summary>${esc(allAl.slice(0,18).join(' · '))}</details>`:'');})()}</div><div class="pe-inline"><div class="ps-view-seg" role="group" aria-label="Equipment view mode"><a class="ps-seg-btn" href="${esc(url({view:null,tab:null}))}">📐 Interactive Schematic</a>${(p.classes.get(id)||[]).some(c=>c==='stacker_machine'||c==='portal_reclaimer')?`<a class="ps-seg-btn" href="${esc(url({view:'3d',tab:null}))}">🧊 3D Model</a>`:''}<a class="ps-seg-btn is-active" href="${esc(url({view:'records',tab}))}" aria-current="page">📋 Full Dossier & History</a></div>${canRecord(id)?`<button class="button secondary small" data-action="plant-record" data-id="${esc(id)}">＋ Add operating record</button>`:''}</div></div>${qualified.length?`<details class="pe-qualifications" ${highCount?'open':''}><summary>${qualified.length} source qualification${qualified.length===1?'':'s'} to review${highCount?` (${highCount} HIGH priority)`:''}</summary>${qualified.map(x=>fact(x.fact,x.via,x.severity)).join('')}</details>`:''}<nav class="pe-detail-tabs" aria-label="Equipment information">${tabs.map(([key,title])=>`<a href="${url({tab:key})}" ${key===tab?'aria-current="page"':''}>${title}</a>`).join('')}</nav><div class="pe-detail-body">${tab==='structure'?structureBody(id):tab==='assembly'?assemblyBody(id):tab==='connections'?connectionsBody(id):tab==='operation'||tab==='mechanical'?factsBody(id,tab):tab==='sources'?sourcesBody(id):overviewBody(id)}</div><details class="pe-all-facts"><summary>All direct source claims (${(p.outgoing.get(id)||[]).length})</summary>${(p.outgoing.get(id)||[]).map(a=>fact(a)).join('')}</details></section>`;
+    const tabs=[['overview','Overview'],['structure','Structure & auxiliaries'],['assembly','Assembly facts'],['connections','Connections'],['operation','Operation & protection'],['mechanical','Mechanical & maintenance'],['sources','Sources & history']];
+
+    return `<section class="pe-equipment" id="pe-workspace"><div class="pe-sticky-chrome"><div class="pe-sticky-top"><nav class="pe-breadcrumbs" aria-label="Equipment breadcrumb"><a href="#overview">Plant</a><span>›</span>${stage?`<a href="${url({area:stage.id,equipment:null,tab:null})}">${stage.short}</a><span>›</span>`:''}${parents.filter(a=>p.entities.get(a.canonical_object)?.label!=='Maitree Coal Handling Plant').slice(0,2).map(a=>entityLink(a.canonical_object)+'<span>›</span>').join('')}<strong>${esc(e.label)}</strong></nav><nav class="pe-detail-tabs" aria-label="Equipment information">${tabs.map(([key,title])=>`<a href="${url({tab:key})}" ${key===tab?'aria-current="page"':''}>${title}</a>`).join('')}</nav><div class="pe-inline"><div class="ps-view-seg" role="group" aria-label="Equipment view mode"><a class="ps-seg-btn" href="${esc(url({view:null,tab:null}))}">📐 Schematic</a><a class="ps-seg-btn" href="${esc(url({view:'3d',tab:null}))}">🧊 3D</a><a class="ps-seg-btn is-active" href="${esc(url({view:'records',tab}))}" aria-current="page">📋 Dossier</a></div><a class="ps-browse-toggle" href="${esc(url({view:null,tab:null}))}" title="Close full-page Dossier and return to Schematic (Esc)">× Close Dossier</a><button type="button" class="pe-top-btn" data-action="pe-scroll-top" title="Scroll back to top">↑ Top</button></div></div></div><div class="pe-equipment-heading"><div><span class="pe-section-label">${p.refs.has(id)?'ENGINEERING REFERENCE':'EQUIPMENT KNOWLEDGE'}</span><h2>${esc(e.label)}</h2><p>${esc((p.classes.get(id)||[]).map(nice).join(' · ')||'Classification not recorded')}</p>${(()=>{const cn=PlantExplorerModel.commonName(p,id);const allAl=unique([...(e.aliases||[]),...(p.searchAliases?.get(id)||[]).filter(a=>a.length<=38&&!/^(belt|conveyor|silo|crusher|screen|tripper|feeder|stacker|reclaimer|unloader|transfer point|transfer house|transfer tower|bunker)$/i.test(a))]).filter(a=>a!==e.label);return (cn?`<p class="pe-common-alias"><strong>Common designation:</strong> ${esc(cn)}</p>`:'')+(allAl.length?`<details class="pe-aliases"><summary>Other names, plant codes & search aliases (${allAl.length})</summary>${esc(allAl.slice(0,18).join(' · '))}</details>`:'');})()}</div>${canRecord(id)?`<button class="button secondary small" data-action="plant-record" data-id="${esc(id)}">＋ Add operating record</button>`:''}</div>${qualified.length?`<details class="pe-qualifications"><summary>${qualified.length} source qualification${qualified.length===1?'':'s'} to review${highCount?` (${highCount} HIGH priority)`:''}</summary>${qualified.map(x=>fact(x.fact,x.via,x.severity)).join('')}</details>`:''}<div class="pe-detail-body">${tab==='structure'?structureBody(id):tab==='assembly'?assemblyBody(id):tab==='connections'?connectionsBody(id):tab==='operation'||tab==='mechanical'?factsBody(id,tab):tab==='sources'?sourcesBody(id):overviewBody(id)}</div><details id="pe-sec-claims" class="pe-all-facts pe-scroll-anchor"><summary>All direct source claims (${(p.outgoing.get(id)||[]).length})</summary>${(p.outgoing.get(id)||[]).map(a=>fact(a)).join('')}</details></section>`;
   }
   function view(){
     const p=projection(),q=parameters(),id=q.get('equipment'),area=q.get('area');
@@ -241,6 +271,18 @@ const PlantExplorer=(()=>{
     }
   }
   async function action(name,el){
+    if(name==='pe-scroll-top'){
+      window.scrollTo({top:0,behavior:'smooth'});
+      return true;
+    }
+    if(name==='pe-scroll-sec'){
+      const target=document.getElementById(el.dataset.target);
+      if(target){
+        if(target.tagName==='DETAILS')target.open=true;
+        target.scrollIntoView({block:'start',behavior:'smooth'});
+      }
+      return true;
+    }
     if(await PlantScene.action(name,el))return true;
     if(name==='plant-record'){if(canRecord(el.dataset.id)){selectedEntity=el.dataset.id;eventEditor();}return true;}
     if(name==='plant-flow-edge'){
@@ -258,3 +300,5 @@ const PlantExplorer=(()=>{
   }
   return {view,bind,action,projection};
 })();
+if(typeof window!=='undefined')window.PlantExplorer=PlantExplorer;
+if(typeof globalThis!=='undefined')globalThis.PlantExplorer=PlantExplorer;
