@@ -20,7 +20,9 @@
 This workspace syncs checkpoints with Gemini Cloud Task via `G:\My Drive\CHP knowledge\checkpoints\` (static immutable PDFs live separately in `G:\My Drive\CHP knowledge\data\plant\originals\`):
 - Check sync status: `python tools/drive_sync.py status`
 - Pull latest cloud checkpoint onto PC (preserves local `originals/`, `renders/`, and `settings.json`; verifies DB hash-chain before applying): `python tools/drive_sync.py pull`
-- Push verified PC checkpoint to Drive before stepping away: `python tools/drive_sync.py push --note "summary of work & next step"`
+- Push verified PC checkpoint to Drive before stepping away (rotates `LATEST.json` → `LATEST_prev.json` on DB changes and automatically prunes older checkpoints so only active + 1 rollback version remain): `python tools/drive_sync.py push --note "summary of work & next step"`
+- Prune stale Drive checkpoints standalone if needed: `python tools/drive_sync.py prune [--dry-run]`
+- Retention policy (PC & Cloud): keep only `LATEST.json` (active), `LATEST_prev.json` (1 previous distinct DB rollback), `CLOUD_BRIDGE.md`, and their referenced `code`/`db` archive parts; delete all older `chp_code_*`, `chp_db_*`, and `LATEST_prev_*.json` files routinely on every push.
 - Never modify `plant.sqlite3` concurrently in both PC and Cloud; treat `LATEST.json` as the single baton.
 
 ## Quiet working mode (transcript hygiene)

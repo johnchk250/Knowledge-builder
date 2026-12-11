@@ -9,6 +9,7 @@ Usage:
   python tools/drive_sync.py status
   python tools/drive_sync.py push --note "Short handoff summary"
   python tools/drive_sync.py pull
+  python tools/drive_sync.py prune [--dry-run]
 
 Environment / defaults:
   Default Drive root: G:\\My Drive\\CHP knowledge (override with --drive-root or CHP_DRIVE_ROOT)
@@ -454,8 +455,85 @@ def cmd_push(args: argparse.Namespace) -> int:
         "originals_copied_this_push": copied_orig,
         "db_reused_from_previous": reuse_db,
     }
+    # Preserve exactly one previous DB rollback version in LATEST_prev.json whenever DB changes
+    if latest and (
+        latest.get("model_version") != manifest["model_version"]
+        or latest.get("db_sha256") != manifest["db_sha256"]
+        or not (checkpoints_dir / "LATEST_prev.json").is_file()
+    ):
+        if latest.get("model_version") != manifest["model_version"] or latest.get("db_sha256") != manifest["db_sha256"]:
+            save_json_atomic(checkpoints_dir / "LATEST_prev.json", latest)
+
     save_json_atomic(checkpoints_dir / "LATEST.json", manifest)
+    pruned = [] if args.no_prune else prune_stale_checkpoints(checkpoints_dir)
+    manifest["pruned_files"] = pruned
     print(json.dumps(manifest, indent=2))
+    return 0
+
+
+def manifest_part_names(manifest: dict | None) -> set[str]:
+    names: set[str] = set()
+    if not isinstance(manifest, dict):
+        return names
+    for key in ("code", "db"):
+        spec = manifest.get(key)
+        if isinstance(spec, dict):
+            if spec.get("archive"):
+                names.add(str(spec["archive"]))
+            for p in spec.get("parts") or ():
+                if isinstance(p, dict) and p.get("name"):
+                    names.add(str(p["name"]))
+    if manifest.get("latest_zip"):
+        names.add(str(manifest["latest_zip"]))
+    for p in manifest.get("parts") or ():
+        if isinstance(p, dict) and p.get("name"):
+            names.add(str(p["name"]))
+    return names
+
+
+def is_checkpoint_artifact(name: str) -> bool:
+    if name.startswith(("chp_code_", "chp_db_", "chp_checkpoint_")):
+        return True
+    if name.startswith("LATEST_prev_") and name.endswith(".json"):
+        return True
+    return False
+
+
+def prune_stale_checkpoints(checkpoints_dir: Path, dry_run: bool = False) -> list[str]:
+    """Keep only LATEST.json, LATEST_prev.json (1 rollback version), CLOUD_BRIDGE.md, and their parts."""
+    latest = load_latest(checkpoints_dir)
+    if not latest:
+        return []
+    prev_path = checkpoints_dir / "LATEST_prev.json"
+    prev = json.loads(prev_path.read_text(encoding="utf-8")) if prev_path.is_file() else None
+
+    keep = {"LATEST.json", "LATEST_prev.json", "CLOUD_BRIDGE.md"}
+    keep |= manifest_part_names(latest)
+    keep |= manifest_part_names(prev)
+
+    removed: list[str] = []
+    for p in sorted(checkpoints_dir.iterdir(), key=lambda x: x.name):
+        if not p.is_file():
+            continue
+        if p.name in keep:
+            continue
+        if is_checkpoint_artifact(p.name):
+            if not dry_run:
+                p.unlink()
+            removed.append(p.name)
+    return removed
+
+
+def cmd_prune(args: argparse.Namespace) -> int:
+    checkpoints_dir = Path(args.drive_root) / "checkpoints"
+    removed = prune_stale_checkpoints(checkpoints_dir, dry_run=args.dry_run)
+    remaining = sorted(p.name for p in checkpoints_dir.iterdir() if p.is_file())
+    print(json.dumps({
+        "dry_run": args.dry_run,
+        "pruned_count": len(removed),
+        "pruned_files": removed,
+        "remaining_files": remaining,
+    }, indent=2))
     return 0
 
 
@@ -639,11 +717,15 @@ def main() -> int:
     p_push.add_argument("--allow-dirty", action="store_true", help="Allow pushing with uncommitted git edits")
     p_push.add_argument("--lite-verify", action="store_true", help="Run chp.verify without --require-files")
     p_push.add_argument("--force-db", action="store_true", help="Always re-upload DB chunks even if unchanged")
+    p_push.add_argument("--no-prune", action="store_true", help="Skip pruning stale checkpoints older than LATEST_prev.json")
     p_push.add_argument("--force", action="store_true", help="Override cloud-ahead guard")
 
     p_pull = sub.add_parser("pull", help="Pull, reassemble, and verify the latest Drive checkpoint into local workspace")
     p_pull.add_argument("--zip", default="", help="Specific single checkpoint zip name/path instead of LATEST.json")
     p_pull.add_argument("--force", action="store_true", help="Override dirty-tree or history guards")
+
+    p_prune = sub.add_parser("prune", help="Prune stale Drive checkpoints, keeping only LATEST.json and LATEST_prev.json")
+    p_prune.add_argument("--dry-run", action="store_true", help="Show which stale files would be removed without deleting")
 
     args = parser.parse_args()
     if args.cmd == "status":
@@ -652,6 +734,8 @@ def main() -> int:
         return cmd_push(args)
     if args.cmd == "pull":
         return cmd_pull(args)
+    if args.cmd == "prune":
+        return cmd_prune(args)
     return 1
 
 
