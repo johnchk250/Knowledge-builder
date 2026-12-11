@@ -6,9 +6,9 @@
   "reused_batches": 7,
   "scheduled_batches": 40,
   "targets": 179,
-  "checked_local_links": 13,
+  "checked_local_links": 15,
   "dependency_order_valid": true,
   "next_phase": "phase-5",
-  "next_batch": "B46",
+  "next_batch": null,
   "scope": "Handoff coverage and references, not engineering acceptance"
 }
