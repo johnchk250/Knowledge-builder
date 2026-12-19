@@ -371,4 +371,114 @@ class HTTPTests(unittest.TestCase):
         ev=store.rows('SELECT * FROM evidence')[0]
         with self.request('/api/render/'+ev['id']+'?workspace=demo') as r:self.assertTrue(r.read().startswith(b'\x89PNG'))
 
+    def test_trial_continuum_assets_served_with_csp_and_legacy_routes_unchanged(self):
+        trial_paths=(
+            '/trial','/trial/','/trial.html','/trial/studio.css','/trial/icons.js',
+            '/trial/spatial-compiler.js','/trial/webgl-world.js','/trial/equipment-3d.js',
+            '/trial/transit-elevation.js','/trial/circuit-views.js','/trial/cad-loupe.js',
+            '/trial/workspaces.js','/trial/studio-app.js'
+        )
+        for p in trial_paths:
+            with self.request(p) as r:
+                self.assertEqual(r.status,200)
+                self.assertIn("script-src 'self'",r.headers.get('Content-Security-Policy',''))
+                self.assertGreater(len(r.read()),100)
+        with self.request('/') as r:
+            self.assertIn(b'id="open-trial-studio"',r.read())
+
+    def test_lite_state_disk_cache_curation_audit_and_static_etag(self):
+        # 1. Static asset ETag + 304 Not Modified
+        with self.request('/boot-prefetch.js') as r:
+            self.assertEqual(r.status,200)
+            etag=r.headers.get('ETag')
+            self.assertTrue(etag)
+            self.assertEqual(r.headers.get('Cache-Control'),'no-cache')
+            self.assertIn(b'__chpPrefetch',r.read())
+        with self.assertRaises(urllib.error.HTTPError) as not_mod:
+            self.request('/boot-prefetch.js',headers={'If-None-Match':etag})
+        self.assertEqual(not_mod.exception.code,304)
+        not_mod.exception.close()
+
+        # 2. Populate demo workspace v1 -> v2 (creates entities, assertions, retirements, versions, proposals)
+        with self.request('/api/demo/next',{}) as r: json.load(r)
+        self.service.jobs.join()
+        with self.request('/api/state?view=lite',headers={'X-Workspace':'demo'}) as r:
+            lite_pending=json.load(r)
+        self.assertTrue(lite_pending['lite'])
+        self.assertEqual(len(lite_pending['proposals']),1)
+        pid=lite_pending['proposals'][0]['id']
+        with self.request('/api/proposals/accept',{'id':pid},{'X-Workspace':'demo'}) as r:
+            self.assertEqual(json.load(r)['version'],1)
+
+        # 3. Lite state matches full state active model and writes sibling disk cache
+        with self.request('/api/state?view=lite',headers={'X-Workspace':'demo'}) as r:
+            lite=json.load(r)
+        with self.request('/api/state',headers={'X-Workspace':'demo'}) as r:
+            full=json.load(r)
+        self.assertEqual(lite['model']['version'],1)
+        self.assertTrue(lite['model']['packed'])
+        self.assertEqual(lite['version_count'],1)
+        self.assertEqual(len(lite['proposals']),0)
+        self.assertIn(full['documents'][0]['id'],lite['accepted_doc_ids'])
+        self.assertTrue((Path(self.tmp.name)/'.ui-cache'/'demo.json.gz').exists())
+        self.assertTrue((Path(self.tmp.name)/'.ui-cache'/'demo.sig').exists())
+        # Verify active entities & active assertion count match full model
+        full_active_ents=[e for e in full['model']['entities'] if e['id']==e['canonical_id'] and not e.get('inactive')]
+        full_active_facts=[a for a in full['model']['assertions'] if not a.get('retirement') and not a.get('suppressed')]
+        self.assertEqual(len(lite['model']['entities']),len(full_active_ents))
+        self.assertEqual(len(lite['model']['packed_assertions']),len(full_active_facts))
+        self.assertEqual(lite['model']['conflicts'],full['model']['conflicts'])
+
+        # 4. Restarting a fresh Service instance hits the disk cache cleanly, then invalidates on next commit
+        restarted=Service(self.tmp.name)
+        raw_cached,gz_cached,sig1=restarted.ui_state_bytes('demo',need_raw=True)
+        self.assertEqual(json.loads(raw_cached)['model']['version'],1)
+        with self.request('/api/demo/next',{}) as r: json.load(r)
+        self.service.jobs.join()
+        with self.request('/api/state?view=lite',headers={'X-Workspace':'demo'}) as r:
+            lite2=json.load(r)
+        self.assertEqual(len(lite2['proposals']),1)
+        with self.request('/api/proposals/accept',{'id':lite2['proposals'][0]['id']},{'X-Workspace':'demo'}) as r:
+            self.assertEqual(json.load(r)['version'],2)
+        raw_after,_,sig2=restarted.ui_state_bytes('demo',need_raw=True)
+        self.assertNotEqual(sig1,sig2)
+        self.assertEqual(json.loads(raw_after)['model']['version'],2)
+
+        # 5. Lazy curation & surgical audit endpoints
+        with self.request('/api/curation?tab=history',headers={'X-Workspace':'demo'}) as r:
+            hist=json.load(r)
+            self.assertEqual(len(hist['versions']),2)
+            self.assertTrue(hist['proposal_docs'])
+        with self.request('/api/curation?tab=review',headers={'X-Workspace':'demo'}) as r:
+            rev=json.load(r)
+            self.assertEqual(len(rev['proposals']),2)
+            self.assertGreaterEqual(len(rev['runs']),2)
+        with self.request('/api/curation?tab=corrections',headers={'X-Workspace':'demo'}) as r:
+            corr=json.load(r)
+            self.assertIn('aliases',corr)
+            self.assertIn('inactive_or_merged',corr)
+        eid=lite['model']['entities'][0]['id']
+        with self.request('/api/entity-audit?id='+eid,headers={'X-Workspace':'demo'}) as r:
+            audit=json.load(r)
+            self.assertEqual(audit['entity_id'],eid)
+            self.assertIn('provenance',audit)
+            self.assertIn('retired_assertions',audit)
+        aid=full['model']['assertions'][0]['id']
+        with self.request('/api/assertion?id='+aid,headers={'X-Workspace':'demo'}) as r:
+            self.assertEqual(json.load(r)['id'],aid)
+        okey=full['model']['ontology'][0]['key']
+        with self.request('/api/concept-provenance?key='+okey,headers={'X-Workspace':'demo'}) as r:
+            self.assertEqual(json.load(r)['key'],okey)
+
+    def test_launcher_port_probe_detects_bound_and_free_ports(self):
+        from chp.launcher import _port_open
+        self.assertTrue(_port_open('127.0.0.1',self.port))
+        # Find an unused ephemeral port then verify _port_open returns False quickly
+        import socket
+        s=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+        s.bind(('127.0.0.1',0))
+        free_port=s.getsockname()[1]
+        s.close()
+        self.assertFalse(_port_open('127.0.0.1',free_port))
+
 if __name__=='__main__':unittest.main()

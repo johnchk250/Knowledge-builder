@@ -2,6 +2,7 @@
 import json
 import os
 import signal
+import socket
 import subprocess
 import time
 import urllib.error
@@ -13,7 +14,22 @@ ROOT=Path(__file__).resolve().parent.parent
 URL='http://127.0.0.1:8765/api/bootstrap'
 
 
+def _port_open(host='127.0.0.1',port=8765):
+    """Fast loopback occupancy probe (<1 ms on Windows instead of waiting ~1 s for TCP SYN timeout)."""
+    sock=socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+    try:
+        if os.name=='nt' and hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
+            sock.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+        sock.bind((host,port))
+        return False
+    except OSError:
+        return True
+    finally:
+        sock.close()
+
+
 def _bootstrap():
+    if not _port_open(): return None
     try:
         with urllib.request.urlopen(URL,timeout=.8) as response:
             data=json.load(response)

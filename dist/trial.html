@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Maitree CHP — Continuum Studio (Trial)</title>
+  <link rel="stylesheet" href="/trial/studio.css">
+  <script src="/boot-prefetch.js" async></script>
+</head>
+<body>
+<div class="ct-shell">
+  <aside class="ct-rail" aria-label="Continuum Studio Workspaces">
+    <a class="ct-brand" href="#studio" title="Maitree 2×660 MW CHP — Continuum Studio">
+      <span class="ct-brand-mark">CHP</span>
+      <span class="ct-brand-tag">TRIAL</span>
+    </a>
+
+    <nav class="ct-rail-nav" aria-label="Primary Modes">
+      <button type="button" class="ct-rail-btn is-active" data-mode="studio" data-tip="Plant Studio (3D Campus · Transit · Elevation · Z3)">
+        <span class="ct-rail-ico" data-icon="studio"></span>
+        <span class="ct-rail-lbl">Studio</span>
+      </button>
+      <button type="button" class="ct-rail-btn" data-mode="ops" data-tip="Shift &amp; Fault Triage">
+        <span class="ct-rail-ico" data-icon="triage"></span>
+        <b class="ct-rail-badge is-amber" id="ct-badge-ops"></b>
+        <span class="ct-rail-lbl">Shift</span>
+      </button>
+      <button type="button" class="ct-rail-btn" data-mode="vault" data-tip="Drawing Vault &amp; CAD Pin Browser">
+        <span class="ct-rail-ico" data-icon="cad"></span>
+        <b class="ct-rail-badge" id="ct-badge-docs"></b>
+        <span class="ct-rail-lbl">Vault</span>
+      </button>
+      <button type="button" class="ct-rail-btn" data-mode="govern" data-tip="Governance &amp; Conflict Comparator">
+        <span class="ct-rail-ico" data-icon="conflict"></span>
+        <b class="ct-rail-badge is-blue" id="ct-badge-govern"></b>
+        <span class="ct-rail-lbl">Govern</span>
+      </button>
+    </nav>
+
+    <div class="ct-rail-bottom">
+      <button type="button" id="ct-open-cmd" class="ct-rail-btn" data-tip="Omni-Command Palette (Ctrl+K / ⌘K)" aria-label="Open Command Palette">
+        <span class="ct-rail-ico" data-icon="search"></span>
+        <span class="ct-rail-lbl">⌘K</span>
+      </button>
+      <button type="button" id="ct-theme-btn" class="ct-rail-btn" data-tip="Toggle OLED Dark / Drafting Vellum" aria-label="Toggle Theme">
+        <span class="ct-rail-ico" id="ct-theme-ico" data-icon="sun"></span>
+        <span class="ct-rail-lbl" id="ct-theme-lbl">Vellum</span>
+      </button>
+      <button type="button" id="ct-ws-btn" class="ct-rail-btn" data-tip="Switch Plant / Offline Demo" aria-label="Switch Workspace">
+        <span class="ct-rail-ico" data-icon="layers"></span>
+        <span class="ct-rail-lbl" id="ct-ws-lbl">Plant</span>
+      </button>
+      <a id="ct-classic-link" class="ct-rail-btn ct-rail-classic" href="/" data-tip="Return to Classic Studio" aria-label="Return to Classic Studio">
+        <span class="ct-rail-ico" data-icon="classic"></span>
+        <span class="ct-rail-lbl">Classic</span>
+      </a>
+      <div class="ct-rail-ver" id="ct-ver-chip" title="Cryptographically verified SQLite model version">v0</div>
+    </div>
+  </aside>
+
+  <main id="ct-app" class="ct-main" tabindex="-1">
+    <div class="ct-boot">
+      <div class="ct-boot-card">
+        <div class="ct-spinner"></div>
+        <h1>Compiling Maitree CHP Continuum…</h1>
+        <p>Loading canonical SQLite knowledge graph, 5-discipline topology, and 3D campus geometry.</p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<dialog id="ct-cmd" class="ct-cmd" aria-label="Global Omni-Search">
+  <div class="ct-cmd-head">
+    <span class="ct-cmd-ico" data-icon="search"></span>
+    <input id="ct-cmd-input" type="search" autocomplete="off" placeholder="Jump to any tag, drawing, conflict (c:), blast radius (b:MCC-2), or route (s:)…">
+    <button type="button" id="ct-cmd-close" class="ct-icon-btn" aria-label="Close palette">×</button>
+  </div>
+  <div class="ct-cmd-hints">
+    <span><b>tag</b> fly in 3D</span>
+    <span><b>b:tag</b> blast radius X-Ray</span>
+    <span><b>c:</b> compare conflicts</span>
+    <span><b>d:text</b> drawing vault</span>
+    <span><b>s:</b> dual-stream routes</span>
+    <span class="ct-cmd-kbd">↑↓ move · ↵ open · Esc close</span>
+  </div>
+  <div id="ct-cmd-results" class="ct-cmd-results" role="listbox"></div>
+</dialog>
+
+<dialog id="ct-dialog" class="ct-dialog" aria-label="Studio Modal">
+  <div class="ct-dialog-top">
+    <h2 id="ct-dialog-title"></h2>
+    <button type="button" id="ct-dialog-close" class="ct-icon-btn" aria-label="Close dialog">×</button>
+  </div>
+  <div id="ct-dialog-body" class="ct-dialog-body"></div>
+</dialog>
+
+<div id="ct-toast" role="status" aria-live="polite"></div>
+
+<script src="/plant-model.js" defer></script>
+<script src="/plant-scene-model.js" defer></script>
+<script src="/plant-scene.js" defer></script>
+<script src="/trial/icons.js" defer></script>
+<script src="/trial/spatial-compiler.js" defer></script>
+<script src="/trial/webgl-world.js" defer></script>
+<script src="/trial/equipment-3d.js" defer></script>
+<script src="/trial/transit-elevation.js" defer></script>
+<script src="/trial/circuit-views.js" defer></script>
+<script src="/trial/cad-loupe.js" defer></script>
+<script src="/trial/workspaces.js" defer></script>
+<script src="/trial/studio-app.js" defer></script>
+</body>
+</html>

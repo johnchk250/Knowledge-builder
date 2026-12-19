@@ -9,6 +9,7 @@ output/
 dist/*
 # These browser files are source: the local server serves them without a build.
 !dist/index.html
+!dist/boot-prefetch.js
 !dist/app.js
 !dist/style.css
 !dist/operations-ui.js
@@ -18,6 +19,9 @@ dist/*
 !dist/plant-scene-model.js
 !dist/plant-scene.js
 !dist/plant-scene.css
+!dist/trial.html
+!dist/trial/
+!dist/trial/*
 build/
 *.egg-info/
 

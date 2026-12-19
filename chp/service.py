@@ -1,11 +1,16 @@
 import base64
+import contextlib
+import gzip
 import hashlib
 import json
+import os
 import queue
 import threading
 import time
 from pathlib import Path
-from .store import Store, uid, now, dumps, fast_loads
+from .store import Store, uid, now, dumps, fast_dumps, fast_loads
+
+UI_CACHE_FORMAT = 1
 from .ingest import ingest, save_bytes
 from .patches import PATCH_GUIDE, validate, commit, visual_evidence_for_run
 from .providers import APIProvider, SessionProvider, DEFAULTS, KEY_ENVS, SESSION_PROVIDERS, discover_session_models
@@ -26,6 +31,9 @@ class Service:
         self.jobs=queue.Queue()
         self.model_cache={}
         self._state_cache={}
+        self._ui_cache={}
+        self._ui_locks={name:threading.Lock() for name in ['plant','demo']}
+        self._cache_dir=self.root/'.ui-cache'
         for store in self.stores.values():
             understanding.initialize(store)
             legacy_assets.initialize(store)
@@ -95,14 +103,77 @@ class Service:
         cached_sig = getattr(store, '_last_stat_sig', None)
         if cached_sig and cached_sig[0] == mtime_key:
             return cached_sig[1]
-        sig_row = store.rows("SELECT (SELECT value FROM meta WHERE key='version') ver, (SELECT max(revision) FROM context_revisions) u_rev, (SELECT count(*) FROM documents) doc_n, (SELECT count(*) FROM proposals) prop_n, (SELECT count(*) FROM proposals WHERE status='pending') pend_n, (SELECT count(*) FROM proposal_edits) edit_n, (SELECT count(*) FROM operational_events) evt_n, (SELECT count(*) FROM context_suggestions) sug_n, (SELECT count(*) FROM context_decisions) dec_n")[0]
-        active_runs = tuple(
-            (r['id'], r['status'], r['progress'], r['error'])
-            for r in store.rows("SELECT id,status,progress,error FROM runs WHERE status IN ('queued','running') ORDER BY created DESC")
-        )
-        full_sig = (mtime_key, tuple(sig_row.values()), active_runs)
+        with contextlib.closing(store.connect()) as db:
+            sig_row = store.rows("""SELECT
+                (SELECT value FROM meta WHERE key='version') ver,
+                (SELECT hash FROM versions WHERE version=(SELECT CAST(value AS INTEGER) FROM meta WHERE key='version')) ver_hash,
+                (SELECT max(revision) FROM context_revisions) u_rev,
+                (SELECT count(*) FROM documents) doc_n,
+                (SELECT max(created) FROM documents) doc_max,
+                (SELECT count(*) FROM evidence) ev_n,
+                (SELECT count(*) FROM proposals) prop_n,
+                (SELECT count(*) FROM proposals WHERE status='pending') pend_n,
+                (SELECT count(*) FROM proposals WHERE status='accepted') acc_n,
+                (SELECT count(*) FROM proposals WHERE status='rejected') rej_n,
+                (SELECT max(created) FROM proposals) prop_max,
+                (SELECT count(*) FROM proposal_edits) edit_n,
+                (SELECT count(*) FROM operational_events) evt_n,
+                (SELECT count(*) FROM context_suggestions) sug_n,
+                (SELECT count(*) FROM context_decisions) dec_n,
+                (SELECT count(*) FROM runs) run_n,
+                (SELECT max(created) FROM runs) run_max,
+                (SELECT count(*) FROM runs WHERE status='complete') run_done_n""", (), db)[0]
+            active_runs = tuple(
+                (r['id'], r['status'], r['progress'], r['error'])
+                for r in store.rows("SELECT id,status,progress,error FROM runs WHERE status IN ('queued','running') ORDER BY created DESC", (), db)
+            )
+        content_sig = (tuple(sig_row.values()), active_runs)
+        full_sig = (mtime_key, content_sig)
         store._last_stat_sig = (mtime_key, full_sig)
         return full_sig
+
+    def _build_proposals_list(self, store):
+        full_rows = store.rows('''
+            SELECT id, run_id, document_id, base_version, body, status, findings, created, decision
+            FROM proposals
+            WHERE status='pending' OR id IN (SELECT id FROM proposals ORDER BY created DESC LIMIT 25)
+            ORDER BY created DESC
+        ''')
+        full_by_id = {r['id']: r for r in full_rows}
+        meta_rows = store.rows('''
+            SELECT id, run_id, document_id, base_version, status, created, decision,
+                   json_extract(body, '$.summary') AS summary,
+                   json_array_length(body, '$.operations') AS operation_count
+            FROM proposals
+            ORDER BY created DESC
+        ''')
+        proposals=[]
+        empty_findings={'errors':[],'warnings':[]}
+        for idx, m in enumerate(meta_rows):
+            pid = m['id']
+            if m['status'] == 'pending' or idx < 25:
+                p = full_by_id.get(pid)
+                if p is None:
+                    p = store.rows('SELECT * FROM proposals WHERE id=?', (pid,))[0]
+                body = fast_loads(p['body'])
+                ops = body.get('operations') or []
+                proposals.append({**p, 'body': body, 'operation_count': len(ops), 'findings': fast_loads(p['findings'])})
+            else:
+                op_count = m['operation_count'] if m['operation_count'] is not None else 0
+                proposals.append({
+                    'id': pid,
+                    'run_id': m['run_id'],
+                    'document_id': m['document_id'],
+                    'base_version': m['base_version'],
+                    'body': {'summary': m['summary'] or '', 'operations': []},
+                    'status': m['status'],
+                    'findings': empty_findings,
+                    'created': m['created'],
+                    'decision': m['decision'],
+                    'operation_count': op_count,
+                    'trimmed': True,
+                })
+        return proposals
 
     def state(self, workspace):
         store=self.store(workspace)
@@ -115,49 +186,7 @@ class Service:
         for row in store.rows("SELECT run_id,json_extract(response,'$.intake_assessment') assessment FROM run_steps WHERE stage='propose' AND json_type(response,'$.intake_assessment')='object'"):
             intakes.setdefault(row['run_id'],[]).append(fast_loads(row['assessment']))
         model=store.model()
-
-        # Fetch full body ONLY for pending proposals and the 25 most recent proposals;
-        # for older historical proposals, extract summary & operation_count directly in SQLite!
-        full_rows = store.rows('''
-            SELECT id, run_id, document_id, base_version, body, status, findings, created, decision
-            FROM proposals
-            WHERE status='pending' OR id IN (SELECT id FROM proposals ORDER BY created DESC LIMIT 25)
-            ORDER BY created DESC
-        ''')
-        full_by_id = {r['id']: r for r in full_rows}
-        meta_rows = store.rows('''
-            SELECT id, run_id, document_id, base_version, status, findings, created, decision,
-                   json_extract(body, '$.summary') AS summary,
-                   json_array_length(body, '$.operations') AS operation_count
-            FROM proposals
-            ORDER BY created DESC
-        ''')
-        proposals=[]
-        for idx, m in enumerate(meta_rows):
-            pid = m['id']
-            findings = fast_loads(m['findings'])
-            if m['status'] == 'pending' or idx < 25:
-                p = full_by_id.get(pid)
-                if p is None:
-                    p = store.rows('SELECT * FROM proposals WHERE id=?', (pid,))[0]
-                body = fast_loads(p['body'])
-                ops = body.get('operations') or []
-                proposals.append({**p, 'body': body, 'operation_count': len(ops), 'findings': findings})
-            else:
-                op_count = m['operation_count'] if m['operation_count'] is not None else 0
-                proposals.append({
-                    'id': pid,
-                    'run_id': m['run_id'],
-                    'document_id': m['document_id'],
-                    'base_version': m['base_version'],
-                    'body': {'summary': m['summary'] or '', 'operations': []},
-                    'status': m['status'],
-                    'findings': findings,
-                    'created': m['created'],
-                    'decision': m['decision'],
-                    'operation_count': op_count,
-                    'trimmed': True,
-                })
+        proposals=self._build_proposals_list(store)
 
         res = {'workspace':workspace,'model':model,'understanding':understanding.state(store),'events':operating_model.events(store,model=model), 'intake_policy':usage_intake.POLICY,'intakes':intakes,
                'evidence_index':store.rows('SELECT id,document_id,page,locator FROM evidence ORDER BY document_id,page'),
@@ -167,6 +196,152 @@ class Service:
                'versions':store.rows('SELECT version,proposal_id,created,summary,hash FROM versions ORDER BY version DESC')}
         self._state_cache[workspace] = (sig, res)
         return res
+
+    def ui_state_bytes(self, workspace, need_raw=False):
+        """Return (raw_bytes_or_None, gz_bytes, sig_hash) for the compact UI startup payload, backed by memory + sibling disk cache."""
+        store = self.store(workspace)
+        lock = self._ui_locks.setdefault(workspace, threading.Lock())
+        with lock:
+            full_sig = self._state_signature(store)
+            cached = self._ui_cache.get(workspace)
+            if cached and cached[0] == full_sig:
+                raw_b, gz_b, sig_hash = cached[1], cached[2], cached[3]
+                if need_raw and raw_b is None:
+                    raw_b = gzip.decompress(gz_b)
+                    self._ui_cache[workspace] = (full_sig, raw_b, gz_b, sig_hash)
+                return raw_b, gz_b, sig_hash
+
+            content_sig = full_sig[1]
+            active_runs_sig = content_sig[1]
+            sig_hash = hashlib.sha256(fast_dumps([UI_CACHE_FORMAT, workspace, content_sig]).encode('utf-8')).hexdigest()
+
+            sig_path = self._cache_dir / f'{workspace}.sig'
+            gz_path = self._cache_dir / f'{workspace}.json.gz'
+            if not active_runs_sig and sig_path.exists() and gz_path.exists():
+                try:
+                    stored = sig_path.read_text('ascii').strip()
+                    stored_hash, stored_len = stored.split(':', 1)
+                    if stored_hash == sig_hash and gz_path.stat().st_size == int(stored_len):
+                        gz_b = gz_path.read_bytes()
+                        if len(gz_b) == int(stored_len):
+                            raw_b = gzip.decompress(gz_b) if need_raw else None
+                            self._ui_cache[workspace] = (full_sig, raw_b, gz_b, sig_hash)
+                            return raw_b, gz_b, sig_hash
+                except (OSError, ValueError):
+                    pass
+
+            with contextlib.closing(store.connect()) as db:
+                db.execute('BEGIN')
+                model_dict, all_entities_min = store.ui_model(db=db)
+                docs = store.rows('SELECT d.*, coalesce(ec.cnt, 0) evidence_count FROM documents d LEFT JOIN (SELECT document_id, count(*) cnt FROM evidence GROUP BY document_id) ec ON ec.document_id=d.id ORDER BY d.created DESC', (), db)
+                doc_idx_map = {d['id']: i for i, d in enumerate(docs)}
+                cur = db.cursor()
+                cur.row_factory = None
+                cur.execute('SELECT id, document_id, page, locator FROM evidence ORDER BY document_id, page')
+                packed_evidence_index = [
+                    [ev_id, doc_idx_map.get(doc_id, doc_id), page, locator]
+                    for ev_id, doc_id, page, locator in cur.fetchall()
+                ]
+                pending_raw = store.rows("SELECT id, run_id, document_id, base_version, body, status, findings, created, decision FROM proposals WHERE status='pending' ORDER BY created DESC", (), db)
+                pending_props = []
+                for p in pending_raw:
+                    body = fast_loads(p['body'])
+                    ops = body.get('operations') or []
+                    pending_props.append({**p, 'body': body, 'operation_count': len(ops), 'findings': fast_loads(p['findings'])})
+                accepted_doc_ids = [r[0] for r in cur.execute("SELECT DISTINCT document_id FROM proposals WHERE status='accepted'").fetchall()]
+                active_runs = store.rows("SELECT * FROM runs WHERE status IN ('queued','running') ORDER BY created DESC", (), db)
+                latest_run_by_doc = {}
+                for rid, doc_id, rstatus, rprog, rerr in cur.execute("SELECT id, document_id, status, progress, error FROM runs ORDER BY created DESC").fetchall():
+                    if doc_id not in latest_run_by_doc:
+                        latest_run_by_doc[doc_id] = {'id': rid, 'document_id': doc_id, 'status': rstatus, 'progress': rprog, 'error': rerr}
+                latest_vers = list(reversed(store.rows('SELECT version,proposal_id,created,summary,hash FROM versions ORDER BY version DESC LIMIT 35', (), db)))
+                version_count = cur.execute('SELECT count(*) FROM versions').fetchone()[0]
+
+            events_list = operating_model.events(store, model={'version': model_dict['version'], 'entities': all_entities_min})
+            payload = {
+                'workspace': workspace,
+                'lite': True,
+                'model': model_dict,
+                'understanding': understanding.state(store),
+                'events': events_list,
+                'intake_policy': usage_intake.POLICY,
+                'intakes': {},
+                'packed_evidence_index': packed_evidence_index,
+                'evidence_index': [],
+                'documents': docs,
+                'proposals': pending_props,
+                'accepted_doc_ids': accepted_doc_ids,
+                'latest_run_by_doc': latest_run_by_doc,
+                'runs': active_runs,
+                'versions': latest_vers,
+                'version_count': version_count,
+            }
+            raw_b = fast_dumps(payload).encode('utf-8')
+            gz_b = gzip.compress(raw_b, compresslevel=1)
+            self._ui_cache[workspace] = (full_sig, raw_b, gz_b, sig_hash)
+
+            if not active_runs_sig:
+                try:
+                    self._cache_dir.mkdir(parents=True, exist_ok=True)
+                    gz_tmp = self._cache_dir / f'{workspace}.json.gz.tmp.{os.getpid()}'
+                    sig_tmp = self._cache_dir / f'{workspace}.sig.tmp.{os.getpid()}'
+                    gz_tmp.write_bytes(gz_b)
+                    gz_tmp.replace(gz_path)
+                    sig_tmp.write_text(f'{sig_hash}:{len(gz_b)}', encoding='ascii')
+                    sig_tmp.replace(sig_path)
+                except OSError:
+                    pass
+            return raw_b, gz_b, sig_hash
+
+    def prewarm_ui(self, workspace='plant'):
+        try:
+            self.ui_state_bytes(workspace)
+        except Exception:
+            pass
+
+    def curation_tab(self, workspace, tab):
+        """Lightweight on-demand payloads for heavy curation tabs (#history, #review, #corrections)."""
+        store = self.store(workspace)
+        if tab == 'history':
+            with contextlib.closing(store.connect()) as db:
+                versions = store.rows('SELECT version,proposal_id,created,summary,hash FROM versions ORDER BY version DESC', (), db)
+                cur = db.cursor()
+                cur.row_factory = None
+                proposal_docs = {pid: did for pid, did in cur.execute('SELECT id, document_id FROM proposals').fetchall()}
+            return {'tab': 'history', 'versions': versions, 'proposal_docs': proposal_docs}
+        if tab == 'review':
+            intakes = {}
+            for row in store.rows("SELECT run_id,json_extract(response,'$.intake_assessment') assessment FROM run_steps WHERE stage='propose' AND json_type(response,'$.intake_assessment')='object'"):
+                intakes.setdefault(row['run_id'], []).append(fast_loads(row['assessment']))
+            proposals = self._build_proposals_list(store)
+            runs = store.rows('SELECT * FROM runs ORDER BY created DESC')
+            return {'tab': 'review', 'proposals': proposals, 'runs': runs, 'intakes': intakes}
+        if tab == 'corrections':
+            with contextlib.closing(store.connect()) as db:
+                db.execute('BEGIN')
+                cur_v = store.version(db)
+                merges, inactive, retracted = operating_model.identity_state(store, cur_v, db)
+                redirects = {r['source']: r['target'] for r in merges}
+                def resolve(eid):
+                    seen = set()
+                    while eid in redirects:
+                        if eid in seen: break
+                        seen.add(eid)
+                        eid = redirects[eid]
+                    return eid
+                aliases = store.rows('SELECT id, entity_id, alias, normalized, created_version FROM aliases', (), db)
+                for a in aliases:
+                    a['retracted'] = a['id'] in retracted
+                    a['canonical_entity'] = resolve(a['entity_id'])
+                entities = store.rows('SELECT id, label FROM entities', (), db)
+                inactive_or_merged = []
+                for e in entities:
+                    cid = resolve(e['id'])
+                    inact = cid in inactive or e['id'] in inactive
+                    if inact or cid != e['id']:
+                        inactive_or_merged.append({'id': e['id'], 'label': e['label'], 'inactive': inact, 'canonical_id': cid})
+            return {'tab': 'corrections', 'aliases': aliases, 'inactive_or_merged': inactive_or_merged}
+        raise ValueError('Unknown curation tab')
 
     def transmission(self,workspace,doc_id):
         store=self.store(workspace)

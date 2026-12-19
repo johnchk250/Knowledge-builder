@@ -19,9 +19,21 @@ from .patches import commit
 from .service import Service
 from . import understanding
 from . import operating_model, usage_intake
-from .store import dumps
+from .store import dumps, fast_dumps
 
 STATIC=Path(__file__).resolve().parent.parent/'dist'
+TRIAL_ASSETS={
+    '/trial/studio.css':'text/css; charset=utf-8',
+    '/trial/icons.js':'application/javascript; charset=utf-8',
+    '/trial/spatial-compiler.js':'application/javascript; charset=utf-8',
+    '/trial/webgl-world.js':'application/javascript; charset=utf-8',
+    '/trial/equipment-3d.js':'application/javascript; charset=utf-8',
+    '/trial/transit-elevation.js':'application/javascript; charset=utf-8',
+    '/trial/circuit-views.js':'application/javascript; charset=utf-8',
+    '/trial/cad-loupe.js':'application/javascript; charset=utf-8',
+    '/trial/workspaces.js':'application/javascript; charset=utf-8',
+    '/trial/studio-app.js':'application/javascript; charset=utf-8',
+}
 CLIENT_CLOSE_GRACE=4.0
 CLIENT_LEASE_PING=0.5
 CLIENT_STARTUP_GRACE=20.0
@@ -32,6 +44,7 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
     lifecycle_lock=threading.Lock()
     lifecycle={'timer':None,'clients':set()}
     payload_cache={}
+    static_cache={}
 
     def cancel_close():
         with lifecycle_lock:
@@ -62,15 +75,17 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
         if not remaining: schedule_close(server)
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version='HTTP/1.1'
+        disable_nagle_algorithm=True
         def log_message(self,fmt,*args):
             # No request query strings, document names, headers or payloads in console logs.
             pass
 
-        def begin_response(self,status,length,content_type,extra=None):
+        def begin_response(self,status,length,content_type,extra=None,cache_control='no-store'):
             self.send_response(status)
-            self.send_header('Content-Type',content_type)
-            self.send_header('Content-Length',str(length))
-            self.send_header('Cache-Control','no-store')
+            if content_type: self.send_header('Content-Type',content_type)
+            if length is not None: self.send_header('Content-Length',str(length))
+            self.send_header('Cache-Control',cache_control)
             self.send_header('X-Content-Type-Options','nosniff')
             self.send_header('Referrer-Policy','no-referrer')
             self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
@@ -85,7 +100,7 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                 if cached and cached[0] is data:
                     raw_bytes, gz_bytes = cached[1], cached[2]
                 else:
-                    raw_bytes = dumps(data).encode('utf-8')
+                    raw_bytes = fast_dumps(data).encode('utf-8')
                     gz_bytes = gzip.compress(raw_bytes, compresslevel=1) if len(raw_bytes) >= 8192 else None
                     payload_cache[cache_slot] = (data, raw_bytes, gz_bytes)
                 if accepts_gzip and gz_bytes is not None:
@@ -94,11 +109,49 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                 else:
                     data = raw_bytes
             else:
-                if not isinstance(data,bytes): data=dumps(data).encode('utf-8')
+                if not isinstance(data,bytes): data=fast_dumps(data).encode('utf-8')
                 if accepts_gzip and len(data) >= 8192 and content_type.startswith(('application/json', 'text/', 'application/javascript', 'image/svg+xml')):
                     data = gzip.compress(data, compresslevel=1)
                     extra_headers['Content-Encoding'] = 'gzip'
             self.begin_response(status,len(data),content_type,extra_headers)
+            try: self.wfile.write(data)
+            except (BrokenPipeError,ConnectionResetError): pass
+
+        def send_static(self,file_path,content_type):
+            st = file_path.stat()
+            sig = (st.st_mtime_ns, st.st_size)
+            key = str(file_path)
+            cached = static_cache.get(key)
+            if cached and cached[0] == sig:
+                etag, raw_bytes, gz_bytes = cached[1], cached[2], cached[3]
+            else:
+                etag = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+                raw_bytes = file_path.read_bytes()
+                gz_bytes = gzip.compress(raw_bytes, compresslevel=1) if len(raw_bytes) >= 1024 else None
+                static_cache[key] = (sig, etag, raw_bytes, gz_bytes)
+            if self.headers.get('If-None-Match') == etag:
+                self.begin_response(304, None, None, {'ETag': etag, 'Vary': 'Accept-Encoding'}, cache_control='no-cache')
+                return
+            accepts_gzip = 'gzip' in self.headers.get('Accept-Encoding', '')
+            extra_headers = {'ETag': etag, 'Vary': 'Accept-Encoding'}
+            if accepts_gzip and gz_bytes is not None:
+                data = gz_bytes
+                extra_headers['Content-Encoding'] = 'gzip'
+            else:
+                data = raw_bytes
+            self.begin_response(200, len(data), content_type, extra_headers, cache_control='no-cache')
+            try: self.wfile.write(data)
+            except (BrokenPipeError,ConnectionResetError): pass
+
+        def send_precompressed(self,raw_bytes,gz_bytes,content_type='application/json; charset=utf-8',extra=None):
+            accepts_gzip = 'gzip' in self.headers.get('Accept-Encoding', '')
+            extra_headers = dict(extra or {})
+            if accepts_gzip and gz_bytes is not None:
+                data = gz_bytes
+                extra_headers['Content-Encoding'] = 'gzip'
+            else:
+                data = raw_bytes if raw_bytes is not None else gzip.decompress(gz_bytes)
+            self.begin_response(200, len(data), content_type, extra_headers)
             try: self.wfile.write(data)
             except (BrokenPipeError,ConnectionResetError): pass
 
@@ -143,19 +196,29 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                 if not write:
                     if path=='/favicon.ico': return self.send(200,FAVICON_SVG,'image/svg+xml')
                     if path=='/api/bootstrap': return self.send(200,{'token':token,'settings':service.settings()})
-                    if path=='/api/state': return self.send(200,service.state(workspace),cache_slot=('state',workspace))
+                    if path=='/api/state':
+                        if query.get('view',[''])[0]=='lite':
+                            accepts_gzip='gzip' in self.headers.get('Accept-Encoding','')
+                            raw_b,gz_b,_=service.ui_state_bytes(workspace,need_raw=not accepts_gzip)
+                            return self.send_precompressed(raw_b,gz_b)
+                        return self.send(200,service.state(workspace),cache_slot=('state',workspace))
+                    if path=='/api/curation': return self.send(200,service.curation_tab(workspace,query.get('tab',[''])[0]))
+                    if path=='/api/entity-audit': return self.send(200,store.entity_audit(query.get('id',[''])[0]))
+                    if path=='/api/assertion': return self.send(200,store.single_assertion(query.get('id',[''])[0]))
+                    if path=='/api/concept-provenance': return self.send(200,store.concept_provenance(query.get('key',[''])[0]))
                     if path=='/api/proposal': return self.send(200,service.proposal(workspace,query.get('id',[''])[0]))
                     if path=='/api/search': return self.send(200,usage_intake.search_sources(store,query.get('q',[''])[0]))
                     if path=='/api/events': return self.send(200,operating_model.events(store,query.get('equipment',[None])[0],query.get('version',[None])[0]))
                     if path=='/api/migration': return self.send(200,operating_model.migration_report(store))
                     if path=='/api/network': return self.send(200,operating_model.trace(store,query.get('equipment',[''])[0],query.get('network',['material'])[0],query.get('direction',['upstream'])[0],query.get('condition',[''])[0],query.get('as_of',[None])[0],query.get('follow_all',['0'])[0]=='1'))
                     if path=='/api/revision':
-                        return self.send(200,{'version':store.version(),'understanding':understanding.current(store)['revision'],
-                            'memory_queue':store.rows('SELECT (SELECT count(*) FROM context_suggestions) suggestions,(SELECT count(*) FROM context_decisions) decisions')[0],
-                            'documents':store.rows('SELECT count(*) n FROM documents')[0]['n'],
-                            'proposals':store.rows('SELECT count(*) n,max(created) latest,max(decision) decision FROM proposals')[0],
-                            'edits':store.rows('SELECT count(*) n FROM proposal_edits')[0]['n'],
-                            'runs':store.rows('SELECT id,status,progress,error FROM runs ORDER BY created DESC LIMIT 10')})
+                        with contextlib.closing(store.connect()) as db:
+                            return self.send(200,{'version':store.version(db),'understanding':understanding.current(store,db)['revision'],
+                                'memory_queue':store.rows('SELECT (SELECT count(*) FROM context_suggestions) suggestions,(SELECT count(*) FROM context_decisions) decisions',(),db)[0],
+                                'documents':store.rows('SELECT count(*) n FROM documents',(),db)[0]['n'],
+                                'proposals':store.rows("SELECT (SELECT count(*) FROM proposals) n,(SELECT max(created) FROM proposals) latest,(SELECT count(*) FROM proposals WHERE status='pending') pending,(SELECT count(*) FROM proposals WHERE status='accepted') accepted,(SELECT count(*) FROM proposals WHERE status='rejected') rejected",(),db)[0],
+                                'edits':store.rows('SELECT count(*) n FROM proposal_edits',(),db)[0]['n'],
+                                'runs':store.rows('SELECT id,status,progress,error FROM runs ORDER BY created DESC LIMIT 10',(),db)})
                     if path=='/api/understanding/history':
                         rows=store.rows('SELECT * FROM context_revisions WHERE revision=?',(query.get('revision',[''])[0],))
                         if not rows: raise ValueError('Understanding revision not found')
@@ -204,9 +267,15 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                         return self.send(200,detail_png(store,path.rsplit('/',1)[1],query.get('region',[''])[0]),'image/png')
                     if path.startswith('/api/run/'):
                         return self.send(200,store.rows('SELECT * FROM run_steps WHERE run_id=? ORDER BY created',(path.rsplit('/',1)[1],)))
-                    if path in ('/','/index.html','/app.js','/style.css','/operations-ui.js','/plant-model.js','/plant-explorer.js','/plant-explorer.css','/plant-scene-model.js','/plant-yard-3d.js','/plant-scene.js','/plant-scene.css'):
+                    if path in ('/','/index.html','/boot-prefetch.js','/app.js','/style.css','/operations-ui.js','/plant-model.js','/plant-explorer.js','/plant-explorer.css','/plant-scene-model.js','/plant-yard-3d.js','/plant-scene.js','/plant-scene.css'):
                         file=STATIC/('index.html' if path=='/' else path[1:])
-                        return self.send(200,file.read_bytes(),mimetypes.guess_type(str(file))[0] or 'text/plain')
+                        return self.send_static(file,mimetypes.guess_type(str(file))[0] or 'text/plain')
+                    if path in ('/trial','/trial/','/trial.html'):
+                        file=STATIC/'trial.html'
+                        return self.send_static(file,'text/html; charset=utf-8')
+                    if path in TRIAL_ASSETS:
+                        file=STATIC/path.lstrip('/')
+                        return self.send_static(file,TRIAL_ASSETS[path])
                 else:
                     if path=='/api/client/lease':
                         body=self.body()
@@ -216,9 +285,11 @@ def make_handler(service,token,port,close_grace=CLIENT_CLOSE_GRACE,lease_ping=CL
                         self.send_response(200)
                         self.send_header('Content-Type','text/event-stream; charset=utf-8')
                         self.send_header('Cache-Control','no-store')
+                        self.send_header('Connection','close')
                         self.send_header('X-Content-Type-Options','nosniff')
                         self.send_header('Referrer-Policy','no-referrer')
                         self.end_headers()
+                        self.close_connection=True
                         try:
                             while True:
                                 self.wfile.write(b': chp-client-lease\n\n');self.wfile.flush();time.sleep(lease_ping)
@@ -288,11 +359,12 @@ def main():
     handler=make_handler(service,secrets.token_urlsafe(32),args.port,keep_alive=args.keep_alive)
     server=ThreadingHTTPServer(('127.0.0.1',args.port),handler)
     server.daemon_threads=True
+    threading.Thread(target=service.prewarm_ui,args=('plant',),daemon=True).start()
     url=f'http://127.0.0.1:{args.port}'
     print(f'CHP Knowledge Builder: {url}\nData: {root}\nPress Ctrl+C to stop. API keys entered in Settings remain in memory only.',flush=True)
     if not args.no_browser:
         handler.arm_startup_shutdown(server)
-        threading.Timer(.5,lambda:webbrowser.open(url)).start()
+        threading.Timer(.05,lambda:webbrowser.open(url)).start()
     try: server.serve_forever()
     except KeyboardInterrupt: print('\nStopped. Unfinished analyses can be retried on restart.')
     finally:

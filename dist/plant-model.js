@@ -123,255 +123,258 @@
       add('Crusher House','CRH','UEE-3','UEE 3','UEE3','Secondary Screening & Crushing House','Crushing House','Coal Crusher House','Secondary Screen House');
     }
 
-    // 2. Transfer Points / Transfer Houses / Transfer Towers (UEF-1..13, TP-16..18)
-    let m=/^UEF-(\d+)$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Transfer Point TP-${n} · Transfer House ${n}`;
-      add(`TP-${n}`,`TP ${n}`,`TP${n}`,`TP-0${n}`,`Transfer Point ${n}`,`Transfer Point-${n}`,`Transfer Point TP-${n}`,`Transfer House ${n}`,`Transfer House-${n}`,`TH-${n}`,`TH ${n}`,`TH${n}`,`Transfer Tower ${n}`,`TTW-${n}`,`UEF ${n}`,`UEF${n}`,'transfer point','transfer house','transfer tower','TP','UEF','TH');
-    }
-    m=/^TP-(\d+)$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Transfer Point UEF-${n}`;
-      add(`UEF-${n}`,`UEF ${n}`,`UEF${n}`,`TP ${n}`,`TP${n}`,`Transfer Point ${n}`,`Transfer Point-${n}`,`Transfer House ${n}`,`TH-${n}`,`TH ${n}`,`TH${n}`,'transfer point','transfer house','TP','UEF');
-    }
+    // 2–12. Anchored primary equipment tag patterns (skip 25+ regexes on long descriptive child labels)
+    let m;
+    if(u.length<=28){
+      m=/^UEF-(\d+)$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Transfer Point TP-${n} · Transfer House ${n}`;
+        add(`TP-${n}`,`TP ${n}`,`TP${n}`,`TP-0${n}`,`Transfer Point ${n}`,`Transfer Point-${n}`,`Transfer Point TP-${n}`,`Transfer House ${n}`,`Transfer House-${n}`,`TH-${n}`,`TH ${n}`,`TH${n}`,`Transfer Tower ${n}`,`TTW-${n}`,`UEF ${n}`,`UEF${n}`,'transfer point','transfer house','transfer tower','TP','UEF','TH');
+      }
+      m=/^TP-(\d+)$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Transfer Point UEF-${n}`;
+        add(`UEF-${n}`,`UEF ${n}`,`UEF${n}`,`TP ${n}`,`TP${n}`,`Transfer Point ${n}`,`Transfer Point-${n}`,`Transfer House ${n}`,`TH-${n}`,`TH ${n}`,`TH${n}`,'transfer point','transfer house','TP','UEF');
+      }
 
-    // 3. Belt Conveyors (EAC-1A..13, EBA-6A..19B, LS-EAC-1)
-    m=/^(EAC|EBA)-(\d+[AB]?)$/.exec(u);
-    if(m){
-      const pref=m[1],num=m[2],numBase=num.replace(/[AB]$/,'');
-      const altPref=pref==='EAC'?'EBA':'EAC';
-      commonName=pref==='EBA'?`Belt Conveyor BCN-${num} · EAC-${num}`:`Belt Conveyor BCN-${num}`;
-      add(
-        `BCN-${num}`,`BCN ${num}`,`BCN${num}`,`BCN-${numBase}`,
-        `BC-${num}`,`BC ${num}`,`BC${num}`,`BC-${numBase}`,
-        `CONV-${num}`,`CONV ${num}`,`CONV${num}`,
-        `${altPref}-${num}`,`${altPref} ${num}`,`${altPref}${num}`,
-        `${pref} ${num}`,`${pref}${num}`,`${pref}-${numBase}`,
-        `Belt Conveyor ${num}`,`Belt Conveyor-${num}`,`Conveyor ${num}`,`Conveyor-${num}`,`Belt ${num}`,`Coal Conveyor ${num}`,
-        `Belt Conveyor ${numBase}`,`Conveyor ${numBase}`,
-        'belt conveyor','conveyor belt','coal conveyor','conveyor','belt','EAC','EBA','BCN','BC'
-      );
-    }
-    if(u==='LS-EAC-1'){
-      commonName='Limestone Belt Conveyor · BCN-LS-1';
-      add('Limestone Conveyor','Limestone Belt Conveyor','LHP Conveyor','BCN-LS-1','LS-BCN-1','LS EAC 1','LSEAC1','belt conveyor','conveyor');
-    }
+      // 3. Belt Conveyors (EAC-1A..13, EBA-6A..19B, LS-EAC-1)
+      m=/^(EAC|EBA)-(\d+[AB]?)$/.exec(u);
+      if(m){
+        const pref=m[1],num=m[2],numBase=num.replace(/[AB]$/,'');
+        const altPref=pref==='EAC'?'EBA':'EAC';
+        commonName=pref==='EBA'?`Belt Conveyor BCN-${num} · EAC-${num}`:`Belt Conveyor BCN-${num}`;
+        add(
+          `BCN-${num}`,`BCN ${num}`,`BCN${num}`,`BCN-${numBase}`,
+          `BC-${num}`,`BC ${num}`,`BC${num}`,`BC-${numBase}`,
+          `CONV-${num}`,`CONV ${num}`,`CONV${num}`,
+          `${altPref}-${num}`,`${altPref} ${num}`,`${altPref}${num}`,
+          `${pref} ${num}`,`${pref}${num}`,`${pref}-${numBase}`,
+          `Belt Conveyor ${num}`,`Belt Conveyor-${num}`,`Conveyor ${num}`,`Conveyor-${num}`,`Belt ${num}`,`Coal Conveyor ${num}`,
+          `Belt Conveyor ${numBase}`,`Conveyor ${numBase}`,
+          'belt conveyor','conveyor belt','coal conveyor','conveyor','belt','EAC','EBA','BCN','BC'
+        );
+      }
+      if(u==='LS-EAC-1'){
+        commonName='Limestone Belt Conveyor · BCN-LS-1';
+        add('Limestone Conveyor','Limestone Belt Conveyor','LHP Conveyor','BCN-LS-1','LS-BCN-1','LS EAC 1','LSEAC1','belt conveyor','conveyor');
+      }
 
-    // 4. Stockyard Drive Houses (UAX-1..4 = DH-1..4) & Tail Pulley Houses (UAX-5..8 = TPH-1..4)
-    m=/^UAX-([1-4])$/.exec(u);
-    if(m){
-      const n=Number(m[1]),convNum=5+2*n;
-      commonName=`Drive House DH-${n} (EAC-${convNum})`;
-      add(`DH-${n}`,`DH ${n}`,`DH${n}`,`Drive House ${n}`,`Drive House-${n}`,`EAC-${convNum} Drive House`,`BCN-${convNum} Drive House`,`UAX ${n}`,`UAX${n}`,'drive house','DH','UAX');
-    }
-    m=/^UAX-([5-8])$/.exec(u);
-    if(m){
-      const uNum=Number(m[1]),tphNum=uNum-4,convNum=6+2*tphNum;
-      commonName=`Tail Pulley House TPH-${tphNum} (EBA-${convNum})`;
-      add(`TPH-${tphNum}`,`TPH ${tphNum}`,`TPH${tphNum}`,`Tail Pulley House ${tphNum}`,`Tail Pulley House-${tphNum}`,`Tail House ${tphNum}`,`EBA-${convNum} Tail House`,`EAC-${convNum} Tail House`,`UAX ${uNum}`,`UAX${uNum}`,'tail pulley house','tail house','TPH','UAX');
-      if(uNum===5)add('DH-5','DH 5','DH5','Drive House 5');
-    }
+      // 4. Stockyard Drive Houses (UAX-1..4 = DH-1..4) & Tail Pulley Houses (UAX-5..8 = TPH-1..4)
+      m=/^UAX-([1-4])$/.exec(u);
+      if(m){
+        const n=Number(m[1]),convNum=5+2*n;
+        commonName=`Drive House DH-${n} (EAC-${convNum})`;
+        add(`DH-${n}`,`DH ${n}`,`DH${n}`,`Drive House ${n}`,`Drive House-${n}`,`EAC-${convNum} Drive House`,`BCN-${convNum} Drive House`,`UAX ${n}`,`UAX${n}`,'drive house','DH','UAX');
+      }
+      m=/^UAX-([5-8])$/.exec(u);
+      if(m){
+        const uNum=Number(m[1]),tphNum=uNum-4,convNum=6+2*tphNum;
+        commonName=`Tail Pulley House TPH-${tphNum} (EBA-${convNum})`;
+        add(`TPH-${tphNum}`,`TPH ${tphNum}`,`TPH${tphNum}`,`Tail Pulley House ${tphNum}`,`Tail Pulley House-${tphNum}`,`Tail House ${tphNum}`,`EBA-${convNum} Tail House`,`EAC-${convNum} Tail House`,`UAX ${uNum}`,`UAX${uNum}`,'tail pulley house','tail house','TPH','UAX');
+        if(uNum===5)add('DH-5','DH 5','DH5','Drive House 5');
+      }
 
-    // 5. Stockpile Sheds (UEB-1..4), Stockpiles (EAE-1..4), & Yards (Coal Yard 1..4)
-    m=/^UEB-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Stockpile Cover Shed ${n}`;
-      add(`Stockpile Shed ${n}`,`Cover Shed ${n}`,`Coal Shed ${n}`,`Storage Shed ${n}`,`Yard ${n} Shed`,`Shed ${n}`,`CS-${n}`,`UEB ${n}`,`UEB${n}`,'stockpile shed','cover shed','coal shed','UEB');
-    }
-    m=/^EAE-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Coal Stockpile ${n}`;
-      add(`Coal Stockpile ${n}`,`Stockpile ${n}`,`Stockpile-${n}`,`Coal Pile ${n}`,`Pile ${n}`,`Yard ${n} Stockpile`,`EAE ${n}`,`EAE${n}`,'stockpile','coal pile','EAE');
-    }
-    m=/^COAL YARD ([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Stockyard Branch ${n} (EAE-${n})`;
-      add(`Yard ${n}`,`Yard-${n}`,`Stockyard ${n}`,`Coal Stockyard ${n}`,`CY-${n}`,`EAE-${n}`,'stockyard','coal yard');
-    }
+      // 5. Stockpile Sheds (UEB-1..4), Stockpiles (EAE-1..4), & Yards (Coal Yard 1..4)
+      m=/^UEB-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Stockpile Cover Shed ${n}`;
+        add(`Stockpile Shed ${n}`,`Cover Shed ${n}`,`Coal Shed ${n}`,`Storage Shed ${n}`,`Yard ${n} Shed`,`Shed ${n}`,`CS-${n}`,`UEB ${n}`,`UEB${n}`,'stockpile shed','cover shed','coal shed','UEB');
+      }
+      m=/^EAE-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Coal Stockpile ${n}`;
+        add(`Coal Stockpile ${n}`,`Stockpile ${n}`,`Stockpile-${n}`,`Coal Pile ${n}`,`Pile ${n}`,`Yard ${n} Stockpile`,`EAE ${n}`,`EAE${n}`,'stockpile','coal pile','EAE');
+      }
+      m=/^COAL YARD ([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Stockyard Branch ${n} (EAE-${n})`;
+        add(`Yard ${n}`,`Yard-${n}`,`Stockyard ${n}`,`Coal Stockyard ${n}`,`CY-${n}`,`EAE-${n}`,'stockyard','coal yard');
+      }
 
-    // 6. Stackers (EAD-1..4), Portal Reclaimers (EAF-1..4), & Ship Unloaders (Coal Ship Unloader-1..3)
-    m=/^EAD-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Coal Stacker ${n} · STK-${n}`;
-      add(`Stacker ${n}`,`Stacker-${n}`,`Coal Stacker ${n}`,`Coal Stacker-${n}`,`STK-${n}`,`STK ${n}`,`STK${n}`,`EAD ${n}`,`EAD${n}`,'stacker','coal stacker','EAD','STK');
-    }
-    m=/^EAF-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Portal Scraper Reclaimer ${n} · PSR-${n}`;
-      add(`Reclaimer ${n}`,`Reclaimer-${n}`,`Portal Reclaimer ${n}`,`Portal Scraper Reclaimer ${n}`,`Scraper Reclaimer ${n}`,`PSR-${n}`,`PSR ${n}`,`PSR${n}`,`REC-${n}`,`PR-${n}`,`EAF ${n}`,`EAF${n}`,'reclaimer','portal reclaimer','scraper reclaimer','EAF','PSR');
-    }
-    m=/^COAL SHIP UNLOADER-([123])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`SUL-${n} · Grab Ship Unloader ${n}`;
-      add(`SUL-${n}`,`SUL ${n}`,`SUL${n}`,`SU-${n}`,`SU ${n}`,`SU${n}`,`Ship Unloader ${n}`,`Ship Unloader-${n}`,`Unloader ${n}`,`Grab Unloader ${n}`,'ship unloader','unloader','SUL','SU');
-    }
+      // 6. Stackers (EAD-1..4), Portal Reclaimers (EAF-1..4), & Ship Unloaders (Coal Ship Unloader-1..3)
+      m=/^EAD-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Coal Stacker ${n} · STK-${n}`;
+        add(`Stacker ${n}`,`Stacker-${n}`,`Coal Stacker ${n}`,`Coal Stacker-${n}`,`STK-${n}`,`STK ${n}`,`STK${n}`,`EAD ${n}`,`EAD${n}`,'stacker','coal stacker','EAD','STK');
+      }
+      m=/^EAF-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Portal Scraper Reclaimer ${n} · PSR-${n}`;
+        add(`Reclaimer ${n}`,`Reclaimer-${n}`,`Portal Reclaimer ${n}`,`Portal Scraper Reclaimer ${n}`,`Scraper Reclaimer ${n}`,`PSR-${n}`,`PSR ${n}`,`PSR${n}`,`REC-${n}`,`PR-${n}`,`EAF ${n}`,`EAF${n}`,'reclaimer','portal reclaimer','scraper reclaimer','EAF','PSR');
+      }
+      m=/^COAL SHIP UNLOADER-([123])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`SUL-${n} · Grab Ship Unloader ${n}`;
+        add(`SUL-${n}`,`SUL ${n}`,`SUL${n}`,`SU-${n}`,`SU ${n}`,`SU${n}`,`Ship Unloader ${n}`,`Ship Unloader-${n}`,`Unloader ${n}`,`Grab Unloader ${n}`,'ship unloader','unloader','SUL','SU');
+      }
 
-    // 7. Blending Silos (EBB-1..2), Silo Extractors (EBE-CES-1..2), & Belt Feeders (KF-1..4)
-    m=/^EBB-([12])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Coal Blending Silo ${n} (at UEE-2 / CBSH)`;
-      add(`Coal Silo ${n}`,`Coal Silo-${n}`,`Blending Silo ${n}`,`Blending Silo-${n}`,`Silo ${n}`,`Silo-${n}`,`BS-${n}`,`CBSH Silo ${n}`,`UEE-2 Silo ${n}`,`EBB ${n}`,`EBB${n}`,'silo','coal silo','blending silo','EBB');
-    }
-    m=/^EBE-CES-([12])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Rotary Silo Extractor RE-${n} (below EBB-${n})`;
-      add(`RE-${n}`,`RE ${n}`,`RE${n}`,`CES-${n}`,`CES ${n}`,`CES${n}`,`Rotary Extractor ${n}`,`Silo Extractor ${n}`,`Coal Silo Extractor ${n}`,`Rotary Plow Extractor ${n}`,`Extractor ${n}`,`EBE-${n}`,`EBE ${n}`,'silo extractor','rotary extractor','RE','CES');
-    }
-    m=/^KF-([1-4])$/.exec(u);
-    if(m){
-      const n=Number(m[1]);
-      commonName=n<=2?`Belt Feeder ${n} (at UEE-3 / CRH)`:`Belt Feeder ${n} (BF-${n-2} at UEE-2 / CBSH)`;
-      add(`Belt Feeder ${n}`,`Belt Feeder-${n}`,`BF-${n}`,`BF ${n}`,`BF${n}`,`Feeder ${n}`,`KF ${n}`,`KF${n}`,'belt feeder','feeder','KF','BF');
-      if(n<=2)add(`Crusher House Belt Feeder ${n}`,`CRH Belt Feeder ${n}`,`UEE-3 Belt Feeder ${n}`);
-      else add(`CBSH Belt Feeder ${n-2}`,`Belt Feeder ${n-2} at CBSH`,`Silo Belt Feeder ${n}`,`UEE-2 Belt Feeder ${n}`);
-    }
+      // 7. Blending Silos (EBB-1..2), Silo Extractors (EBE-CES-1..2), & Belt Feeders (KF-1..4)
+      m=/^EBB-([12])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Coal Blending Silo ${n} (at UEE-2 / CBSH)`;
+        add(`Coal Silo ${n}`,`Coal Silo-${n}`,`Blending Silo ${n}`,`Blending Silo-${n}`,`Silo ${n}`,`Silo-${n}`,`BS-${n}`,`CBSH Silo ${n}`,`UEE-2 Silo ${n}`,`EBB ${n}`,`EBB${n}`,'silo','coal silo','blending silo','EBB');
+      }
+      m=/^EBE-CES-([12])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Rotary Silo Extractor RE-${n} (below EBB-${n})`;
+        add(`RE-${n}`,`RE ${n}`,`RE${n}`,`CES-${n}`,`CES ${n}`,`CES${n}`,`Rotary Extractor ${n}`,`Silo Extractor ${n}`,`Coal Silo Extractor ${n}`,`Rotary Plow Extractor ${n}`,`Extractor ${n}`,`EBE-${n}`,`EBE ${n}`,'silo extractor','rotary extractor','RE','CES');
+      }
+      m=/^KF-([1-4])$/.exec(u);
+      if(m){
+        const n=Number(m[1]);
+        commonName=n<=2?`Belt Feeder ${n} (at UEE-3 / CRH)`:`Belt Feeder ${n} (BF-${n-2} at UEE-2 / CBSH)`;
+        add(`Belt Feeder ${n}`,`Belt Feeder-${n}`,`BF-${n}`,`BF ${n}`,`BF${n}`,`Feeder ${n}`,`KF ${n}`,`KF${n}`,'belt feeder','feeder','KF','BF');
+        if(n<=2)add(`Crusher House Belt Feeder ${n}`,`CRH Belt Feeder ${n}`,`UEE-3 Belt Feeder ${n}`);
+        else add(`CBSH Belt Feeder ${n-2}`,`Belt Feeder ${n-2} at CBSH`,`Silo Belt Feeder ${n}`,`UEE-2 Belt Feeder ${n}`);
+      }
 
-    // 8. Ring Granulator Crushers (EBC-1..2) & Screens (EBD-1..6)
-    m=/^EBC-([12])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Ring Granulator Crusher ${n} · CR-${n} (at UEE-3 / CRH)`;
-      add(`Crusher ${n}`,`Crusher-${n}`,`Coal Crusher ${n}`,`Ring Granulator ${n}`,`Ring Granulator Crusher ${n}`,`Granulator ${n}`,`CR-${n}`,`CR ${n}`,`CR${n}`,`RGC-${n}`,`CRH Crusher ${n}`,`UEE-3 Crusher ${n}`,`EBC ${n}`,`EBC${n}`,'crusher','ring granulator','coal crusher','EBC','CR');
-    }
-    m=/^EBD-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Primary Grizzly Roller Screen ${n} (at UEE-1 / PSH)`;
-      add(`Primary Screen ${n}`,`Roller Screen ${n}`,`Vibration Grizzly Screen ${n}`,`Vibrating Grizzly Screen ${n}`,`Grizzly Screen ${n}`,`Screen ${n}`,`PSH Screen ${n}`,`UEE-1 Screen ${n}`,`VGS-${n}`,`RS-${n}`,`EBD ${n}`,`EBD${n}`,'primary screen','roller screen','grizzly screen','screen','EBD');
-    }
-    m=/^EBD-([56])$/.exec(u);
-    if(m){
-      const n=Number(m[1]),sec=n-4;
-      commonName=`Secondary Grizzly Screen ${sec} · EBD-${n} (at UEE-3 / CRH)`;
-      add(`Secondary Screen ${sec}`,`Secondary Screen ${n}`,`Crusher Screen ${sec}`,`Vibrating Grizzly Feeder ${sec}`,`Grizzly Screen ${n}`,`Screen ${n}`,`CRH Screen ${sec}`,`UEE-3 Screen ${sec}`,`VGF-${sec}`,`EBD ${n}`,`EBD${n}`,'secondary screen','crusher screen','grizzly screen','screen','EBD');
-    }
+      // 8. Ring Granulator Crushers (EBC-1..2) & Screens (EBD-1..6)
+      m=/^EBC-([12])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Ring Granulator Crusher ${n} · CR-${n} (at UEE-3 / CRH)`;
+        add(`Crusher ${n}`,`Crusher-${n}`,`Coal Crusher ${n}`,`Ring Granulator ${n}`,`Ring Granulator Crusher ${n}`,`Granulator ${n}`,`CR-${n}`,`CR ${n}`,`CR${n}`,`RGC-${n}`,`CRH Crusher ${n}`,`UEE-3 Crusher ${n}`,`EBC ${n}`,`EBC${n}`,'crusher','ring granulator','coal crusher','EBC','CR');
+      }
+      m=/^EBD-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Primary Grizzly Roller Screen ${n} (at UEE-1 / PSH)`;
+        add(`Primary Screen ${n}`,`Roller Screen ${n}`,`Vibration Grizzly Screen ${n}`,`Vibrating Grizzly Screen ${n}`,`Grizzly Screen ${n}`,`Screen ${n}`,`PSH Screen ${n}`,`UEE-1 Screen ${n}`,`VGS-${n}`,`RS-${n}`,`EBD ${n}`,`EBD${n}`,'primary screen','roller screen','grizzly screen','screen','EBD');
+      }
+      m=/^EBD-([56])$/.exec(u);
+      if(m){
+        const n=Number(m[1]),sec=n-4;
+        commonName=`Secondary Grizzly Screen ${sec} · EBD-${n} (at UEE-3 / CRH)`;
+        add(`Secondary Screen ${sec}`,`Secondary Screen ${n}`,`Crusher Screen ${sec}`,`Vibrating Grizzly Feeder ${sec}`,`Grizzly Screen ${n}`,`Screen ${n}`,`CRH Screen ${sec}`,`UEE-3 Screen ${sec}`,`VGF-${sec}`,`EBD ${n}`,`EBD${n}`,'secondary screen','crusher screen','grizzly screen','screen','EBD');
+      }
 
-    // 9. Gates & Trippers (FG-1..22, KB-FD-1..8, KB-RG-1..4, KB-RPG-1..4, FTR-1..4, TT-1..4)
-    m=/^FG-(\d+[AB]?)$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Two-Way Flap Diverter Gate ${n}`;
-      add(`Flap Gate ${n}`,`Flap Gate-${n}`,`Diverter Gate ${n}`,`Two-Way Flap Gate ${n}`,`FG ${n}`,`FG${n}`,'flap gate','diverter gate','FG');
-    }
-    m=/^KB-FD-([1-8])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Flow Divider Gate FD-${n}`;
-      add(`FD-${n}`,`FD ${n}`,`FD${n}`,`Flow Divider ${n}`,`Flow Divider-${n}`,`Flow Divider Gate ${n}`,`KB-FD ${n}`,`KBFD${n}`,'flow divider','diverter gate','FD','KB-FD');
-    }
-    m=/^KB-RG-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Manual Rod Gate RG-${n} (at UEE-1 / PSH)`;
-      add(`RG-${n}`,`RG ${n}`,`RG${n}`,`Rod Gate ${n}`,`Rod Gate-${n}`,`Manual Rod Gate ${n}`,`PSH Rod Gate ${n}`,`KBRG${n}`,'rod gate','RG','KB-RG');
-    }
-    m=/^KB-RPG-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Rack & Pinion Bypass Gate RPG-${n} (at UEE-1 / PSH)`;
-      add(`RPG-${n}`,`RPG ${n}`,`RPG${n}`,`Rack and Pinion Gate ${n}`,`R&P Gate ${n}`,`RP Gate ${n}`,`Pinion Gate ${n}`,`Bypass Gate ${n}`,`PSH Bypass Gate ${n}`,`KBRPG${n}`,'rack and pinion gate','bypass gate','RPG','KB-RPG');
-    }
-    m=/^FTR-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Fixed Tripper ${n}`;
-      add(`Fixed Tripper ${n}`,`Fixed Tripper-${n}`,`FT-${n}`,`FT ${n}`,`FT${n}`,`FTR ${n}`,`FTR${n}`,'fixed tripper','tripper','FTR','FT');
-    }
-    m=/^TT-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Travelling Bunker Tripper ${n}`;
-      add(`Travelling Tripper ${n}`,`Traveling Tripper ${n}`,`Bunker Tripper ${n}`,`Motorized Tripper ${n}`,`Tripper ${n}`,`TT ${n}`,`TT${n}`,'travelling tripper','bunker tripper','tripper','TT');
-    }
+      // 9. Gates & Trippers (FG-1..22, KB-FD-1..8, KB-RG-1..4, KB-RPG-1..4, FTR-1..4, TT-1..4)
+      m=/^FG-(\d+[AB]?)$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Two-Way Flap Diverter Gate ${n}`;
+        add(`Flap Gate ${n}`,`Flap Gate-${n}`,`Diverter Gate ${n}`,`Two-Way Flap Gate ${n}`,`FG ${n}`,`FG${n}`,'flap gate','diverter gate','FG');
+      }
+      m=/^KB-FD-([1-8])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Flow Divider Gate FD-${n}`;
+        add(`FD-${n}`,`FD ${n}`,`FD${n}`,`Flow Divider ${n}`,`Flow Divider-${n}`,`Flow Divider Gate ${n}`,`KB-FD ${n}`,`KBFD${n}`,'flow divider','diverter gate','FD','KB-FD');
+      }
+      m=/^KB-RG-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Manual Rod Gate RG-${n} (at UEE-1 / PSH)`;
+        add(`RG-${n}`,`RG ${n}`,`RG${n}`,`Rod Gate ${n}`,`Rod Gate-${n}`,`Manual Rod Gate ${n}`,`PSH Rod Gate ${n}`,`KBRG${n}`,'rod gate','RG','KB-RG');
+      }
+      m=/^KB-RPG-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Rack & Pinion Bypass Gate RPG-${n} (at UEE-1 / PSH)`;
+        add(`RPG-${n}`,`RPG ${n}`,`RPG${n}`,`Rack and Pinion Gate ${n}`,`R&P Gate ${n}`,`RP Gate ${n}`,`Pinion Gate ${n}`,`Bypass Gate ${n}`,`PSH Bypass Gate ${n}`,`KBRPG${n}`,'rack and pinion gate','bypass gate','RPG','KB-RPG');
+      }
+      m=/^FTR-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Fixed Tripper ${n}`;
+        add(`Fixed Tripper ${n}`,`Fixed Tripper-${n}`,`FT-${n}`,`FT ${n}`,`FT${n}`,`FTR ${n}`,`FTR${n}`,'fixed tripper','tripper','FTR','FT');
+      }
+      m=/^TT-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Travelling Bunker Tripper ${n}`;
+        add(`Travelling Tripper ${n}`,`Traveling Tripper ${n}`,`Bunker Tripper ${n}`,`Motorized Tripper ${n}`,`Tripper ${n}`,`TT ${n}`,`TT${n}`,'travelling tripper','bunker tripper','tripper','TT');
+      }
 
-    // 10. Samplers, Analyzers, Weighers, Metal Detectors, & Magnetic Separators
-    if(u==='UEF-3 COAL SAMPLING SYSTEM'){
-      commonName='EAU-1 · CSU-1 · TP-3 Coal Sampling System';
-      add('EAU-1','EAU 1','EAU1','CSU-1','CSU 1','CSU1','Coal Sampling Unit 1','Coal Sampler 1','As-Received Coal Sampler','TP-3 Coal Sampling System','TP-3 Sampler','UEF-3 Sampler','coal sampler','sampling system','EAU','CSU');
-    }
-    if(u==='UEF-13 COAL SAMPLING SYSTEM'){
-      commonName='EAU-2 · CSU-2 · TP-13 Coal Sampling System';
-      add('EAU-2','EAU 2','EAU2','CSU-2','CSU 2','CSU2','Coal Sampling Unit 2','Coal Sampler 2','As-Fired Coal Sampler','Bunker Coal Sampler','TP-13 Coal Sampling System','TP-13 Sampler','UEF-13 Sampler','coal sampler','sampling system','EAU','CSU');
-    }
-    m=/^CV-([1-6])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Online Coal Analyzer ${n} · OCA-${n}`;
-      add(`Coal Analyser ${n}`,`Coal Analyzer ${n}`,`Online Coal Analyzer ${n}`,`OCA-${n}`,`CA-${n}`,`CV ${n}`,`CV${n}`,'coal analyzer','coal analyser','CV','OCA');
-    }
-    m=/^EAT-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Belt Weigher Scale ${n} · BW-${n}`;
-      add(`Belt Weigher ${n}`,`Belt Scale ${n}`,`Conveyor Weigher ${n}`,`Weigh Scale ${n}`,`BW-${n}`,`BWS-${n}`,`EAT ${n}`,`EAT${n}`,'belt weigher','belt scale','weigher','EAT','BW');
-    }
-    m=/^QB-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Metal Detector MD-${n}`;
-      add(`MD-${n}`,`MD ${n}`,`MD${n}`,`Metal Detector ${n}`,`Tramp Metal Detector ${n}`,`QB ${n}`,`QB${n}`,'metal detector','QB','MD');
-    }
-    m=/^AT-([1-4])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Inline Magnetic Separator ILMS-${n}`;
-      add(`ILMS-${n}`,`ILMS ${n}`,`ILMS${n}`,`Inline Magnetic Separator ${n}`,`Magnetic Separator ${n}`,`Cross Belt Magnetic Separator ${n}`,`Suspended Magnet ${n}`,`Electromagnet ${n}`,`MS-${n}`,`CBMS-${n}`,`AT ${n}`,`AT${n}`,'magnetic separator','inline magnetic separator','ILMS','AT');
-    }
-    m=/^ILMS-([12])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Inline Magnetic Separator ${n} · AT-${n}`;
-      add(`Inline Magnetic Separator ${n}`,`Magnetic Separator ${n}`,`Cross Belt Magnetic Separator ${n}`,`AT-${n}`,`ILMS ${n}`,`ILMS${n}`,'magnetic separator','ILMS');
-    }
+      // 10. Samplers, Analyzers, Weighers, Metal Detectors, & Magnetic Separators
+      if(u==='UEF-3 COAL SAMPLING SYSTEM'){
+        commonName='EAU-1 · CSU-1 · TP-3 Coal Sampling System';
+        add('EAU-1','EAU 1','EAU1','CSU-1','CSU 1','CSU1','Coal Sampling Unit 1','Coal Sampler 1','As-Received Coal Sampler','TP-3 Coal Sampling System','TP-3 Sampler','UEF-3 Sampler','coal sampler','sampling system','EAU','CSU');
+      }
+      if(u==='UEF-13 COAL SAMPLING SYSTEM'){
+        commonName='EAU-2 · CSU-2 · TP-13 Coal Sampling System';
+        add('EAU-2','EAU 2','EAU2','CSU-2','CSU 2','CSU2','Coal Sampling Unit 2','Coal Sampler 2','As-Fired Coal Sampler','Bunker Coal Sampler','TP-13 Coal Sampling System','TP-13 Sampler','UEF-13 Sampler','coal sampler','sampling system','EAU','CSU');
+      }
+      m=/^CV-([1-6])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Online Coal Analyzer ${n} · OCA-${n}`;
+        add(`Coal Analyser ${n}`,`Coal Analyzer ${n}`,`Online Coal Analyzer ${n}`,`OCA-${n}`,`CA-${n}`,`CV ${n}`,`CV${n}`,'coal analyzer','coal analyser','CV','OCA');
+      }
+      m=/^EAT-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Belt Weigher Scale ${n} · BW-${n}`;
+        add(`Belt Weigher ${n}`,`Belt Scale ${n}`,`Conveyor Weigher ${n}`,`Weigh Scale ${n}`,`BW-${n}`,`BWS-${n}`,`EAT ${n}`,`EAT${n}`,'belt weigher','belt scale','weigher','EAT','BW');
+      }
+      m=/^QB-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Metal Detector MD-${n}`;
+        add(`MD-${n}`,`MD ${n}`,`MD${n}`,`Metal Detector ${n}`,`Tramp Metal Detector ${n}`,`QB ${n}`,`QB${n}`,'metal detector','QB','MD');
+      }
+      m=/^AT-([1-4])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Inline Magnetic Separator ILMS-${n}`;
+        add(`ILMS-${n}`,`ILMS ${n}`,`ILMS${n}`,`Inline Magnetic Separator ${n}`,`Magnetic Separator ${n}`,`Cross Belt Magnetic Separator ${n}`,`Suspended Magnet ${n}`,`Electromagnet ${n}`,`MS-${n}`,`CBMS-${n}`,`AT ${n}`,`AT${n}`,'magnetic separator','inline magnetic separator','ILMS','AT');
+      }
+      m=/^ILMS-([12])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Inline Magnetic Separator ${n} · AT-${n}`;
+        add(`Inline Magnetic Separator ${n}`,`Magnetic Separator ${n}`,`Cross Belt Magnetic Separator ${n}`,`AT-${n}`,`ILMS ${n}`,`ILMS${n}`,'magnetic separator','ILMS');
+      }
 
-    // 11. Boiler Bunkers & Bunker Bays
-    m=/^UNIT-([12]) COAL BUNKER BAY$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Unit-${n} Boiler Bunker House · BH-${n}`;
-      add(`Bunker House ${n}`,`Bunker Bay ${n}`,`BH-${n}`,`BH ${n}`,`Unit ${n} Bunker House`,`Unit ${n} Bunker Bay`,`Boiler Bunker House ${n}`,`Mill Bunker Bay ${n}`,'bunker house','bunker bay','BH');
-    }
-    m=/^BUNKER-([A-F]) OF UNIT-([12])$/.exec(u);
-    if(m){
-      const let_=m[1],uNum=m[2];
-      commonName=`Unit-${uNum} Mill Bunker ${uNum}${let_}`;
-      add(`Bunker ${uNum}${let_}`,`Bunker-${uNum}${let_}`,`Bunker ${let_}`,`Unit ${uNum} Bunker ${let_}`,`Mill Bunker ${uNum}${let_}`,`Coal Bunker ${uNum}${let_}`,'coal bunker','mill bunker','bunker');
-    }
+      // 11. Boiler Bunkers & Bunker Bays
+      m=/^UNIT-([12]) COAL BUNKER BAY$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Unit-${n} Boiler Bunker House · BH-${n}`;
+        add(`Bunker House ${n}`,`Bunker Bay ${n}`,`BH-${n}`,`BH ${n}`,`Unit ${n} Bunker House`,`Unit ${n} Bunker Bay`,`Boiler Bunker House ${n}`,`Mill Bunker Bay ${n}`,'bunker house','bunker bay','BH');
+      }
+      m=/^BUNKER-([A-F]) OF UNIT-([12])$/.exec(u);
+      if(m){
+        const let_=m[1],uNum=m[2];
+        commonName=`Unit-${uNum} Mill Bunker ${uNum}${let_}`;
+        add(`Bunker ${uNum}${let_}`,`Bunker-${uNum}${let_}`,`Bunker ${let_}`,`Unit ${uNum} Bunker ${let_}`,`Mill Bunker ${uNum}${let_}`,`Coal Bunker ${uNum}${let_}`,'coal bunker','mill bunker','bunker');
+      }
 
-    // 12. MCC Buildings, Pump Houses, Elevators, Dust & Water Systems
-    m=/^CHP MCC-([1-4]) BUILDING$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`UBA-${n} · MCC-${n} Switchgear Building`;
-      add(`UBA-${n}`,`UBA ${n}`,`UBA${n}`,`MCC-${n}`,`MCC ${n}`,`MCC${n}`,`MCC Building ${n}`,`MCC Room ${n}`,`Electrical Building ${n}`,'MCC building','MCC room','UBA','MCC');
-    }
-    m=/^DS PUMP HOUSE-([12])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`UGA-${n} · Dust Suppression Pump House ${n}`;
-      add(`UGA-${n}`,`UGA ${n}`,`UGA${n}`,`DSPH-${n}`,`DSPH ${n}`,`Dust Suppression Pump House ${n}`,`Pump House ${n}`,'pump house','UGA','DSPH');
-    }
-    m=/^DE-([12])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Crusher House Dust Extraction Stream ${n} (at UEE-3 / CRH)`;
-      add(`Dust Extraction System ${n}`,`DES-${n}`,`Bag Filter System ${n}`,`Crusher House DE-${n}`,`CRH DE-${n}`,`UEE-3 DE-${n}`,'dust extraction','bag filter','DE','DES');
-    }
-    m=/^DFDS SYSTEM-([12])$/.exec(u);
-    if(m){
-      const n=m[1];
-      commonName=`Dry Fog Dust Suppression System ${n}`;
-      add(`DFDS-${n}`,`DFDS ${n}`,`Dry Fog Dust Suppression ${n}`,`Dry Fog System ${n}`,'dry fog','dust suppression','DFDS');
+      // 12. MCC Buildings, Pump Houses, Dust & Water Systems
+      m=/^CHP MCC-([1-4]) BUILDING$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`UBA-${n} · MCC-${n} Switchgear Building`;
+        add(`UBA-${n}`,`UBA ${n}`,`UBA${n}`,`MCC-${n}`,`MCC ${n}`,`MCC${n}`,`MCC Building ${n}`,`MCC Room ${n}`,`Electrical Building ${n}`,'MCC building','MCC room','UBA','MCC');
+      }
+      m=/^DS PUMP HOUSE-([12])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`UGA-${n} · Dust Suppression Pump House ${n}`;
+        add(`UGA-${n}`,`UGA ${n}`,`UGA${n}`,`DSPH-${n}`,`DSPH ${n}`,`Dust Suppression Pump House ${n}`,`Pump House ${n}`,'pump house','UGA','DSPH');
+      }
+      m=/^DE-([12])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Crusher House Dust Extraction Stream ${n} (at UEE-3 / CRH)`;
+        add(`Dust Extraction System ${n}`,`DES-${n}`,`Bag Filter System ${n}`,`Crusher House DE-${n}`,`CRH DE-${n}`,`UEE-3 DE-${n}`,'dust extraction','bag filter','DE','DES');
+      }
+      m=/^DFDS SYSTEM-([12])$/.exec(u);
+      if(m){
+        const n=m[1];
+        commonName=`Dry Fog Dust Suppression System ${n}`;
+        add(`DFDS-${n}`,`DFDS ${n}`,`Dry Fog Dust Suppression ${n}`,`Dry Fog System ${n}`,'dry fog','dust suppression','DFDS');
+      }
     }
     if(u==='SNC-2'||u==='TRANSFER POINT TP-13 PASSENGER AND GOODS ELEVATOR'){
       commonName='TP-13 / UEF-13 Goods & Passenger Elevator (SNC-2)';
@@ -717,7 +720,10 @@
   }
 
   function commonName(p,id){
-    return p?.commonNames?.get(id)||'';
+    if(!p||!id)return '';
+    if(p._aliasesReady)return p._commonNames.get(id)||'';
+    if(p._singleCommonName)return p._singleCommonName(id);
+    return p.commonNames?.get(id)||'';
   }
 
 
@@ -727,29 +733,102 @@
 
   function build(model,{at=Date.now()}={}){
     enrichSubcomponentModel(model);
-    const entities=new Map((model.entities||[]).filter(e=>e.id===e.canonical_id&&!e.inactive).map(e=>[e.id,e]));
-    const facts=(model.assertions||[]).filter(a=>!a.retirement&&!a.suppressed&&entities.has(a.canonical_subject)&&(!a.canonical_object||entities.has(a.canonical_object)));
+    const entities=new Map();
+    const rawEntities=model.entities||[];
+    for(let i=0;i<rawEntities.length;i++){
+      const e=rawEntities[i];
+      if(e.id===e.canonical_id&&!e.inactive)entities.set(e.id,e);
+    }
+
+    const facts=[];
     const outgoing=new Map(),incoming=new Map(),children=new Map(),parents=new Map(),classes=new Map(),memberships=new Map();
-    const add=(map,key,value)=>{let arr=map.get(key);if(!arr){arr=[];map.set(key,arr);}arr.push(value);};
-    for(const a of facts){
-      add(outgoing,a.canonical_subject,a);if(a.canonical_object)add(incoming,a.canonical_object,a);
-      if(a.predicate==='instance_of'){
-        const sVal=String(a.value);
-        const curCls=classes.get(a.canonical_subject);
-        if(!curCls||!curCls.includes(sVal))add(classes,a.canonical_subject,sVal);
+    const rawPlacementEdges=[],networks=[],material=[],boundaryCandidates=[];
+    const boundaryPreds=new Set(['serves','serves_equipment','supplies_water_to','utility_supply_to','associated_with']);
+    const rawAssertions=model.assertions||[];
+    for(let i=0;i<rawAssertions.length;i++){
+      const a=rawAssertions[i];
+      if(a.retirement||a.suppressed)continue;
+      const subj=a.canonical_subject,obj=a.canonical_object;
+      if(!entities.has(subj)||(obj&&!entities.has(obj)))continue;
+      facts.push(a);
+      let outArr=outgoing.get(subj);
+      if(!outArr){outArr=[];outgoing.set(subj,outArr);}
+      outArr.push(a);
+      if(obj){
+        let inArr=incoming.get(obj);
+        if(!inArr){inArr=[];incoming.set(obj,inArr);}
+        inArr.push(a);
       }
-      if(a.predicate==='part_of'&&a.canonical_object&&current(a,at)){add(children,a.canonical_object,a);add(parents,a.canonical_subject,a);}
+      const pred=a.predicate;
+      if(pred==='instance_of'){
+        const sVal=String(a.value);
+        let curCls=classes.get(subj);
+        if(!curCls){classes.set(subj,[sVal]);}
+        else if(!curCls.includes(sVal)){curCls.push(sVal);}
+      }
+      if(obj){
+        const isCur=current(a,at);
+        if(isCur){
+          if(pred==='part_of'){
+            let chArr=children.get(obj);if(!chArr){chArr=[];children.set(obj,chArr);}chArr.push(a);
+            let paArr=parents.get(subj);if(!paArr){paArr=[];parents.set(subj,paArr);}paArr.push(a);
+            rawPlacementEdges.push(a);
+          }else if(pred==='located_at'){
+            rawPlacementEdges.push(a);
+          }
+          const ctx=a.context;
+          const isDocConn=ctx&&ctx.kind==='connection'&&ctx.verification==='documented'&&a.origin!=='inferred';
+          if(isDocConn){
+            networks.push(a);
+            boundaryCandidates.push(a);
+            if(ctx.network==='material')material.push(a);
+          }else if(boundaryPreds.has(pred)){
+            boundaryCandidates.push(a);
+          }
+        }
+      }
     }
-    const refs=new Set([...entities.values()].filter(e=>reference(e,classes.get(e.id)||[])).map(e=>e.id));
+
+    const refs=new Set();
+    const directlyPlaced=new Set();
+    const paths=[];
     for(const e of entities.values()){
-      if(refs.has(e.id))continue;
-      const groups=new Set([e.label,...(e.aliases||[])].map(stageForLabel).filter(Boolean));
-      if(groups.size)memberships.set(e.id,groups);
+      const eid=e.id;
+      const eClasses=classes.get(eid)||[];
+      if(reference(e,eClasses)){
+        refs.add(eid);
+        continue;
+      }
+      let groups=null;
+      const stLbl=stageForLabel(e.label);
+      if(stLbl){groups=new Set([stLbl]);}
+      const als=e.aliases;
+      if(als&&als.length){
+        for(let j=0;j<als.length;j++){
+          const stAl=stageForLabel(als[j]);
+          if(stAl){if(!groups)groups=new Set();groups.add(stAl);}
+        }
+      }
+      if(groups){
+        memberships.set(eid,groups);
+        directlyPlaced.add(eid);
+      }
+      if(e.label.startsWith('CHP Operating Path-')){
+        const match=/^CHP Operating Path-([1-5])$/.exec(e.label);
+        if(match){
+          const own=outgoing.get(eid)||[];
+          const summary=own.find(a=>a.predicate==='sequence_logic'&&typeof a.value==='string');
+          if(summary)paths.push({id:match[1],entity:e,title:pathTitles[match[1]],summary,stages:pathStages[match[1]],facts:own.filter(a=>a.predicate!=='instance_of'&&a.predicate!=='part_of')});
+        }
+      }
     }
+
     // A recorded location or part-of chain may place an item in a browse group.
-    // Pre-filter placement edges once instead of scanning all 40,372 facts on every pass.
-    const directlyPlaced=new Set(memberships.keys());
-    const placementEdges=facts.filter(a=>(a.predicate==='located_at'||a.predicate==='part_of')&&a.canonical_object&&current(a,at)&&!refs.has(a.canonical_subject)&&!directlyPlaced.has(a.canonical_subject));
+    const placementEdges=[];
+    for(let i=0;i<rawPlacementEdges.length;i++){
+      const a=rawPlacementEdges[i];
+      if(!refs.has(a.canonical_subject)&&!directlyPlaced.has(a.canonical_subject))placementEdges.push(a);
+    }
     let changed=true;
     while(changed){
       changed=false;
@@ -764,60 +843,125 @@
       }
     }
 
-    // Build synthetic search aliases and common names for all entities, plus location/parent search propagation
-    const searchAliases=new Map(),commonNames=new Map(),locationAliases=new Map();
-    for(const e of entities.values()){
-      const {ownAliases,commonName:cn}=deriveOwnAliases(e,classes.get(e.id)||[]);
-      searchAliases.set(e.id,ownAliases);
-      if(cn)commonNames.set(e.id,cn);
-    }
-    for(const e of entities.values()){
-      if(refs.has(e.id))continue;
-      const locSet=new Set();
-      const locTargets=[
-        ...(parents.get(e.id)||[]).map(a=>a.canonical_object),
-        ...(outgoing.get(e.id)||[]).filter(a=>a.predicate==='located_at'&&a.canonical_object&&current(a,at)).map(a=>a.canonical_object)
-      ];
-      for(const tid of locTargets){
-        const te=entities.get(tid);
-        if(!te||te.label==='Maitree Coal Handling Plant')continue;
-        locSet.add(te.label);
-        for(const al of (searchAliases.get(tid)||[])){
-          if(al.length<=36)locSet.add(al);
+    // Lazy synthetic search aliases, common names & location alias propagation (deferred until search/dossier/idle)
+    let _aliasesReady=false,_searchAliases=null,_commonNames=null,_locationAliases=null;
+    const _singleCommonCache=new Map();
+    const singleCommonName=id=>{
+      if(_aliasesReady)return _commonNames.get(id)||'';
+      if(_singleCommonCache.has(id))return _singleCommonCache.get(id);
+      const e=entities.get(id);
+      if(!e){_singleCommonCache.set(id,'');return '';}
+      let cn=deriveOwnAliases(e,classes.get(id)||[]).commonName;
+      if(!cn&&!refs.has(id)){
+        const pEdges=parents.get(id)||[];
+        const lEdges=(outgoing.get(id)||[]).filter(a=>a.predicate==='located_at'&&a.canonical_object&&current(a,at));
+        let firstTid=null,firstLoc=null;
+        for(let i=0;i<pEdges.length;i++){
+          const tid=pEdges[i].canonical_object,te=entities.get(tid);
+          if(firstTid===null)firstTid=tid;
+          if(te&&te.label&&te.label!=='Maitree Coal Handling Plant'){firstLoc=te.label;break;}
+        }
+        if(!firstLoc){
+          for(let i=0;i<lEdges.length;i++){
+            const tid=lEdges[i].canonical_object,te=entities.get(tid);
+            if(firstTid===null)firstTid=tid;
+            if(te&&te.label&&te.label!=='Maitree Coal Handling Plant'){firstLoc=te.label;break;}
+          }
+        }
+        if(firstLoc&&!e.label.startsWith(firstLoc)){
+          const firstTe=firstTid?entities.get(firstTid):null;
+          const ownFirstCn=firstTe?deriveOwnAliases(firstTe,classes.get(firstTid)||[]).commonName:'';
+          const shortLoc=ownFirstCn?ownFirstCn.split(' · ')[0]:firstLoc;
+          cn=`at ${firstLoc}${shortLoc!==firstLoc?' ('+shortLoc+')':''}`;
         }
       }
-      if(locSet.size){
-        locationAliases.set(e.id,[...locSet]);
-        if(!commonNames.has(e.id)){
-          const firstLoc=locTargets.map(tid=>entities.get(tid)?.label).find(l=>l&&l!=='Maitree Coal Handling Plant');
-          if(firstLoc&&!e.label.startsWith(firstLoc)){
-            const shortLoc=commonNames.get(locTargets[0])?.split(' · ')[0]||firstLoc;
-            commonNames.set(e.id,`at ${firstLoc}${shortLoc!==firstLoc?' ('+shortLoc+')':''}`);
+      _singleCommonCache.set(id,cn||'');
+      return cn||'';
+    };
+    const ensureAliases=()=>{
+      if(_aliasesReady)return;
+      _searchAliases=new Map();
+      _commonNames=new Map();
+      _locationAliases=new Map();
+      for(const e of entities.values()){
+        const {ownAliases,commonName:cn}=deriveOwnAliases(e,classes.get(e.id)||[]);
+        _searchAliases.set(e.id,ownAliases);
+        if(cn)_commonNames.set(e.id,cn);
+      }
+      for(const e of entities.values()){
+        if(refs.has(e.id))continue;
+        const locSet=new Set();
+        const locTargets=[];
+        const pEdges=parents.get(e.id);
+        if(pEdges)for(let i=0;i<pEdges.length;i++)locTargets.push(pEdges[i].canonical_object);
+        const outEdges=outgoing.get(e.id);
+        if(outEdges){
+          for(let i=0;i<outEdges.length;i++){
+            const a=outEdges[i];
+            if(a.predicate==='located_at'&&a.canonical_object&&current(a,at))locTargets.push(a.canonical_object);
+          }
+        }
+        if(!locTargets.length)continue;
+        for(let i=0;i<locTargets.length;i++){
+          const tid=locTargets[i],te=entities.get(tid);
+          if(!te||te.label==='Maitree Coal Handling Plant')continue;
+          locSet.add(te.label);
+          const tAl=_searchAliases.get(tid);
+          if(tAl){
+            for(let j=0;j<tAl.length;j++){
+              if(tAl[j].length<=36)locSet.add(tAl[j]);
+            }
+          }
+        }
+        if(locSet.size){
+          _locationAliases.set(e.id,[...locSet]);
+          if(!_commonNames.has(e.id)){
+            let firstLoc=null;
+            for(let i=0;i<locTargets.length;i++){
+              const lbl=entities.get(locTargets[i])?.label;
+              if(lbl&&lbl!=='Maitree Coal Handling Plant'){firstLoc=lbl;break;}
+            }
+            if(firstLoc&&!e.label.startsWith(firstLoc)){
+              const shortLoc=_commonNames.get(locTargets[0])?.split(' · ')[0]||firstLoc;
+              _commonNames.set(e.id,`at ${firstLoc}${shortLoc!==firstLoc?' ('+shortLoc+')':''}`);
+            }
           }
         }
       }
-    }
+      _aliasesReady=true;
+      proj._aliasesReady=true;
+      proj._commonNames=_commonNames;
+    };
 
-    const networks=facts.filter(a=>a.canonical_object&&a.context?.kind==='connection'&&a.context?.verification==='documented'&&a.origin!=='inferred'&&current(a,at));
-    const networkSet=new Set(networks);
-    const boundaryPreds=new Set(['serves','serves_equipment','supplies_water_to','utility_supply_to','associated_with']);
-    const boundaryCandidates=facts.filter(a=>a.canonical_object&&current(a,at)&&(networkSet.has(a)||boundaryPreds.has(a.predicate)));
-    const material=networks.filter(a=>a.context.network==='material');
     const links=new Map();
-    for(const a of material){
+    for(let i=0;i<material.length;i++){
+      const a=material[i];
       const from=memberships.get(a.canonical_subject),to=memberships.get(a.canonical_object);
       // Ambiguous placements must not multiply one physical edge into fake routes.
       if(from?.size!==1||to?.size!==1)continue;
-      const f=[...from][0],t=[...to][0];if(f===t)continue;
-      const k=f+'>'+t;if(!links.has(k))links.set(k,{id:k,from:f,to:t,facts:[]});links.get(k).facts.push(a);
+      const f=from.values().next().value,t=to.values().next().value;if(f===t)continue;
+      const k=f+'>'+t;
+      let linkObj=links.get(k);
+      if(!linkObj){linkObj={id:k,from:f,to:t,facts:[]};links.set(k,linkObj);}
+      linkObj.facts.push(a);
     }
-    const paths=[];
+
+    // Single-pass stage bucketing instead of 9 full scans over all entities
+    const stageBuckets=new Map();
+    for(let i=0;i<stages.length;i++)stageBuckets.set(stages[i].id,[]);
     for(const e of entities.values()){
-      const match=/^CHP Operating Path-([1-5])$/.exec(e.label);if(!match)continue;
-      const own=outgoing.get(e.id)||[],summary=own.find(a=>a.predicate==='sequence_logic'&&typeof a.value==='string');
-      if(summary)paths.push({id:match[1],entity:e,title:pathTitles[match[1]],summary,stages:pathStages[match[1]],facts:own.filter(a=>a.predicate!=='instance_of'&&a.predicate!=='part_of')});
+      const mSet=memberships.get(e.id);
+      if(!mSet)continue;
+      for(const sid of mSet){
+        const b=stageBuckets.get(sid);
+        if(b)b.push(e);
+      }
     }
-    const stageList=stages.map(s=>({...s,entities:[...entities.values()].filter(e=>memberships.get(e.id)?.has(s.id)).sort((a,b)=>natCmp(a.label,b.label))}));
+    const stageList=stages.map(s=>{
+      const list=stageBuckets.get(s.id);
+      list.sort((a,b)=>natCmp(a.label,b.label));
+      return {...s,entities:list};
+    });
     const applicablePreds=new Set(['control_scheme_applies_to','applies_to_conveyor','calculation_applies_to','calculation_applies_to_equipment','sampling_applies_to_conveyor']);
     const applicable=id=>(incoming.get(id)||[]).filter(a=>a.origin!=='inferred'&&current(a,at)&&applicablePreds.has(a.predicate));
     const relatedFacts=id=>applicable(id).flatMap(link=>(outgoing.get(link.canonical_subject)||[]).filter(a=>!a.canonical_object&&a.predicate!=='instance_of').map(a=>({fact:a,via:link})));
@@ -849,12 +993,31 @@
       const ids=assembly(id)._ids||new Set(assembly(id).map(item=>item.id));
       return boundaryCandidates.filter(a=>ids.has(a.canonical_subject)!==ids.has(a.canonical_object));
     };
-    const proj={version:model.version,entities,facts,outgoing,incoming,children,parents,classes,refs,memberships,searchAliases,commonNames,locationAliases,networks,material,links:[...links.values()],stages:stageList,paths:paths.sort((a,b)=>a.id-b.id),applicable,relatedFacts,qualifications,designCandidates,assembly,assemblyBoundary,_flowCache:new Map(),_areaGraphCache:new Map()};
     const primarySet=new Set();
-    for(const eid of entities.keys()){
-      if(isPrimaryEquipment(proj,eid))primarySet.add(eid);
+    for(const e of entities.values()){
+      const eid=e.id;
+      if(refs.has(eid)||e.category==='document')continue;
+      if(directlyPlaced.has(eid)){primarySet.add(eid);continue;}
+      const eCls=classes.get(eid);
+      if(eCls&&eCls.some(c=>_PRIMARY_CLASS_RE.test(c))){primarySet.add(eid);continue;}
+      const ch=children.get(eid);
+      if(ch&&ch.length>0){
+        const pa=parents.get(eid);
+        let hasNonRootParent=false;
+        if(pa){
+          for(let i=0;i<pa.length;i++){
+            if(entities.get(pa[i].canonical_object)?.label!=='Maitree Coal Handling Plant'){hasNonRootParent=true;break;}
+          }
+        }
+        if(!hasNonRootParent)primarySet.add(eid);
+      }
     }
-    proj._primarySet=primarySet;
+    const proj={version:model.version,entities,facts,outgoing,incoming,children,parents,classes,refs,memberships,networks,material,links:[...links.values()],stages:stageList,paths:paths.sort((a,b)=>a.id-b.id),applicable,relatedFacts,qualifications,designCandidates,assembly,assemblyBoundary,_flowCache:new Map(),_areaGraphCache:new Map(),_primarySet:primarySet,_aliasesReady:false,_commonNames:null,_singleCommonName:singleCommonName};
+    Object.defineProperties(proj,{
+      searchAliases:{enumerable:true,get(){ensureAliases();return _searchAliases;}},
+      commonNames:{enumerable:true,get(){ensureAliases();return _commonNames;}},
+      locationAliases:{enumerable:true,get(){ensureAliases();return _locationAliases;}}
+    });
     return proj;
   }
   function factGroup(a){
